@@ -203,10 +203,17 @@ def build(order_id: str, actor: str) -> dict:
 
 
 def _platform_version() -> str:
+    """报告里的平台版本。带上提交号，让"可复现"落到可核对的位置。"""
     from .. import version
 
     try:
-        return version.describe().get("version", "unknown")
+        info = version.describe()
+        text = info.get("version", "unknown")
+        if info.get("commit"):
+            text += f"（提交 `{info['commit']}`）"
+        elif not info.get("git"):
+            text += "（发布包形态，无 git 信息，以发布清单为准）"
+        return text
     except Exception:  # noqa: BLE001
         return "unknown"
 

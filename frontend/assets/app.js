@@ -911,7 +911,8 @@ async function viewSystem() {
     <p class="page-sub">现场排障入口：版本、数据库、规则包、磁盘、备份、执行通道是否正常，一页看完。</p>
     <div class="stats">
       <div class="stat"><div class="k">平台版本</div><div class="v" style="font-size:20px">${esc(p.version)}</div>
-        <div class="small muted mt8">${esc(p.build)}${p.tag ? ' · ' + esc(p.tag) : ' · 无 tag'}${p.dirty ? ' · 有未提交改动' : ''}</div></div>
+        <div class="small muted mt8" title="${esc(p.git_error || '')}">${p.git === false ? '发布包形态 · 无法读取 git 信息'
+          : esc(p.build) + (p.tag ? ' · ' + esc(p.tag) : ' · 无 tag') + (p.commit ? ' · 提交 ' + esc(p.commit) : '') + (p.dirty ? ' · 有未提交改动' : '')}</div></div>
       <div class="stat"><div class="k">数据库</div><div class="v" style="font-size:18px">schema v${ver.schema_version}</div>
         <div class="small muted mt8 mono" style="word-break:break-all">${esc(ver.db_path)}</div></div>
       <div class="stat"><div class="k">规则包</div><div class="v" style="font-size:18px">${esc(ver.rules_pack.active || '无')}</div>

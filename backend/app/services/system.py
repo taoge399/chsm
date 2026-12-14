@@ -102,14 +102,18 @@ def self_check() -> dict:
     except Exception as exc:  # noqa: BLE001
         add("backup", "备份目录可写", False, f"{exc}", "备份失败意味着变更无法回滚，必须修复", "error")
 
-    # 7. 版本一致性
+    # 7. 版本一致性（三态：git 不可用 / 有 git 但无 tag / 有 tag 比对）
     info = version.describe()
-    if info["tag"] is None:
-        add("version", "版本与 tag 一致", None, f"当前 {info['version']}（无 v* tag，属开发态）",
+    if not info.get("git"):
+        add("version", "版本可交叉校验", None,
+            f"VERSION={info['version']}，无法读取 git 信息（无 .git 或未安装 git）",
+            "发布包形态下以 VERSION 与发布清单为准；如需提交级追溯请保留 .git")
+    elif info["tag"] is None:
+        add("version", "版本与 tag 一致", None, f"当前 {info['version']}（提交 {info['commit']}，无 v* tag，属开发态）",
             "正式发布必须打 annotated tag 并让 VERSION 与之相同")
     else:
         add("version", "版本与 tag 一致", info["tag_matches"],
-            f"VERSION={info['version']}，tag={info['tag']}",
+            f"VERSION={info['version']}，tag={info['tag']}，提交 {info['commit']}",
             "两者不一致会导致现场无法判断实际版本", "error")
 
     # 8. 执行通道

@@ -271,6 +271,24 @@ def test_version() -> None:
     check("版本信息含 commit 与 dirty 标记", "commit" in info and "dirty" in info,
           f"commit={info.get('commit')} dirty={info.get('dirty')}")
 
+    # git 不可用（现场发布包形态）必须报"未知"，不能报成"工作区干净、无 tag"
+    orig_git = version._git
+    try:
+        version._git = lambda *a, **k: None  # type: ignore[assignment]
+        naked = version.describe()
+    finally:
+        version._git = orig_git  # type: ignore[assignment]
+    check("git 不可用时 git=False", naked.get("git") is False, naked.get("git"))
+    check("git 不可用时 dirty=None（不谎称干净）", naked.get("dirty") is None, naked.get("dirty"))
+    check("git 不可用时 commit=None", naked.get("commit") is None, naked.get("commit"))
+    check("git 不可用时 git_error 不乱填上次的原因", naked.get("git_error") is None, naked.get("git_error"))
+    check("git 不可用时 VERSION 仍可读", naked.get("version") == file_ver, naked.get("version"))
+
+    # 失败原因要留下来：现场"报告为什么没有提交号"只能靠这条线索
+    version._git("describe", "--tags", "--match", "v*", "--abbrev=0")
+    check("git 非零退出时记录失败原因（本仓库尚无 v* tag）",
+          bool(version._GIT_ERROR), version._GIT_ERROR)
+
 
 def main() -> int:
     print("=" * 60)
