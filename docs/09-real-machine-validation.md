@@ -8,13 +8,15 @@
 | 项 | 值 |
 |---|---|
 | 平台 | CHSM v1.0.0，`CHSM_EXECUTOR=ssh`，运行在 Windows 上（走系统 `ssh` 客户端） |
-| 目标机 | Ubuntu 26.04.1 LTS，内核 7.0.0-42-generic，`192.168.171.136` |
+| 目标机 | Ubuntu 26.04.1 LTS，内核 7.0.0-42-generic，`192.168.x.x` |
 | OpenSSH | 10.2p1-2ubuntu3.8（服务端） |
-| 登录账号 | `taoge`（普通用户，sudo 组），**非 root** |
+| 登录账号 | `<test-user>`（普通用户，sudo 组），**非 root** |
 | 认证 | 公钥（`BatchMode=yes`），平台不保存口令 |
 | 提权 | 资产 `privilege=sudo`，目标机配 NOPASSWD |
 | 规则包 | `rp-2026.12.2`（18 条） |
 | 蓝图 | `bp-std-linux` 2.1.0 / `bp-hardened-linux` 2.1.0 |
+
+> 表中目标机地址与登录账号已脱敏（`192.168.x.x` / `<test-user>`），避免内网拓扑与运维账号进入版本库。
 
 联调库留档：`var/evidence/chsm-real-machine-2026-12-14.db`——用 `VACUUM INTO` 生成的**一致性**快照
 （直接 `cp` 主库文件会漏掉 WAL 里尚未 checkpoint 的提交，第一次就踩了这个坑），
@@ -69,13 +71,13 @@
 
 ```bash
 # 1. 目标机准备（一次即可）
-echo 'taoge ALL=(root) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/90-chsm
+echo '<test-user> ALL=(root) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/90-chsm
 sudo chmod 0440 /etc/sudoers.d/90-chsm && sudo visudo -c
 # 撤销：sudo rm -f /etc/sudoers.d/90-chsm
 
 # 2. 平台侧确认公钥免密可用（执行器不传 -i，走系统 ssh 配置）
-ssh -o BatchMode=yes taoge@192.168.171.136 'id'
-ssh -o BatchMode=yes taoge@192.168.171.136 'sudo -n true && echo ok'
+ssh -o BatchMode=yes <test-user>@192.168.x.x 'id'
+ssh -o BatchMode=yes <test-user>@192.168.x.x 'sudo -n true && echo ok'
 
 # 3. 平台启动（真实通道）
 CHSM_EXECUTOR=ssh CHSM_DEMO=1 python run.py 8788
