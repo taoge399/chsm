@@ -4,6 +4,54 @@
 
 版本遵循 SemVer，来源为签名 tag；格式参考 Keep a Changelog。
 
+## [Unreleased] — 真机联调（Ubuntu 26.04 / OpenSSH 10.2）
+
+首次在真实 Linux 主机上跑通「体检 → 计划 → 下发 → 复验 → 失败 → 自动回滚」，
+并把只在真机上才暴露的缺陷全部修掉。以下条目按影响策展。
+
+### Added
+
+- **资产提权方式 `privilege`**（`none` / `sudo`）：平台不保存主机口令，`BatchMode` 下只能靠
+  NOPASSWD 的 `sudo -n`；普通账号读不到 `/etc/shadow`、`sshd -T` 直接 Permission denied。
+  迁移 v4 新增该列，资产详情与列表可见，CSV 导入可按需带上。
+- **规则包切换接口** `POST /api/v1/system/activate-rules`：规则包是安全结论的唯一来源，换版本必须显式、
+  可审计、可回退。此前新款规则包入库后永远无法生效（只能改库）。
+- **`docs/08` §4 补充提权前置步骤**：NOPASSWD 配置、验证命令、失败时的预期行为。
+
+### Changed
+
+- **`sshd_config` 改为按生效值判定与写入**：有 `Include .../sshd_config.d/*.conf` 时写平台专属
+  `00-chsm.conf`（排序在云镜像 `50-cloud-init.conf` 之前），写完用 `sshd -T` 回读确认；
+  值没变就报失败并说明可能被更早的设置压过，而不是"写入成功"了事。
+- **规则包升到 `rp-2026.12.2`**：`FW-001`（firewalld）不再套用到 Debian 系；新增 `FW-002`（ufw，只报告不代劳）。
+  三个蓝图同步指向新包，`bp-std-linux` 纳入 `FW-002`。
+- **兼容性结论受权限保护**：`compat` 变更从"有资产写权限即可"收紧为系统管理员，并写审计——
+  它直接决定该发行版能不能下发变更，等于放行执行。
+- `docs/07` §7 的"SSH 未联调"改为已验证清单 + 仍未验证的部分（麒麟/openEuler/CentOS 7、`dnf`、SELinux）。
+
+### Fixed
+
+- **`sshd` 重复项语义搞反**：sshd 取**首次出现**的值（真机实测 `MaxAuthTries 3` 后跟 `7`，`sshd -T` 输出 3），
+  而解析取"后者"、写入替换"最后一条"——结果改了不生效却报成功。改为首值解析 + 替换首条并注释后续重复行。
+- **`package_state` 在 Debian 系永远读不到**：`-f=${Status}\n` 里的 `\n` 是真实换行，被远端命令的换行检查
+  直接拒掉，规则恒为"读取失败"。改用 `dpkg-query -W` 按行解析，并修掉"子串命中"（`libcurl4` 顶替 `curl`）。
+- **服务别名误判**：`systemctl is-enabled chronyd` 在 Ubuntu 返回 `alias`，实际 `chrony.service` 已启用；
+  平台据此把已启用的时间同步判成未启用。改为跟随别名解析一次。
+- **服务不存在被判不合规**：没装 telnet 的机器 `telnet.socket: not-found` 被当成"未停用"。改为
+  `not-found`/`masked` 视为已满足"停用"类要求。
+- **advisory 型检查编造结论**：拿不到漏洞库时（`unknown`）报"不合规"，等于无依据下结论。改为 `unknown`，
+  且未知值不参与自动修复判定，但保留"禁止自动执行/必须人工"这类与读数无关的策略标签。
+- **服务未安装时假装修复**：`systemctl enable` 失败会让整台主机回滚。改为先查 unit 是否存在，
+  给出"未安装 auditd，请先装包"这类可执行的话；`disable` 遇到不存在的 unit 则如实记为无需操作。
+- **sudo 失败无提示**：新增 `sudo` 需要口令 / 不在 sudoers 的映射，避免只看到一句 `exit 1`。
+- **规则包校验自相矛盾**：`MODES` 白名单缺 `check`，而校验器自己会给无 remediate 的规则注入
+  `mode=check`——导致"校验通过、入库后再校验必然失败"，新包无法切换。
+
+### Security
+
+- 提权只走 `sudo -n`（无 TTY 也无口令输入），需要口令时**立刻失败**而不是挂住任务线程；
+  目标机未配 NOPASSWD 时行为明确，不静默降级为不提权。
+
 ## [1.0.0] — 2026-12-14
 
 从原型升级为可交付正式版。这一版的核心变化不是"功能变多"，而是**把原型里所有假的地方换成真的**：

@@ -1,0 +1,95 @@
+# 真机联调记录（SSH 执行器）
+
+状态：**已执行**（2026-12-14）。本文记录"平台在真实主机上到底能不能改对、改错能不能退回来"的验证过程。
+它取代 `docs/07` §7 原先那条"未做真机联调"的声明，同时明确还**没**验证什么。
+
+## 1. 验证环境
+
+| 项 | 值 |
+|---|---|
+| 平台 | CHSM v1.0.0，`CHSM_EXECUTOR=ssh`，运行在 Windows 上（走系统 `ssh` 客户端） |
+| 目标机 | Ubuntu 26.04.1 LTS，内核 7.0.0-42-generic，`192.168.171.136` |
+| OpenSSH | 10.2p1-2ubuntu3.8（服务端） |
+| 登录账号 | `taoge`（普通用户，sudo 组），**非 root** |
+| 认证 | 公钥（`BatchMode=yes`），平台不保存口令 |
+| 提权 | 资产 `privilege=sudo`，目标机配 NOPASSWD |
+| 规则包 | `rp-2026.12.2`（18 条） |
+| 蓝图 | `bp-std-linux` 2.1.0 / `bp-hardened-linux` 2.1.0 |
+
+联调库留档：`var/evidence/chsm-real-machine-2026-12-14.db`（含 133 条审计、3 个任务）。
+
+## 2. 验证矩阵
+
+| # | 场景 | 预期 | 实际结果 |
+|---|---|---|---|
+| 1 | 指纹登记 | 拒绝盲连，登记后放行 | ✅ 3 个主机密钥登记，`StrictHostKeyChecking=yes` 下连上 |
+| 2 | 连通性探测 | 识别发行版与架构 | ✅ 读到 Ubuntu 26.04.1 |
+| 3 | 只读体检 | 18 条规则读到真实值 | ✅ 全部读到；`PermitRootLogin prohibit-password`、`ip_forward=1`、`/tmp` 缺 `noexec` 等与手工核对一致 |
+| 4 | 非 root 直读 | 应失败并说清原因 | ✅ `sshd -T` Permission denied → 明确提示"读取生效配置需要 root，请启用 sudo" |
+| 5 | 凭据用 sudo | 读到 shadow / 生效配置 | ✅ 空口令账户检查通过（`/etc/shadow` 需 root） |
+| 6 | 计划生成 | 可跳过危险项，digest 随之变化 | ✅ 跳过 `SSH-001`/`SYSCTL-001`/`FW-001` 后 digest 从 `369d…` 变为 `210e…` |
+| 7 | 真实下发 | 改配置并**确认生效** | ✅ 写入 `/etc/ssh/sshd_config.d/00-chsm.conf`（600 root），`sshd -T` 回读 `clientaliveinterval 300` |
+| 8 | 主配置不被污染 | 只写平台专属 drop-in | ✅ `/etc/ssh/sshd_config` 原样 |
+| 9 | 管理通道 | reload 后仍可连 | ✅ `ssh` 服务 active，后续会话正常 |
+| 10 | 复验 | 重读真实状态 | ✅ `still_bad=0`，6 项残留为人工项/未知项 |
+| 11 | 真实失败 | 缺依赖时明确失败 | ✅ `auditd` 未安装 → "目标机未安装 auditd，请先安装" |
+| 12 | 自动回滚 | 把已改项还原 | ✅ `MaxAuthTries` 从 4 回到 6；drop-in 内容还原为改前；备份留存 `/var/backups/chsm/` |
+| 13 | 回滚不越界 | 不回退前一个任务的成果 | ✅ `ClientAliveInterval 300` 保留 |
+| 14 | 提权缺失 | 不挂住、不静默降级 | ✅ 未配 NOPASSWD 时报"远端 sudo 需要口令"（`sudo -n` 立刻失败） |
+| 15 | 权限边界 | 一线运维不能改兼容性结论 | ✅ 403「无权执行变更兼容性验证结论」 |
+
+## 3. 联调中修掉的缺陷
+
+真机把仿真环境永远盖不住的问题全暴露了出来，逐条修复见 `CHANGELOG` 的 `fix(executor)`：
+
+1. `sshd` 重复项语义**搞反**：sshd 取首次出现的值（实测 `MaxAuthTries 3` 后跟 `7`，`sshd -T` 输出 3），
+   而平台取"后者"、写"最后一条"——改了不生效却报成功。
+2. Debian 系包检查恒失败：`-f=${Status}\n` 的 `\n` 是真实换行，被自身换行检查拒掉。
+3. `chronyd` 返回 `alias` 被判未启用（实际 `chrony.service` 已启用）。
+4. 未安装的服务（`telnet.socket: not-found`）被判"未停用"。
+5. advisory 型检查在无数据时报"不合规"（编造结论），应报未知。
+6. 服务未安装时仍尝试 `systemctl enable`，失败导致整机回滚并留下误导性结论。
+7. 规则包校验自相矛盾：`MODES` 缺 `check`，导致入库的包无法再通过校验，新包切不上去。
+8. 新增提权通道、规则包切换接口、兼容性结论权限收紧（见 `CHANGELOG` 的 Added/Changed）。
+
+## 4. 仍未验证（不要当成已验证）
+
+| 项 | 说明 |
+|---|---|
+| 发行版覆盖 | 只在 Ubuntu 26.04 验过。麒麟 V10、openEuler、CentOS 7、SUSE 未上机 |
+| `dnf` 装包路径 | 只跑过 `apt-get`（`DEBIAN_FRONTEND=noninteractive`） |
+| SELinux 开启场景 | 目标机为 AppArmor/未启用 SELinux，未验证策略拦截下的文本改写 |
+| 非 systemd 系统 | 依赖 `systemctl`，老系统（SysV）不适用 |
+| 并发/灰度 | 单机验证，多机并发与灰度首批未压测 |
+| 断连恢复 | 未在真实网络抖动/中途断连下验证任务收敛 |
+
+## 5. 复现步骤
+
+```bash
+# 1. 目标机准备（一次即可）
+echo 'taoge ALL=(root) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/90-chsm
+sudo chmod 0440 /etc/sudoers.d/90-chsm && sudo visudo -c
+# 撤销：sudo rm -f /etc/sudoers.d/90-chsm
+
+# 2. 平台侧确认公钥免密可用（执行器不传 -i，走系统 ssh 配置）
+ssh -o BatchMode=yes taoge@192.168.171.136 'id'
+ssh -o BatchMode=yes taoge@192.168.171.136 'sudo -n true && echo ok'
+
+# 3. 平台启动（真实通道）
+CHSM_EXECUTOR=ssh CHSM_DEMO=1 python run.py 8788
+
+# 4. 纳管：新建主机 → 提权方式选 sudo → 登记指纹 → 测试连接
+# 5. 实机核对无误后，由系统管理员把兼容性结论改为 verified
+# 6. 建单 → 体检 → 生成计划 → 关掉有断连风险的项 → 提交 → 执行 → 复验
+```
+
+## 6. 对目标机造成的变更（可完全撤销）
+
+| 变更 | 位置 | 撤销 |
+|---|---|---|
+| NOPASSWD 提权 | `/etc/sudoers.d/90-chsm` | `sudo rm -f /etc/sudoers.d/90-chsm` |
+| SSH 空闲超时 | `/etc/ssh/sshd_config.d/00-chsm.conf`（平台写入） | 平台回滚，或直接删除该文件后 `sudo systemctl reload ssh` |
+| 配置备份 | `/var/backups/chsm/*.bak` | 手动删除 |
+| 平台主机指纹 | 目标机 `~/.ssh/known_hosts`（平台侧 `var/known_hosts/`） | 平台解除纳管即可 |
+
+主配置 `/etc/ssh/sshd_config` **未被修改**。

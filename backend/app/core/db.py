@@ -327,6 +327,15 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
             "ALTER TABLE orders ADD COLUMN verify TEXT",
         ],
     ),
+    (
+        4,
+        [
+            # 提权通道：真实主机上普通账号读不到 /etc/shadow、写不了 sshd_config，
+            # 而平台不保存主机口令（BatchMode 只走公钥），因此只能靠 sudo -n。
+            # 取值 none | sudo，由资产声明，执行器据此给每条远端命令加前缀。
+            "ALTER TABLE assets ADD COLUMN privilege TEXT NOT NULL DEFAULT 'none'",
+        ],
+    ),
 ]
 
 

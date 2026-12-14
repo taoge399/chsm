@@ -19,6 +19,14 @@ from ..rules import engine
 from . import policy
 
 REQUIRED_IMPORT_FIELDS = ("hostname", "management_ip", "os_family", "os_name", "os_version", "environment")
+# 提权方式：平台不保存主机口令，BatchMode 下只能靠 NOPASSWD 的 sudo -n。
+# 普通账号读不到 /etc/shadow、写不了 sshd_config，因此真实主机几乎都要开 sudo。
+PRIVILEGE_LABEL = {"none": "不提权", "sudo": "sudo -n 提权"}
+
+# 兼容性结论：pending=未验证（只允许只读体检）、verified=已实机验证、eol=已停止维护
+COMPAT_VALUES = {"pending", "verified", "eol"}
+PRIVILEGES = set(PRIVILEGE_LABEL)
+
 OS_FAMILIES = {"rhel", "debian", "openeuler", "kylin", "suse", "other"}
 
 
@@ -43,6 +51,8 @@ def _row_to_asset(row: dict) -> dict:
         "arch": row["arch"],
         "access_type": row["access_type"],
         "credential_ref": row["credential_ref"],
+        "privilege": row.get("privilege") or "none",
+        "privilege_label": PRIVILEGE_LABEL.get(row.get("privilege") or "none", "不提权"),
         "ssh_port": row["ssh_port"],
         "status": row["status"],
         "compat": row["compat"],
@@ -116,6 +126,11 @@ def create_asset(payload: dict, actor: str) -> dict:
     if db.query_one("SELECT id FROM assets WHERE management_ip=? AND deleted_at IS NULL", (payload["management_ip"],)):
         raise ApiError(E_CONFLICT, "该管理 IP 已被其它主机占用", 409, hint="请检查是否重复录入")
 
+    privilege = (payload.get("privilege") or "none").lower()
+    if privilege not in PRIVILEGES:
+        raise ApiError(E_PARAM, f"未知提权方式：{privilege}", 422,
+                       hint="可选：none（不提权）/ sudo（需要目标机为该账号配置 NOPASSWD）")
+
     now = db.utcnow()
     asset = {
         "id": db.next_id("AST"),
@@ -130,6 +145,7 @@ def create_asset(payload: dict, actor: str) -> dict:
         "arch": payload.get("arch") or "x86_64",
         "access_type": payload.get("access_type") or "ssh",
         "credential_ref": payload.get("credential_ref"),
+        "privilege": privilege,
         "ssh_port": int(payload.get("ssh_port") or 22),
         "status": "unknown",
         "compat": payload.get("compat") or "pending",
@@ -153,8 +169,20 @@ def update_asset(asset_id: str, payload: dict, user: dict) -> dict:
     require(user, "asset.write", "修改主机")
     asset = raw_asset(asset_id)
     allowed = {"hostname", "business", "owner", "credential_ref", "ssh_port", "tags", "note",
-               "business_ip", "compat", "lifecycle"}
+               "business_ip", "compat", "lifecycle", "privilege"}
     data = {k: v for k, v in payload.items() if k in allowed}
+    if "compat" in data and data["compat"] != asset["compat"]:
+        # 兼容性标记会直接解锁"允许在该发行版上下发变更"，等于放行执行权限，
+        # 必须由系统管理员改，并留审计；一线运维只能看不能改。
+        require(user, "system.admin", "变更兼容性验证结论")
+        if data["compat"] not in COMPAT_VALUES:
+            raise ApiError(E_PARAM, f"未知兼容性取值：{data['compat']}", 422,
+                           hint=f"可选：{'/'.join(sorted(COMPAT_VALUES))}；verified 表示已实机验证通过")
+    if "privilege" in data:
+        data["privilege"] = (data["privilege"] or "none").lower()
+        if data["privilege"] not in PRIVILEGES:
+            raise ApiError(E_PARAM, f"未知提权方式：{data['privilege']}", 422,
+                           hint="可选：none / sudo")
     if "environment" in payload and payload["environment"] != asset["environment"]:
         require(user, "system.admin", "变更主机环境属性")
         data["environment"] = payload["environment"]

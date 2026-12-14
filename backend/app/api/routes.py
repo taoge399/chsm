@@ -108,6 +108,13 @@ def reload_rules(ctx):
     return {"code": 0, "message": "success", "data": bp_svc.rule_pack_status(), "request_id": ctx["rid"]}
 
 
+@route("POST", r"/api/v1/system/activate-rules")
+def activate_rules(ctx):
+    pack_version = (ctx["body"] or {}).get("pack_version")
+    return {"code": 0, "message": "success",
+            "data": system.activate_rules(pack_version, ctx["user"]), "request_id": ctx["rid"]}
+
+
 @route("GET", r"/api/v1/rules")
 def rules(ctx):
     auth.require(ctx["user"], "asset.read", "查看规则库")

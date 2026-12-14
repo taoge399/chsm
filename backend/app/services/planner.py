@@ -199,8 +199,19 @@ def build_plan(order: dict, actor: str) -> dict:
                 action = "compliant"
                 stats["compliant"] += 1
             elif finding["status"] == "unknown":
-                action = "check"
-                stats["check_only"] += 1
+                # 值未知时不能替客户决定自动修复；但"禁止自动执行""必须人工"是策略
+                # 结论，与读数无关，必须照原样显示（否则内核升级会变成"仅检查"）。
+                policy_action = _mode_to_action(mode)
+                if policy_action in ("forbidden", "manual"):
+                    action = policy_action
+                    if action == "forbidden":
+                        stats["forbidden"] += 1
+                    else:
+                        stats["manual"] += 1
+                    max_sev = max(max_sev, SEV_RANK.get(finding["severity"], 1))
+                else:
+                    action = "check"
+                    stats["check_only"] += 1
             else:
                 action = _mode_to_action(mode)
                 if action in ("auto", "confirm"):
