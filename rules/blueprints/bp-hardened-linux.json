@@ -1,0 +1,87 @@
+{
+  "blueprint_id": "bp-hardened-linux",
+  "name": "等保加固 · Linux 增强版",
+  "version": "1.0.0",
+  "tier": "hardened",
+  "summary": "在基础版之上增加审计、登录锁定、关键文件权限等加固项。变更项更多，建议分批灰度。",
+  "applies_to": ["rhel", "debian", "openeuler", "kylin"],
+  "rules_pack": "2026.12.1",
+  "extends": "bp-std-linux",
+  "items": [
+    {
+      "code": "AUDIT-001",
+      "name": "启用系统审计",
+      "category": "日志审计",
+      "target": "auditd 运行，加载基础审计规则",
+      "risk": "medium",
+      "action": "auto",
+      "requires_restart": false,
+      "rollback": "auto",
+      "note": "审计规则会写入磁盘，需确认 /var 剩余空间充足。",
+      "variants": [
+        { "current": "auditd 未启用", "compliant": false },
+        { "current": "auditd 运行中", "compliant": true }
+      ]
+    },
+    {
+      "code": "LOGIN-001",
+      "name": "登录失败锁定",
+      "category": "账户安全",
+      "target": "连续 5 次失败锁定 300 秒",
+      "risk": "medium",
+      "action": "auto",
+      "requires_restart": false,
+      "rollback": "auto",
+      "note": "可能影响自动化脚本使用口令登录，密钥登录不受影响。",
+      "variants": [
+        { "current": "未配置失败锁定", "compliant": false },
+        { "current": "已配置 deny=5 unlock_time=300", "compliant": true }
+      ]
+    },
+    {
+      "code": "PERM-001",
+      "name": "关键文件权限",
+      "category": "文件权限",
+      "target": "/etc/shadow 400，/etc/passwd 644，/etc/sudoers 440",
+      "risk": "medium",
+      "action": "auto",
+      "requires_restart": false,
+      "rollback": "auto",
+      "note": "变更前记录原权限与属主，用于精确回滚。",
+      "variants": [
+        { "current": "/etc/shadow 为 640", "compliant": false },
+        { "current": "权限符合基线", "compliant": true }
+      ]
+    },
+    {
+      "code": "CRON-001",
+      "name": "计划任务权限审计",
+      "category": "账户安全",
+      "target": "/etc/cron* 仅 root 可写",
+      "risk": "low",
+      "action": "check",
+      "requires_restart": false,
+      "rollback": "none",
+      "note": "只读检查，发现异常仅告警，不自动改权限（避免打断业务定时任务）。",
+      "variants": [
+        { "current": "发现 1 个组可写 cron 目录", "compliant": false },
+        { "current": "cron 目录权限正常", "compliant": true }
+      ]
+    },
+    {
+      "code": "BANNER-001",
+      "name": "登录警告横幅",
+      "category": "系统安全",
+      "target": "/etc/issue 与 sshd Banner 已配置",
+      "risk": "low",
+      "action": "auto",
+      "requires_restart": false,
+      "rollback": "auto",
+      "note": "纯文本文件变更，无业务影响。",
+      "variants": [
+        { "current": "未配置登录横幅", "compliant": false },
+        { "current": "已配置", "compliant": true }
+      ]
+    }
+  ]
+}

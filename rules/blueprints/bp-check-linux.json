@@ -1,0 +1,12 @@
+{
+  "blueprint_id": "bp-check-linux",
+  "name": "仅检查 · 只读巡检",
+  "version": "1.0.0",
+  "tier": "check_only",
+  "summary": "只做检查不改配置。生产环境未拿到维护窗口、或兼容性未验证的主机，只允许用这套蓝图。",
+  "applies_to": ["rhel", "debian", "openeuler", "kylin"],
+  "rules_pack": "2026.12.1",
+  "extends": "bp-std-linux",
+  "check_only": true,
+  "items": []
+}
