@@ -54,3 +54,4 @@ Thumbs.db
 # Local patch staging (generated, not source)
 .staging/
 .applied_patches/
+var/
