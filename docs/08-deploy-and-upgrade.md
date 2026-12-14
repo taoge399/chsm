@@ -124,9 +124,26 @@ docker compose logs -f chsm
 
 1. 登录 → 资产管理 → 新增主机，或"批量导入"上传 CSV（模板见导入抽屉里的示例）。
 2. 点"测试连接"确认可达；`CHSM_EXECUTOR=ssh` 时首次连接需要**登记主机指纹**（平台不会自动信任）。
-3. 缺少凭据时先在 `var/ssh/` 放好私钥（权限 0600），文件名与资产里填的凭据名一致。
-4. 建交付单前建议先跑"仅检查"蓝图（`bp-check-linux`），确认体检结果与主机实际情况对得上——
+3. **认证只走公钥**：平台不保存主机口令，执行器用 `BatchMode=yes`，私钥放在运行平台的账号下
+   （`~/.ssh/id_ed25519` 或 ssh-agent，也可在 `~/.ssh/config` 里为该主机指定 `IdentityFile`）。
+   验证：`ssh -o BatchMode=yes <user>@<ip> 'id'` 能免密执行，才说明平台能用上这把钥匙。
+4. **提权**：普通账号读不到 `/etc/shadow`、`sshd -T` 返回 Permission denied、写不了配置。
+   资产里的「提权方式」选 `sudo`，目标机需为该账号配置 **NOPASSWD**（平台无 TTY，`sudo -n` 拿不到口令）：
+
+   ```bash
+   # 目标机上执行（一条独立文件，撤销只需删它）
+   echo 'deploy ALL=(root) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/90-chsm
+   sudo chmod 0440 /etc/sudoers.d/90-chsm && sudo visudo -c
+   # 验证
+   ssh -o BatchMode=yes deploy@<ip> 'sudo -n true && echo ok'
+   ```
+
+   没配 NOPASSWD 时不要选 sudo：命令会以"远端 sudo 需要口令"失败，这是预期行为，
+   不会挂住任务，也不会静默降级成不提权。
+5. 建交付单前建议先跑"仅检查"蓝图（`bp-check-linux`），确认体检结果与主机实际情况对得上——
    如果对不上，说明读状态的命令在这个发行版上不适用，先修执行器再谈修复。
+6. **兼容性结论**：新发行版默认 `pending`，此时只允许"仅检查"蓝图。实机核对通过后，
+   由系统管理员在资产上把兼容性改为 `verified`（会写审计；一线运维无此权限）。
 
 ---
 

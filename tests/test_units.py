@@ -67,6 +67,11 @@ def test_compare() -> None:
 
     check("软件包状态按等值比较", cmp("package_state", "installed", "installed") is True)
     check("软件包缺失判为不合规", cmp("package_state", "missing:telnet", "installed") is False)
+    check("服务不存在等价于已停用（没装 telnet 不该判不合规）",
+          cmp("service_state", "not-found", "disabled") is True)
+    check("服务不存在不等于已启用", cmp("service_state", "not-found", "enabled") is False)
+    check("masked 也算已停用", cmp("service_state", "masked", "disabled") is True)
+    check("alias 未解析时不能当作已启用", cmp("service_state", "alias", "enabled") is False)
 
     check("空值与期望值不相等", cmp("sshd_config", None, "no") is False)
     check("比较时大小写与首尾空格归一", cmp("sshd_config", "  NO ", "no") is True)
@@ -147,15 +152,20 @@ def test_sshd_text() -> None:
     ])
 
     parsed = ssh.sshd_parse(conf)
-    check("注释行不参与解析", parsed.get("permitrootlogin") == "without-password",
+    # 真机实测（Ubuntu 26.04 / OpenSSH 10.2）：重复项先出现者生效，
+    # `MaxAuthTries 3` 后跟 `7`，sshd -T 输出 3。故这里必须是 yes 而不是最后那条。
+    check("重复项取第一条（与 sshd -T 一致）", parsed.get("permitrootlogin") == "yes",
           str(parsed.get("permitrootlogin")))
+    check("注释行不参与解析", ssh.sshd_parse("# PermitRootLogin no\nPidFile /x\n").get("permitrootlogin") is None)
     check("无参数项解析为 yes", ssh.sshd_parse("UsePAM\n")["usepam"] == "yes")
 
     out = ssh.sshd_set(conf, "PermitRootLogin", "no")
     active = [ln for ln in out.splitlines() if ln.strip() and not ln.strip().startswith("#")]
     roots = [ln for ln in active if ln.lower().startswith("permitrootlogin")]
     check("改完后只剩一条生效的 PermitRootLogin", len(roots) == 1, "; ".join(roots))
-    check("改的是最后一条生效项", roots and roots[0].strip() == "PermitRootLogin no", roots[0] if roots else "")
+    check("改的是第一条生效项（否则写了不生效）", roots and roots[0].strip() == "PermitRootLogin no",
+          roots[0] if roots else "")
+    check("后面的重复项被注释掉", "chsm: 重复项" in out)
     check("原有注释保留", "# PermitRootLogin prohibit-password" in out)
     check("其他配置项未被动过", "PasswordAuthentication yes" in out)
     check("改写结果可被自己再次解析", ssh.sshd_parse(out)["permitrootlogin"] == "no")
@@ -169,6 +179,49 @@ def test_sshd_text() -> None:
 
     tail = ssh.sshd_set("", "PermitRootLogin", "no")
     check("空文件也能写入", ssh.sshd_parse(tail)["permitrootlogin"] == "no")
+
+
+def test_sshd_wrapping() -> None:
+    group("[3b] drop-in 判定与提权前缀")
+    main_with = "Port 22\nInclude /etc/ssh/sshd_config.d/*.conf\n"
+    main_without = "Port 22\n#Include /etc/ssh/sshd_config.d/*.conf\n"
+    check("识别 Ubuntu 的 Include drop-in", ssh.sshd_includes_dropin(main_with))
+    check("注释掉的 Include 不算", not ssh.sshd_includes_dropin(main_without))
+
+    check("不提权时不加前缀", ssh.wrap_privilege("none", ["id"]) == ["id"])
+    check("空值按不提权处理", ssh.wrap_privilege(None, ["id"]) == ["id"])
+    check("sudo 用 -n（无 TTY 时必须立刻失败而不是挂住）",
+          ssh.wrap_privilege("sudo", ["sshd", "-T"]) == ["sudo", "-n", "--", "sshd", "-T"])
+    check("大小写与空格容错", ssh.wrap_privilege(" SUDO ", ["id"])[:2] == ["sudo", "-n"])
+
+
+def test_pkg_listing() -> None:
+    group("[3c] dpkg 包清单解析")
+    out = "curl\t8.5.0-2\nvim\t2:9.1\nlibcurl4:amd64\t8.5.0-2\n"
+    check("按行取包名，命中即 installed", ssh.parse_dpkg_listing(out, ["curl", "vim"]) == "installed")
+    check("架构后缀不影响判断", ssh.parse_dpkg_listing(out, ["libcurl4"]) == "installed")
+    check("缺失要逐一点名", ssh.parse_dpkg_listing(out, ["curl", "telnet"]) == "missing:telnet", 
+          ssh.parse_dpkg_listing(out, ["curl", "telnet"]))
+    check("子串不算命中（libcurl4 不能顶替 curl）",
+          ssh.parse_dpkg_listing("libcurl4\t8.5.0\n", ["curl"]) == "missing:curl")
+    check("空输出全部算缺失", ssh.parse_dpkg_listing("", ["vim"]) == "missing:vim")
+
+
+def test_evaluate_status() -> None:
+    group("[1b] 结论状态：拿不到结论就说未知，不冒充不合规")
+
+    def rule(kind, expect):
+        return {"code": "T-1", "name": "测试", "category": "ssh", "severity": "high",
+                "check": {"kind": kind, "key": "k", "expect": expect}}
+
+    check("advisory 型无法判定时报 unknown（不编造不合规）",
+          engine.evaluate(rule("advisory", "latest"), "unknown")["status"] == "unknown")
+    check("读不到值时报 unknown", engine.evaluate(rule("sshd_config", "no"), "unknown")["status"] == "unknown")
+    check("空字符串同样视为未知", engine.evaluate(rule("sshd_config", "no"), "")["status"] == "unknown")
+    check("明确不合规仍然报 noncompliant",
+          engine.evaluate(rule("sshd_config", "no"), "yes")["status"] == "noncompliant")
+    check("明确合规报 compliant",
+          engine.evaluate(rule("sshd_config", "no"), "no")["status"] == "compliant")
 
 
 def test_sysctl_text() -> None:
@@ -297,6 +350,9 @@ def main() -> int:
     test_compare()
     test_validate_pack()
     test_sshd_text()
+    test_sshd_wrapping()
+    test_pkg_listing()
+    test_evaluate_status()
     test_sysctl_text()
     test_remote_parsers()
     test_auth()

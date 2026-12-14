@@ -43,7 +43,7 @@ Last reviewed: 2026-12-14（V1.0 正式版：存在可运行系统与两套可�
 |---|---|---|---|
 | 后端 + 脚本 + 测试代码行数 | 7134 行（不含规则/蓝图 JSON） | 不用于评价进度 | 统计脚本，见 V1.0 提交说明 |
 | 前端代码行数 | 1436 行（js/css/html，免构建） | 不用于评价进度 | 同上 |
-| **可运行断言数** | **128 项**（单测 68 + 端到端 60） | 必须上升，不得下降 | `python tests/test_units.py`、`python tests/api_flow.py` |
+| **可运行断言数** | **158 项**（单测 98 + 端到端 60） | 必须上升，不得下降 | `python tests/test_units.py`、`python tests/api_flow.py` |
 | **已生效门禁数** | **1 / 9**（第 7 条补丁契约） | 必须上升，不得下降 | `python scripts/chsmctl.py patch inspect <dir>` |
 | 已装补丁数 | 0（演练记录均已回滚） | 随维护线增长 | `python scripts/chsmctl.py patch list` |
 | 发布 tag 数 | 0 | V1.0 正式发布时必须打 annotated tag | `git tag -l` |
@@ -53,7 +53,8 @@ Last reviewed: 2026-12-14（V1.0 正式版：存在可运行系统与两套可�
 | 缺口 | 现状 | 影响 |
 |---|---|---|
 | 第 1~6 条门禁无工具链 | 零第三方依赖策略下未引入 tsc/mypy/ruff/gitleaks/osv-scanner/semgrep | 静态检查与依赖漏洞依赖人工评审；`docs/adr/0002` 记录取舍 |
-| SSH 执行器未实机联调 | 文本改写有单测，未在麒麟 V10 / openEuler 等发行版实机验证 | 首次进场必须逐机核对 `task_steps`（`docs/08` §4） |
+| SSH 执行器仅验证过一个发行版 | 已在 Ubuntu 26.04 / OpenSSH 10.2 实机跑通体检→下发→复验→失败回滚；麒麟 V10 / openEuler / CentOS 7、`dnf` 装包、SELinux 开启场景未验证 | 这些发行版首次进场仍须逐机核对 `task_steps`（`docs/08` §4） |
+| 兼容性结论无证据留痕 | `compat=verified` 只记录结论，不记录验证人/时间/证据 | 审计里有变更记录，但没有验证报告；客户要求时需人工附证 |
 | 审计与任务明细无自动归档 | 表长期增长，保留期未定 | 长期运行需人工归档；保留期属 aspiration 项 |
 | `degraded_readonly` 恢复出口未实现 | 仅有备份恢复路径 | 数据库级损坏时只能整体恢复，不能降级只读续跑 |
 

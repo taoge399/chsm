@@ -1,11 +1,16 @@
 {
   "blueprint_id": "bp-hardened-linux",
   "name": "生产加固 · Linux 主机",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "tier": "hardened",
   "summary": "生产环境推荐：在标准交付之上追加仅密钥登录、认证尝试次数、口令文件权限、内核重定向与审计服务。高风险项一律走审批。",
-  "applies_to": ["rhel", "debian", "openeuler", "kylin"],
-  "rules_pack": "rp-2026.12.1",
+  "applies_to": [
+    "rhel",
+    "debian",
+    "openeuler",
+    "kylin"
+  ],
+  "rules_pack": "rp-2026.12.2",
   "extends": "bp-std-linux",
   "rule_codes": [
     "ACCT-003",
@@ -15,7 +20,11 @@
     "LOG-001"
   ],
   "overrides": {
-    "SSH-001": { "mode": "confirm" },
-    "FW-001": { "mode": "confirm" }
+    "SSH-001": {
+      "mode": "confirm"
+    },
+    "FW-001": {
+      "mode": "confirm"
+    }
   }
 }

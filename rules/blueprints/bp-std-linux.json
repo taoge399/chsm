@@ -1,11 +1,16 @@
 {
   "blueprint_id": "bp-std-linux",
   "name": "标准交付 · Linux 基础版",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "tier": "standard",
-  "summary": "新机交付默认蓝图：时间、账户、SSH、内核参数、服务、防火墙、基础工具。适合绝大多数业务主机。",
-  "applies_to": ["rhel", "debian", "openeuler", "kylin"],
-  "rules_pack": "rp-2026.12.1",
+  "summary": "新机交付默认蓝图：时间、账户、SSH、内核参数、服务、防火墙、基础工具。防火墙按系统族分流：RHEL 系查 firewalld，Debian 系查 ufw（仅报告，人工处理）。",
+  "applies_to": [
+    "rhel",
+    "debian",
+    "openeuler",
+    "kylin"
+  ],
+  "rules_pack": "rp-2026.12.2",
   "check_only": false,
   "rule_codes": [
     "SYS-001",
@@ -17,12 +22,17 @@
     "SYSCTL-001",
     "SVC-001",
     "FW-001",
+    "FW-002",
     "PKG-001",
     "MNT-001",
     "KERN-001"
   ],
   "overrides": {
-    "MNT-001": { "mode": "manual" },
-    "KERN-001": { "mode": "forbidden" }
+    "MNT-001": {
+      "mode": "manual"
+    },
+    "KERN-001": {
+      "mode": "forbidden"
+    }
   }
 }

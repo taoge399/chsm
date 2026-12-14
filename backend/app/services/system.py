@@ -10,6 +10,7 @@ import shutil
 
 from ..core import audit as audit_mod
 from ..core import auth, config, db
+from ..core.errors import ApiError, E_NOT_FOUND, E_PARAM
 from .. import version
 from ..executors.base import get_executor
 from ..rules import engine
@@ -146,6 +147,34 @@ def self_check() -> dict:
         "warnings": len([c for c in checks if c["ok"] is None]),
         "checks": checks,
     }
+
+
+def activate_rules(pack_version: str, user: dict) -> dict:
+    """切换生效的规则包版本。
+
+    规则包是"安全结论的唯一来源"，换版本必须显式、可审计、可回退：
+    - 只允许系统管理员操作；
+    - 目标包必须已加载且整包校验通过（不允许带病切换）；
+    - 写入审计；旧版本数据仍保留在库中，报告可凭冻结版本复现。
+    """
+    auth.require(user, "system.admin", "切换规则包")
+    pack_version = (pack_version or "").strip()
+    packs = {p["pack_version"]: p for p in engine.sync_packs()}
+    if not packs:
+        raise ApiError(E_PARAM, "没有可用的规则包", 500, hint="先检查 rules/packs 目录")
+    if pack_version not in packs:
+        raise ApiError(E_NOT_FOUND, f"规则包不存在：{pack_version}", 404,
+                       hint=f"可选：{', '.join(sorted(packs))}；新包放到 rules/packs 下后点「重新加载」")
+    errs = engine.validate_pack(packs[pack_version])
+    if errs:
+        raise ApiError(E_PARAM, "目标规则包校验未通过，拒绝切换：" + "；".join(errs), 422)
+
+    before = engine.active_pack()["pack_version"]
+    db.set_setting("active_rules_pack", pack_version)
+    bp_svc.invalidate()
+    audit_mod.audit(user["username"], "system.rules_activated", pack_version,
+                    detail={"from": before, "to": pack_version})
+    return {"from": before, "to": pack_version, "status": bp_svc.rule_pack_status()}
 
 
 def dashboard() -> dict:

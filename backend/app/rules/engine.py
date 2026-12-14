@@ -23,7 +23,14 @@ from ..core import db
 from ..core.errors import ApiError, E_PARAM
 
 SEVERITIES = {"low", "medium", "high", "critical"}
-MODES = {"auto", "confirm", "manual", "forbidden"}
+# 修复模式：
+#   auto      自动执行
+#   confirm   需人工确认后执行
+#   manual    只能人工处理（平台不代劳）
+#   forbidden 禁止平台执行
+#   check     只检查（无 remediate 时注入的默认值，必须在校验白名单里，
+#             否则"校验通过的包入库后再校验"会必然失败）
+MODES = {"auto", "confirm", "manual", "forbidden", "check"}
 ROLLBACK_KINDS = {"auto", "manual", "none"}
 
 # 检查器白名单：kind -> 状态键前缀
@@ -141,8 +148,9 @@ def validate_pack(pack: dict) -> list[str]:
         rem = rule.get("remediate")
         if rem:
             action = rem.get("action")
-            if action is None and rem.get("mode") == "forbidden":
-                # 禁止自动执行的项目不声明动作：平台没有可下发的修复指令
+            if action is None and rem.get("mode") in ("forbidden", "manual", "check"):
+                # 不允许自动执行的项目本来就没有可下发的指令：forbidden=禁止改动、
+                # manual=必须人工处理、check=只检查。声明了动作反而是隐患。
                 pass
             elif action not in REMEDIATE_ACTIONS:
                 errs.append(f"{where} 未知修复动作 {action!r}")
@@ -236,6 +244,12 @@ def compare(kind: str, value: str, expect: str) -> bool:
         return v == e
     if kind == "package_state":
         return (v == "installed") if e == "installed" else (v == e)
+    if kind == "service_state":
+        # 服务根本不存在（not-found）或已被 mask，等价于"不会运行"：
+        # 要求"停用"的规则应当算满足，否则每台没装 telnet 的机器都会被判不合规。
+        if e == "disabled" and v in ("not-found", "masked"):
+            return True
+        return v == e
     return v == e
 
 
@@ -251,15 +265,22 @@ def display_target(rule: dict) -> str:
     return tpl.format(key=check.get("key", ""), value=check.get("expect", ""), expect=check.get("expect", ""))
 
 
+UNKNOWN_VALUES = {"unknown", "unset", ""}
+
+
 def evaluate(rule: dict, value: str) -> dict:
-    compliant = compare(rule["check"]["kind"], value, rule["check"]["expect"])
+    kind = rule["check"]["kind"]
+    # 拿不到结论就说"未知"，不要说"不合规"：advisory 型检查（如内核安全更新）
+    # 在没有漏洞库/权威数据源时本来就无法判定，报成不合规等于编造结论。
+    inconclusive = kind == "advisory" or (value or "").strip().lower() in UNKNOWN_VALUES
+    compliant = False if inconclusive else compare(kind, value, rule["check"]["expect"])
     return {
         "code": rule["code"],
         "name": rule["name"],
         "category": rule["category"],
         "category_label": rule.get("category_label", rule["category"]),
         "severity": rule["severity"],
-        "status": "compliant" if compliant else "noncompliant",
+        "status": "unknown" if inconclusive else ("compliant" if compliant else "noncompliant"),
         "current": display_current(rule, value),
         "target": display_target(rule),
         "value": value,
