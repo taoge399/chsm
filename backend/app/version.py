@@ -1,32 +1,45 @@
-"""版本清单。
+"""版本信息。
 
-原型阶段：platform 版本硬编码为 0.1.0-prototype，且 applied_patches 为空。
-自检页会如实显示"无 patch 记录 / 未接入介质仓库"，不伪装成可升级状态。
-正式实现由签名 tag 派生（docs/03 §2），不允许手写。
+单一真相源是仓库根目录的 `VERSION` 文件；发布时由 CI 校验它与签名 tag 一致。
+运行时再读 git 描述做交叉校验：如果两者不一致，自检会报"版本漂移"，
+避免出现"代码是 1.0.1、界面显示 1.0.0"这种现场排障噩梦。
 """
 
 from __future__ import annotations
 
-PLATFORM_VERSION = "0.1.0-prototype"
-PLATFORM_CHANNEL = "prototype"
-BUILD = {
-    "git_branch": "feat/prototype-v0",
-    "build_mode": "source",
-}
-OBJECTS = {
-    "platform": PLATFORM_VERSION,
-    "rules-pack": "2026.12.1",
-    "blueprint": "1.0.0",
-    "compat-matrix": "2026.11.0",
-    "agent": "未接入",
-    "offline-media": "未构建",
-}
+import subprocess
 
-GATES = [
-    {"id": "api-contract", "name": "API 契约测试", "status": "planned"},
-    {"id": "patch-contract", "name": "补丁契约校验", "status": "planned"},
-    {"id": "upgrade-matrix", "name": "升级回归矩阵", "status": "planned"},
-    {"id": "rollback-drill", "name": "回滚演练", "status": "planned"},
-    {"id": "guardrail-bypass", "name": "护栏绕过用例", "status": "partial"},
-    {"id": "compat-matrix", "name": "多发行版实测", "status": "not_run"},
-]
+from .core import config
+
+VERSION_FILE = config.ROOT / "VERSION"
+
+
+def read_version() -> str:
+    if VERSION_FILE.is_file():
+        return VERSION_FILE.read_text(encoding="utf-8").strip()
+    return "0.0.0-dev"
+
+
+def _git(*args: str) -> str | None:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(config.ROOT), *args], capture_output=True, text=True, timeout=5, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def describe() -> dict:
+    version = read_version()
+    tag = _git("describe", "--tags", "--match", "v*", "--abbrev=0")
+    dirty = _git("status", "--porcelain")
+    commit = _git("rev-parse", "--short", "HEAD")
+    return {
+        "version": version,
+        "tag": tag,
+        "tag_matches": (tag == f"v{version}") if tag else None,
+        "commit": commit,
+        "dirty": bool(dirty),
+        "build": "release" if tag == f"v{version}" else "dev",
+    }

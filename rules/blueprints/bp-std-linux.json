@@ -1,176 +1,28 @@
 {
   "blueprint_id": "bp-std-linux",
   "name": "标准交付 · Linux 基础版",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "tier": "standard",
-  "summary": "新机交付默认蓝图：时区、账户、SSH、内核参数、防火墙、基础工具。适合绝大多数业务主机。",
+  "summary": "新机交付默认蓝图：时间、账户、SSH、内核参数、服务、防火墙、基础工具。适合绝大多数业务主机。",
   "applies_to": ["rhel", "debian", "openeuler", "kylin"],
-  "rules_pack": "2026.12.1",
-  "items": [
-    {
-      "code": "SYS-001",
-      "name": "时区与时间同步",
-      "category": "系统信息",
-      "target": "时区 Asia/Shanghai，chronyd 已启用",
-      "risk": "low",
-      "action": "auto",
-      "requires_restart": false,
-      "rollback": "auto",
-      "note": "只改时区与时间服务，不影响业务进程。",
-      "variants": [
-        { "current": "UTC，chronyd 未启用", "compliant": false },
-        { "current": "Asia/Shanghai，chronyd 已启用", "compliant": true }
-      ]
-    },
-    {
-      "code": "ACCT-001",
-      "name": "账户与空口令检查",
-      "category": "账户安全",
-      "target": "无空口令账户；UID 0 仅 root",
-      "risk": "high",
-      "action": "check",
-      "requires_restart": false,
-      "rollback": "none",
-      "note": "只读检查项。发现异常账户不会自动处理，避免误锁业务账号。",
-      "variants": [
-        { "current": "检测到 1 个空口令账户（svc_legacy）", "compliant": false },
-        { "current": "无空口令账户，UID 0 仅 root", "compliant": true }
-      ]
-    },
-    {
-      "code": "SSH-001",
-      "name": "禁止 root 直接登录",
-      "category": "SSH 配置",
-      "target": "PermitRootLogin no",
-      "risk": "high",
-      "action": "confirm",
-      "requires_restart": false,
-      "rollback": "auto",
-      "note": "变更前备份 sshd_config 并保留当前会话；写入后先 sshd -t 校验，通过才重载。",
-      "variants": [
-        { "current": "PermitRootLogin yes", "compliant": false },
-        { "current": "PermitRootLogin no", "compliant": true }
-      ]
-    },
-    {
-      "code": "SSH-002",
-      "name": "禁用密码认证（仅密钥）",
-      "category": "SSH 配置",
-      "target": "PasswordAuthentication no",
-      "risk": "high",
-      "action": "confirm",
-      "requires_restart": false,
-      "rollback": "auto",
-      "note": "关闭口令登录前必须确认至少一把可用公钥，否则会切断登录入口。",
-      "variants": [
-        { "current": "PasswordAuthentication yes", "compliant": false },
-        { "current": "PasswordAuthentication no", "compliant": true }
-      ]
-    },
-    {
-      "code": "SSH-003",
-      "name": "SSH 会话超时",
-      "category": "SSH 配置",
-      "target": "ClientAliveInterval 300，ClientAliveCountMax 2",
-      "risk": "medium",
-      "action": "auto",
-      "requires_restart": false,
-      "rollback": "auto",
-      "note": "仅影响空闲会话回收，与业务端口无关。",
-      "variants": [
-        { "current": "未配置超时", "compliant": false },
-        { "current": "ClientAliveInterval 300", "compliant": true }
-      ]
-    },
-    {
-      "code": "SYSCTL-001",
-      "name": "关闭 IP 转发",
-      "category": "内核参数",
-      "target": "net.ipv4.ip_forward = 0",
-      "risk": "medium",
-      "action": "auto",
-      "requires_restart": false,
-      "rollback": "auto",
-      "note": "若主机承担路由/NAT/容器网关职责，本项必须豁免，否则会中断转发。",
-      "variants": [
-        { "current": "net.ipv4.ip_forward = 1", "compliant": false },
-        { "current": "net.ipv4.ip_forward = 0", "compliant": true }
-      ]
-    },
-    {
-      "code": "SVC-001",
-      "name": "停用不必要服务",
-      "category": "系统服务",
-      "target": "telnet.socket、rsh.socket 已停用",
-      "risk": "low",
-      "action": "auto",
-      "requires_restart": false,
-      "rollback": "auto",
-      "note": "只停用明文远程服务；停用前记录原 enable 状态用于回滚。",
-      "variants": [
-        { "current": "telnet.socket 处于 enabled", "compliant": false },
-        { "current": "无多余远程服务", "compliant": true }
-      ]
-    },
-    {
-      "code": "FW-001",
-      "name": "防火墙启用并放行管理网段",
-      "category": "网络安全",
-      "target": "firewalld 运行，仅放行管理网段 SSH",
-      "risk": "medium",
-      "action": "confirm",
-      "requires_restart": false,
-      "rollback": "auto",
-      "note": "高危断连点：变更前必须确认管理通道在白名单内，且存在带外控制台。",
-      "variants": [
-        { "current": "firewalld 未运行", "compliant": false },
-        { "current": "firewalld 运行，已放行管理网段", "compliant": true }
-      ]
-    },
-    {
-      "code": "PKG-001",
-      "name": "安装基础运维工具",
-      "category": "软件管理",
-      "target": "curl、vim、chrony 已安装",
-      "risk": "low",
-      "action": "auto",
-      "requires_restart": false,
-      "rollback": "none",
-      "note": "只做最小集合安装，不执行全量升级（禁止无差别 yum/apt upgrade）。",
-      "variants": [
-        { "current": "缺少 chrony、vim", "compliant": false },
-        { "current": "已安装完整", "compliant": true }
-      ]
-    },
-    {
-      "code": "MNT-001",
-      "name": "/tmp 挂载加固",
-      "category": "文件系统",
-      "target": "/tmp 挂载选项含 noexec,nodev,nosuid",
-      "risk": "medium",
-      "action": "manual",
-      "requires_restart": true,
-      "rollback": "manual",
-      "note": "需修改 /etc/fstab 并重新挂载，可能影响依赖 /tmp 执行的业务，必须人工确认维护窗口。",
-      "variants": [
-        { "current": "挂载选项 rw,relatime", "compliant": false },
-        { "current": "含 noexec,nodev,nosuid", "compliant": true }
-      ]
-    },
-    {
-      "code": "KERN-001",
-      "name": "内核安全更新",
-      "category": "系统补丁",
-      "target": "内核升级至厂商最新安全版本",
-      "risk": "high",
-      "action": "forbidden",
-      "requires_restart": true,
-      "rollback": "none",
-      "note": "默认禁止远程自动执行：需重启、回滚依赖引导回退，必须独立维护窗口与人工预案。",
-      "variants": [
-        { "current": "存在 3 个内核安全更新", "compliant": false },
-        { "current": "内核为最新版本", "compliant": true }
-      ]
-    }
-  ]
+  "rules_pack": "rp-2026.12.1",
+  "check_only": false,
+  "rule_codes": [
+    "SYS-001",
+    "SYS-002",
+    "ACCT-001",
+    "ACCT-002",
+    "SSH-001",
+    "SSH-003",
+    "SYSCTL-001",
+    "SVC-001",
+    "FW-001",
+    "PKG-001",
+    "MNT-001",
+    "KERN-001"
+  ],
+  "overrides": {
+    "MNT-001": { "mode": "manual" },
+    "KERN-001": { "mode": "forbidden" }
+  }
 }

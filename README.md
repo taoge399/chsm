@@ -1,64 +1,128 @@
 # CHSM — CloudHost Security Manager
 
-天翼云主机初始化与安全管理平台。面向商用交付与一线运维：标准化初始化、最小化安全配置、安全基线、漏洞治理、云上云下统一管理。
+天翼云主机初始化与安全管理平台。面向商用交付与一线运维：标准化初始化、最小化安全配置、安全基线、
+云上云下统一管理。
 
-**当前阶段：可运行原型（prototype）**。规划文档已成型，并在其上实现了一个用于评审的原型：一条"选主机 → 体检 → 选蓝图 → 风险确认 → 审批 → 执行 → 复验/报告"的 7 步交付向导，配套权限分离、计划一次性消费、幂等、急停、失败隔离与审计哈希链。
+**当前版本：V1.0.0（可交付正式版）**。一条完整的交付主线已经跑通并落库：
+`选主机 → 体检 → 选蓝图 → 出计划 → 风险确认 → 审批 → 灰度执行 → 复验 → 签字报告`。
+护栏（职责分离、计划指纹与一次性消费、维护窗口、并发上限、急停、单机失败隔离并回滚、审计哈希链）
+全部是真实代码路径，不是前端演示。
 
-原型**不代表产品完成度**：执行器是仿真的，不连真实主机；未接天翼云 API；无漏洞扫描；数据存 JSON 而非 PostgreSQL。逐项边界见 `docs/06-prototype.md`。`CONSTRAINTS.md` 如实标注门禁 0/9 已生效、`git tag -l` 为空。
+**V1.0 真实做了什么、没做什么**，以 `docs/07` §1 与 §7 为准，请先看那张表再评估：
+真实主机下发走系统 `ssh`（**未做真机联调**）；未接天翼云 IAM；未接漏洞扫描；单机 SQLite；
+容器形态的补丁通道不适用。这些不是"以后再说"，是写进验收清单的边界。
 
 ## 快速开始
 
 ```bash
 cd D:/learn/code/chsm
-python run.py            # http://127.0.0.1:8788
-python tests/smoke_flow.py   # 27 项护栏回归
-python scripts/seed_demo.py  # 重置并生成一单完整交付 + 一单待审批
+python run.py                     # http://127.0.0.1:8788
 ```
 
-零第三方依赖（Python 3.11+ 标准库）。演示账号口令统一 `demo123`：`zhangwei`（一线运维）/ `liyun`（安全审批）/ `admin`（平台管理员）。
+演示模式（默认）内置 5 个账号，口令统一 `demo1234`，登录页可一键切换：
+
+| 账号 | 角色 | 能做什么 |
+|---|---|---|
+| `zhangwei` | 一线运维 ops | 建单、体检、出计划、执行 |
+| `liyun` | 安全审批 approver | 放行/驳回（不能自己执行） |
+| `auditor` | 审计 auditor | 只读 + 审计导出 |
+| `viewer` | 只读 viewer | 只读 |
+| `admin` | 管理员 admin | 全部 + 系统设置 |
+
+生产部署必须 `CHSM_DEMO=0`：首启生成随机管理员口令到 `var/initial-admin.txt`。
+
+## 测试与自检
+
+```bash
+python tests/test_units.py        # 68 项纯函数单测（规则比较/文本改写/口令/策略）
+python tests/api_flow.py          # 60 项 HTTP 端到端回归（需服务已启动）
+python scripts/chsmctl.py doctor  # 10 项现场自检，每项带处理建议
+python scripts/chsmctl.py backup  # 一致性备份包
+```
+
+回归覆盖的重点不是"接口能返回 200"，而是：无审批不能执行、自审自批被拒、计划只能用一次、
+换幂等键不能重复消费、生产不确认维护窗口被拒、注入故障的主机自动回滚且不影响其他主机、
+急停后剩余主机不下发、复验读的是真实状态而不是缓存、审计链可校验且数据库禁止改删。
+
+## 零第三方依赖
+
+Python 3.11+ 标准库 + 免构建原生 JS。`python run.py` 即可运行，无需 pip / npm。
+取舍与迁移路径见 `docs/adr/0002`、`docs/adr/0003`。
+
+## 部署
+
+```bash
+# 裸机 / 虚拟机
+python scripts/chsmctl.py doctor && python run.py
+
+# Docker Compose（含 nginx TLS 终止）
+cd deployment && cp .env.example .env && vi .env
+docker compose --env-file .env up -d --build
+```
+
+完整步骤、systemd 单元、验收清单见 **`docs/08-deploy-and-upgrade.md`**。
+
+## 升级与打补丁
+
+平台自身可升级、可打补丁是产品需求之一，V1.0 实现了其中可承诺的部分：
+
+```bash
+python scripts/chsmctl.py patch list
+python scripts/chsmctl.py patch inspect deployment/patches/P-2026.001
+python scripts/chsmctl.py patch apply   deployment/patches/P-2026.001 --yes
+python scripts/chsmctl.py patch rollback P-2026.001 --yes
+```
+
+已实现：清单契约校验、逐文件 sha256、`from_versions` 精确匹配、受保护路径禁写、依赖/互斥检查、
+openssl 离线验签（未签名默认拒绝）、原子替换 + 失败自动还原、安装记录与审计留痕、一键回滚。
+未实现（带相关字段的包会被**直接拒绝**，不静默忽略）：三路合并、SBOM/组合清单、分批提交续跑。
+详见 `docs/03` 与 `deployment/patches/README.md`。
 
 ## 文档索引
 
 | 文档 | 内容 |
 |---|---|
 | `docs/01-charter.md` | 项目章程：定义、不可协商底座、完成标准、待核实清单 |
-| `docs/02-prd-v1.1.md` | 需求基线：商用交付版 PRD V1.1（10 组需求 + 验收判据 + 版本切分） |
-| `docs/03-versioning-and-patching.md` | **版本与补丁体系**：版本对象、补丁契约、升级状态机、回滚边界、兼容契约、CI 门禁 |
-| `docs/04-git-and-release.md` | Git 工作流、分支/标签/变更日志、发版与维护线 |
+| `docs/02-prd-v1.1.md` | 需求基线：商用交付版 PRD V1.1 |
+| `docs/03-versioning-and-patching.md` | 版本对象、补丁契约、升级状态机、回滚边界 |
+| `docs/04-git-and-release.md` | Git 工作流、分支/标签、发版纪律 |
 | `docs/05-adversarial-review.md` | 自我批判记录：对抗式复核发现与修正对照 |
-| `docs/06-prototype.md` | **原型说明**：怎么跑、覆盖了什么、明确没做什么、已知短板 |
-| `docs/adr/0001-*.md` | 决策：独立仓库与六类版本对象 |
-| `docs/adr/0002-prototype-tech-form.md` | 决策：原型阶段零依赖形态，与正式选型的替换路径 |
-| `spec/capability-map.md` | 能力地图（Phase 0，模块 id、依赖方向、构建顺序） |
-| `tasks/plan.md` / `tasks/todo.md` | 实施计划与任务清单 |
-| `CONSTRAINTS.md` | 项目质量门槛（含"规划中/已生效"状态标注） |
+| `docs/06-prototype.md` | 原型阶段说明（历史存档，结论已被 V1.0 取代） |
+| **`docs/07-architecture-and-runbook.md`** | **架构、数据模型、交付时序、安全设计、故障处置、已知边界** |
+| **`docs/08-deploy-and-upgrade.md`** | **部署、纳管、首次变更、升级补丁、备份恢复、回滚决策树、验收清单** |
+| `docs/adr/0001~0004` | 决策记录：独立仓库与版本对象 / 零依赖形态 / SQLite / 执行器抽象 |
+| `spec/capability-map.md` | 能力地图（模块 id、依赖方向） |
+| `tasks/plan.md`、`tasks/todo.md` | 实施计划与任务清单 |
+| `CONSTRAINTS.md` | 质量门槛（含"规划中/已生效"的诚实标注） |
 | `CHANGELOG.md` | 面向使用者的变更日志 |
 
 ## 目录骨架
 
 ```
-backend/app/    原型服务：core（路由/安全/状态）→ services（蓝图/计划/执行/报告）→ api
-frontend/       无构建原生 JS 单页（原型）；正式版按 ADR 0002 迁 Vue 3
-agent/          主机 Agent（V1.1，未实现）
-rules/blueprints/  3 套版本化蓝图；baseline / vulnerability 规则库待补
-deployment/     部署介质、补丁包清单、nginx 配置（规划中）
-scripts/        演示数据与校验工具
-tests/          端到端护栏回归（smoke_flow.py）
-run.py          原型启动入口
-docs/, spec/, tasks/
+backend/app/
+  core/          config / db（SQLite+迁移）/ auth / audit / errors / http（路由与安全头）
+  rules/         规则引擎：检查器与修复动作白名单、规则包校验、比较语义
+  executors/     Executor 接口 + SimulateExecutor + SSHExecutor
+  services/      assets / blueprints / planner / execution / orders / reports / policy / system / patching
+  api/routes.py  全部 REST 路由（只做鉴权与参数校验）
+  cli.py         后端运维命令（doctor / rules / user / audit）
+frontend/        免构建原生 JS 单页（侧边栏 + 七步向导 + 审批 / 任务 / 规则库 / 审计 / 自检）
+rules/           packs/（版本化规则包）+ blueprints/（蓝图，只引用规则编号 + overrides）
+deployment/      Dockerfile / docker-compose / nginx / 补丁介质目录 / 验签公钥
+scripts/         chsmctl.py（现场运维 CLI）、build_patch.py、seed_demo.py
+tests/           test_units.py（纯函数）、api_flow.py（端到端）
+agent/           主机 Agent（V1.1，未实现，目录留空）
 ```
 
 ## Git 约定（摘要）
 
-- 本仓库是**独立 git 仓库**，分支 `main`。父目录 `D:/learn` 另有仓库，已通过 `D:/learn/.git/info/exclude` 本地排除 `code/chsm/`，互不影响。
-- trunk-based：`main` 始终可发布；短生命周期 `feature/*`、`fix/*`；`release/1.x` 维护线；`hotfix/*` 从发布 tag 切出。
-- Conventional Commits，原子提交，版本从 tag 派生，不在源码里手写版本号。
+- 独立 git 仓库，trunk-based：`main` 始终可发布；短生命周期 `feature/*`、`fix/*`；`release/1.x` 维护线；
+  `hotfix/*` 从发布 tag 切出。
+- Conventional Commits，原子提交；版本从签名 tag 派生，不在源码里手写版本号（`VERSION` 与 tag 交叉校验）。
 - 详见 `docs/04-git-and-release.md`。
 
-## 版本与补丁能力
+## 尚未确认（不在代码里假装确定）
 
-本项目的产品需求之一是"平台自己能升级、能打补丁"。这不是一个按钮，而是贯穿仓库设计的工程体系：**6 个独立版本对象、4 类变更通道、机器可读补丁契约、可重入升级状态机、明确的回滚边界、升级回归矩阵**。详见 `docs/03-versioning-and-patching.md`。
-
-## 尚未确认
-
-见 `docs/01-charter.md` 的"待核实与待确认"章节：商用形态、支持周期数值、离线验签密钥托管方式、RTO/RPO、等保条款等。凡涉及外部技术事实（天翼云 API 签名、Trivy/OpenSCAP 覆盖边界、麒麟 V10 差异、发行版生命周期）均须按官方文档与实机验证，本仓库不把它们写成结论。
+见 `docs/01-charter.md` 的待核实清单：商用形态、支持周期数值、离线验签密钥托管方式、RTO/RPO、
+等保条款，以及天翼云 API 签名、Trivy/OpenSCAP 覆盖边界、麒麟 V10 差异等外部技术事实。
+凡未实机/官方文档验证的，一律标注为未核实，不写成结论。

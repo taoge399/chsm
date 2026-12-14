@@ -1,0 +1,471 @@
+"""SQLite 持久化层（v1.0 单机形态）。
+
+取舍说明（ADR 0003）：
+- v1.0 要在客户现场离线部署，不引入 PostgreSQL 依赖；SQLite（WAL）足以支撑
+  首期 500 台资产规模。所有 SQL 均通过本模块，未来换库只需替换这一层。
+- 结构化的部分（订单/任务/审批/资产）用真表 + 索引；计划、任务步骤、规则快照
+  这类"文档型"负载用 JSON 列，避免为每个字段造表导致迁移地狱。
+- 审计表用触发器禁止 UPDATE/DELETE，篡改只能绕过数据库直接改文件，
+  这已超出"应用层管理员"的能力边界，并由哈希链再做一次自证。
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import sqlite3
+import threading
+import datetime as dt
+from typing import Any, Iterable
+
+from . import config
+
+_local = threading.local()
+_init_lock = threading.Lock()
+_initialized = False
+
+
+def utcnow() -> str:
+    return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
+
+
+MIGRATIONS: list[tuple[int, list[str]]] = [
+    (
+        1,
+        [
+            """
+            CREATE TABLE users (
+                id TEXT PRIMARY KEY,
+                username TEXT NOT NULL UNIQUE,
+                display TEXT NOT NULL,
+                role TEXT NOT NULL,
+                password_hash TEXT NOT NULL,
+                disabled INTEGER NOT NULL DEFAULT 0,
+                failed_attempts INTEGER NOT NULL DEFAULT 0,
+                locked_until TEXT,
+                last_login_at TEXT,
+                created_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE sessions (
+                token_hash TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id),
+                csrf TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                revoked_at TEXT,
+                ip TEXT,
+                user_agent TEXT
+            )
+            """,
+            "CREATE INDEX idx_sessions_user ON sessions(user_id)",
+            """
+            CREATE TABLE assets (
+                id TEXT PRIMARY KEY,
+                hostname TEXT NOT NULL,
+                management_ip TEXT NOT NULL,
+                business_ip TEXT,
+                provider TEXT NOT NULL,
+                environment TEXT NOT NULL,
+                os_family TEXT NOT NULL,
+                os_name TEXT NOT NULL,
+                os_version TEXT NOT NULL,
+                arch TEXT NOT NULL DEFAULT 'x86_64',
+                access_type TEXT NOT NULL DEFAULT 'ssh',
+                credential_ref TEXT,
+                ssh_port INTEGER NOT NULL DEFAULT 22,
+                status TEXT NOT NULL DEFAULT 'unknown',
+                compat TEXT NOT NULL DEFAULT 'pending',
+                lifecycle TEXT NOT NULL DEFAULT 'supported',
+                business TEXT,
+                owner TEXT,
+                sim_profile TEXT NOT NULL DEFAULT 'typical',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                deleted_at TEXT
+            )
+            """,
+            "CREATE INDEX idx_assets_env ON assets(environment)",
+            "CREATE INDEX idx_assets_provider ON assets(provider)",
+            "CREATE INDEX idx_assets_os ON assets(os_family, os_version)",
+            """
+            CREATE TABLE host_states (
+                asset_id TEXT NOT NULL REFERENCES assets(id),
+                state_key TEXT NOT NULL,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (asset_id, state_key)
+            )
+            """,
+            """
+            CREATE TABLE rule_packs (
+                version TEXT PRIMARY KEY,
+                checksum TEXT NOT NULL,
+                loaded_at TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1
+            )
+            """,
+            """
+            CREATE TABLE rule_pack_rules (
+                pack_version TEXT NOT NULL,
+                code TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                PRIMARY KEY (pack_version, code)
+            )
+            """,
+            """
+            CREATE TABLE orders (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                environment TEXT NOT NULL,
+                blueprint_id TEXT NOT NULL,
+                blueprint_version TEXT NOT NULL,
+                rules_pack_version TEXT NOT NULL,
+                check_only INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL,
+                created_by TEXT NOT NULL,
+                created_by_display TEXT NOT NULL,
+                approved_by TEXT,
+                window_confirmed INTEGER NOT NULL DEFAULT 0,
+                plan_id TEXT,
+                task_id TEXT,
+                approval_id TEXT,
+                verify_conclusion TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                deleted_at TEXT
+            )
+            """,
+            "CREATE INDEX idx_orders_status ON orders(status)",
+            "CREATE INDEX idx_orders_created ON orders(created_at DESC)",
+            "CREATE TABLE order_assets (order_id TEXT NOT NULL, asset_id TEXT NOT NULL, PRIMARY KEY (order_id, asset_id))",
+            """
+            CREATE TABLE prechecks (
+                id TEXT PRIMARY KEY,
+                order_id TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX idx_prechecks_order ON prechecks(order_id, created_at DESC)",
+            """
+            CREATE TABLE plans (
+                id TEXT PRIMARY KEY,
+                order_id TEXT NOT NULL,
+                digest TEXT NOT NULL,
+                risk_level TEXT NOT NULL,
+                requires_approval INTEGER NOT NULL DEFAULT 0,
+                requires_window INTEGER NOT NULL DEFAULT 0,
+                restart_count INTEGER NOT NULL DEFAULT 0,
+                stats TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                consumed_at TEXT,
+                created_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX idx_plans_order ON plans(order_id)",
+            """
+            CREATE TABLE approvals (
+                id TEXT PRIMARY KEY,
+                order_id TEXT NOT NULL,
+                plan_id TEXT NOT NULL,
+                plan_digest TEXT NOT NULL,
+                requested_by TEXT NOT NULL,
+                requested_at TEXT NOT NULL,
+                status TEXT NOT NULL,
+                approver_id TEXT,
+                decided_at TEXT,
+                decision TEXT,
+                comment TEXT,
+                window_confirmed INTEGER NOT NULL DEFAULT 0,
+                expires_at TEXT
+            )
+            """,
+            "CREATE INDEX idx_approvals_status ON approvals(status, requested_at DESC)",
+            """
+            CREATE TABLE tasks (
+                id TEXT PRIMARY KEY,
+                order_id TEXT NOT NULL,
+                plan_id TEXT NOT NULL,
+                plan_digest TEXT NOT NULL,
+                environment TEXT NOT NULL,
+                status TEXT NOT NULL,
+                progress INTEGER NOT NULL DEFAULT 0,
+                current_step TEXT,
+                concurrency_limit INTEGER NOT NULL DEFAULT 2,
+                stop_requested INTEGER NOT NULL DEFAULT 0,
+                idempotency_key TEXT UNIQUE,
+                created_by TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                started_at TEXT,
+                finished_at TEXT,
+                heartbeat_at TEXT,
+                summary TEXT,
+                error TEXT
+            )
+            """,
+            "CREATE INDEX idx_tasks_status ON tasks(status)",
+            "CREATE INDEX idx_tasks_order ON tasks(order_id)",
+            """
+            CREATE TABLE task_hosts (
+                id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL REFERENCES tasks(id),
+                asset_id TEXT NOT NULL,
+                hostname TEXT NOT NULL,
+                environment TEXT NOT NULL,
+                status TEXT NOT NULL,
+                error TEXT,
+                rolled_back INTEGER NOT NULL DEFAULT 0,
+                started_at TEXT,
+                finished_at TEXT,
+                seq INTEGER NOT NULL
+            )
+            """,
+            "CREATE INDEX idx_task_hosts_task ON task_hosts(task_id, seq)",
+            """
+            CREATE TABLE task_steps (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_host_id TEXT NOT NULL REFERENCES task_hosts(id),
+                seq INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                status TEXT NOT NULL,
+                detail TEXT,
+                created_at TEXT
+            )
+            """,
+            "CREATE INDEX idx_task_steps_host ON task_steps(task_host_id, seq)",
+            """
+            CREATE TABLE baseline_results (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                asset_id TEXT NOT NULL,
+                rule_code TEXT NOT NULL,
+                pack_version TEXT NOT NULL,
+                scan_ref TEXT NOT NULL,
+                status TEXT NOT NULL,
+                current_value TEXT,
+                created_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX idx_baseline_results ON baseline_results(asset_id, rule_code, created_at)",
+            """
+            CREATE TABLE applied_patches (
+                patch_id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                version TEXT NOT NULL,
+                from_version TEXT,
+                to_version TEXT,
+                checksum TEXT,
+                operator TEXT,
+                result TEXT NOT NULL,
+                state TEXT NOT NULL,
+                detail TEXT,
+                applied_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE idempotency (
+                key TEXT PRIMARY KEY,
+                scope TEXT NOT NULL,
+                request_hash TEXT,
+                response TEXT,
+                created_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE audit_logs (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                action TEXT NOT NULL,
+                target TEXT,
+                result TEXT NOT NULL,
+                detail TEXT,
+                request_id TEXT,
+                prev_hash TEXT NOT NULL,
+                hash TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX idx_audit_ts ON audit_logs(ts DESC)",
+            """
+            CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit_logs
+            BEGIN SELECT RAISE(ABORT, '审计日志只允许追加，禁止修改'); END
+            """,
+            """
+            CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit_logs
+            BEGIN SELECT RAISE(ABORT, '审计日志只允许追加，禁止删除'); END
+            """,
+            "CREATE TABLE counters (scope TEXT PRIMARY KEY, value INTEGER NOT NULL)",
+            "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+        ],
+    ),
+    (
+        2,
+        [
+            "ALTER TABLE assets ADD COLUMN tags TEXT",
+            "ALTER TABLE assets ADD COLUMN note TEXT",
+            "CREATE INDEX idx_task_hosts_asset ON task_hosts(asset_id)",
+        ],
+    ),
+    (
+        3,
+        [
+            "ALTER TABLE tasks ADD COLUMN params TEXT",
+            """
+            CREATE TABLE asset_compliance (
+                asset_id TEXT PRIMARY KEY,
+                pack_version TEXT NOT NULL,
+                total INTEGER NOT NULL,
+                compliant INTEGER NOT NULL,
+                noncompliant INTEGER NOT NULL,
+                unknown INTEGER NOT NULL DEFAULT 0,
+                scan_ref TEXT,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            "CREATE TABLE user_prefs (username TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at TEXT NOT NULL)",
+            "ALTER TABLE orders ADD COLUMN verify TEXT",
+        ],
+    ),
+]
+
+
+def connect() -> sqlite3.Connection:
+    conn = getattr(_local, "conn", None)
+    if conn is None:
+        config.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(config.DB_PATH), timeout=15, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=FULL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA busy_timeout=10000")
+        _local.conn = conn
+    return conn
+
+
+def close() -> None:
+    conn = getattr(_local, "conn", None)
+    if conn is not None:
+        conn.close()
+        _local.conn = None
+
+
+@contextlib.contextmanager
+def tx():
+    """写事务。SQLite 的 BEGIN IMMEDIATE 能避免多线程下的写饥饿升级失败。"""
+    conn = connect()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield conn
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+
+
+def query(sql: str, params: Iterable[Any] = ()) -> list[dict]:
+    cur = connect().execute(sql, tuple(params))
+    return [dict(r) for r in cur.fetchall()]
+
+
+def query_one(sql: str, params: Iterable[Any] = ()) -> dict | None:
+    rows = query(sql, params)
+    return rows[0] if rows else None
+
+
+def execute(sql: str, params: Iterable[Any] = ()) -> int:
+    with tx() as conn:
+        cur = conn.execute(sql, tuple(params))
+        return cur.lastrowid or 0
+
+
+def insert(table: str, data: dict) -> None:
+    cols = ", ".join(data)
+    marks = ", ".join("?" for _ in data)
+    with tx() as conn:
+        conn.execute(f"INSERT INTO {table} ({cols}) VALUES ({marks})", tuple(_enc(v) for v in data.values()))
+
+
+def update(table: str, pk_col: str, pk: str, data: dict) -> None:
+    if not data:
+        return
+    sets = ", ".join(f"{k}=?" for k in data)
+    with tx() as conn:
+        conn.execute(f"UPDATE {table} SET {sets} WHERE {pk_col}=?", tuple(_enc(v) for v in data.values()) + (pk,))
+
+
+def _enc(value: Any) -> Any:
+    if isinstance(value, bool):
+        return 1 if value else 0
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False)
+    return value
+
+
+def dec(value: Any, default: Any = None) -> Any:
+    """读取 JSON 列；非 JSON 内容原样返回。"""
+    if value is None or value == "":
+        return default
+    if isinstance(value, (dict, list)):
+        return value
+    try:
+        return json.loads(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def next_id(prefix: str) -> str:
+    """人类可读的业务 ID：前缀-日期-当日序号（DO-20261214-0007）。"""
+    day = dt.date.today().strftime("%Y%m%d")
+    scope = f"{prefix}:{day}"
+    with tx() as conn:
+        row = conn.execute("SELECT value FROM counters WHERE scope=?", (scope,)).fetchone()
+        nxt = (row["value"] if row else 0) + 1
+        conn.execute(
+            "INSERT INTO counters (scope, value) VALUES (?, ?) "
+            "ON CONFLICT(scope) DO UPDATE SET value=excluded.value",
+            (scope, nxt),
+        )
+    return f"{prefix}-{day}-{nxt:04d}"
+
+
+def setting(key: str, default: str | None = None) -> str | None:
+    row = query_one("SELECT value FROM settings WHERE key=?", (key,))
+    return row["value"] if row else default
+
+
+def set_setting(key: str, value: str) -> None:
+    execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (key, value),
+    )
+
+
+def init_db() -> dict:
+    """应用未执行的迁移，返回 {from, to, applied}。可重复调用（幂等）。"""
+    global _initialized
+    with _init_lock:
+        config.ensure_dirs()
+        conn = connect()
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+        )
+        current = query_one("SELECT MAX(version) AS v FROM schema_migrations")
+        start = current["v"] if current and current["v"] else 0
+        applied: list[int] = []
+        for version, statements in MIGRATIONS:
+            if version <= start:
+                continue
+            with tx() as c:
+                for stmt in statements:
+                    c.execute(stmt)
+                c.execute("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)", (version, utcnow()))
+            applied.append(version)
+        _initialized = True
+        return {"from": start, "to": max(v for v, _ in MIGRATIONS), "applied": applied}
+
+
+def schema_version() -> int:
+    row = query_one("SELECT MAX(version) AS v FROM schema_migrations")
+    return int(row["v"]) if row and row["v"] else 0

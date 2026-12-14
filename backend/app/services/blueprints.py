@@ -1,63 +1,73 @@
-"""蓝图加载与解析。
+"""蓝图：把"标准交付应该做成什么样"表达成规则编号 + 覆盖项。
 
-蓝图是版本化对象（docs/03 §2）：交付单会冻结 blueprint_id + version，
-因此这里只读加载，不做运行时热改；`extends` 在加载期展开，保证冻结快照
-就是最终生效项集合。
+v2 起蓝图不再内嵌检查逻辑（v1 的 variants 已删除）：蓝图只引用规则编号，
+规则的检查/修复由规则包定义。这样同一套规则可以被多套蓝图复用，
+也不会出现"蓝图说 644、规则说 600"这种自相矛盾。
 """
 
 from __future__ import annotations
 
 import json
-import pathlib
-import zlib
 from typing import Any
 
-ROOT = pathlib.Path(__file__).resolve().parents[3]
-BP_DIR = ROOT / "rules" / "blueprints"
+from ..core import config, db
+from ..core.errors import ApiError, E_NOT_FOUND, E_PARAM
+from ..rules import engine
 
 _CACHE: dict[str, dict] = {}
 
 
-def _norm(key: str) -> str:
-    return key.replace("-", "_")
+def _norm(value: str) -> str:
+    return value.replace("-", "_")
+
+
+def _load_files() -> dict[str, dict]:
+    raw: dict[str, dict] = {}
+    root = config.RULES_DIR / "blueprints"
+    if not root.is_dir():
+        return raw
+    for path in sorted(root.glob("*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ApiError(E_PARAM, f"蓝图文件 {path.name} 无法解析：{exc}", 500)
+        raw[_norm(data["blueprint_id"])] = data
+    return raw
 
 
 def load_all() -> list[dict]:
-    """返回已展开 extends 的蓝图列表（保持文件顺序）。"""
-    raw: dict[str, dict] = {}
-    order: list[str] = []
-    for path in sorted(BP_DIR.glob("*.json")):
-        data = json.loads(path.read_text(encoding="utf-8"))
-        key = _norm(data["blueprint_id"])
-        raw[key] = data
-        order.append(key)
-
+    raw = _load_files()
     resolved: dict[str, dict] = {}
 
     def resolve(key: str, stack: tuple[str, ...] = ()) -> dict:
         if key in resolved:
             return resolved[key]
         if key in stack:
-            raise ValueError(f"蓝图循环继承: {' -> '.join(stack + (key,))}")
+            raise ApiError(E_PARAM, f"蓝图存在循环继承：{' -> '.join(stack + (key,))}", 500)
+        if key not in raw:
+            raise ApiError(E_NOT_FOUND, f"蓝图不存在：{key}", 404)
         bp = raw[key]
-        items: list[dict] = []
-        parent_pack = None
+        codes: list[str] = []
+        overrides: dict[str, dict] = {}
+        pack = bp.get("rules_pack")
         if bp.get("extends"):
-            parent_key = _norm(bp["extends"])
-            if parent_key not in raw:
-                raise ValueError(f"蓝图 {bp['blueprint_id']} 继承了不存在的 {bp['extends']}")
-            parent = resolve(parent_key, stack + (key,))
-            items.extend(dict(i) for i in parent["items"])
-            parent_pack = parent.get("rules_pack")
-        items.extend(dict(i) for i in bp.get("items", []))
-        if bp.get("check_only"):
-            items = [{**i, "action": "check"} for i in items]
-        merged = {**bp, "items": items, "rules_pack": bp.get("rules_pack") or parent_pack}
+            parent = resolve(_norm(bp["extends"]), stack + (key,))
+            codes.extend(parent["rule_codes"])
+            overrides.update(parent.get("overrides") or {})
+            pack = pack or parent.get("rules_pack")
+        codes.extend(bp.get("rule_codes") or [])
+        overrides.update(bp.get("overrides") or {})
+        merged = {
+            **bp,
+            "rule_codes": list(dict.fromkeys(codes)),
+            "overrides": overrides,
+            "rules_pack": pack,
+        }
         merged.pop("extends", None)
         resolved[key] = merged
         return merged
 
-    return [resolve(k) for k in order]
+    return [resolve(k) for k in raw]
 
 
 def cached_all() -> list[dict]:
@@ -67,15 +77,24 @@ def cached_all() -> list[dict]:
     return list(_CACHE.values())
 
 
+def invalidate() -> None:
+    global _CACHE
+    _CACHE = {}
+
+
 def get(blueprint_id: str) -> dict:
     for bp in cached_all():
         if bp["blueprint_id"] == blueprint_id:
             return bp
-    raise KeyError(blueprint_id)
+    raise ApiError(E_NOT_FOUND, f"蓝图不存在：{blueprint_id}", 404, hint="请刷新页面后重新选择蓝图")
+
+
+def supports(bp: dict, asset: dict) -> bool:
+    return asset.get("os_family") in (bp.get("applies_to") or [])
 
 
 def recommend(asset: dict) -> str:
-    """按环境与兼容性推荐蓝图，用户只需确认。"""
+    """按兼容性与环境给出默认蓝图，一线人员只需要确认。"""
     if asset.get("compat") != "verified":
         return "bp-check-linux"
     if asset.get("environment") in ("production", "staging"):
@@ -83,28 +102,70 @@ def recommend(asset: dict) -> str:
     return "bp-std-linux"
 
 
-def supports(bp: dict, asset: dict) -> bool:
-    return asset.get("os_family") in bp.get("applies_to", [])
-
-
-def current_value(item: dict, asset: dict) -> dict:
-    """稳定复现"当前值"：同一主机同一规则每次结果一致，便于复扫对比。"""
-    variants = item.get("variants") or [{"current": "未知", "compliant": False}]
-    if item["code"] in asset.get("forced_issues", []):
-        return variants[0]
-    idx = zlib.crc32(f"{asset['id']}:{item['code']}".encode()) % len(variants)
-    return variants[idx]
+def resolve_rules(bp: dict, pack_version: str | None = None) -> list[dict]:
+    """把蓝图展开成规则对象列表（含覆盖项），并校验规则编号存在。"""
+    version = pack_version or bp.get("rules_pack") or engine.active_pack()["pack_version"]
+    available = {r["code"]: r for r in engine.pack_rules(version)}
+    if not available:
+        raise ApiError(E_PARAM, f"规则包 {version} 没有任何规则", 500)
+    out: list[dict] = []
+    missing: list[str] = []
+    for code in bp["rule_codes"]:
+        rule = available.get(code)
+        if not rule:
+            missing.append(code)
+            continue
+        override = (bp.get("overrides") or {}).get(code) or {}
+        if override:
+            rule = {**rule, "remediate": {**(rule.get("remediate") or {}), **override}}
+        if bp.get("check_only"):
+            rule = {**rule, "remediate": {**(rule.get("remediate") or {}), "mode": "check"}}
+        out.append(rule)
+    if missing:
+        raise ApiError(E_PARAM, f"蓝图引用了规则包 {version} 中不存在的规则：{', '.join(missing)}", 500,
+                       hint="请检查蓝图与规则包版本是否匹配")
+    return out
 
 
 def public_bp(bp: dict) -> dict[str, Any]:
+    try:
+        rules = resolve_rules(bp)
+        rule_meta = [
+            {"code": r["code"], "name": r["name"], "severity": r["severity"],
+             "mode": (r.get("remediate") or {}).get("mode", "check")}
+            for r in rules
+        ]
+        error = None
+    except ApiError as exc:
+        rule_meta, error = [], exc.message
     return {
         "blueprint_id": bp["blueprint_id"],
         "name": bp["name"],
         "version": bp["version"],
-        "tier": bp["tier"],
-        "summary": bp["summary"],
-        "applies_to": bp["applies_to"],
-        "rules_pack": bp["rules_pack"],
+        "tier": bp.get("tier", "standard"),
+        "summary": bp.get("summary", ""),
+        "applies_to": bp.get("applies_to", []),
+        "rules_pack": bp.get("rules_pack"),
         "check_only": bool(bp.get("check_only")),
-        "item_count": len(bp["items"]),
+        "rule_count": len(bp["rule_codes"]),
+        "rules": rule_meta,
+        "error": error,
+    }
+
+
+def rule_pack_status() -> dict:
+    pack = engine.active_pack()
+    rows = db.query("SELECT * FROM rule_packs ORDER BY loaded_at DESC")
+    errs = {
+        row["key"].split(":", 1)[1]: row["value"]
+        for row in db.query("SELECT key, value FROM settings WHERE key LIKE 'rules_pack_error:%' AND value != ''")
+    }
+    return {
+        "active": pack["pack_version"],
+        "checksum": pack["checksum"],
+        "rule_count": len(pack.get("rules") or []),
+        "packs": [
+            {"version": r["version"], "checksum": r["checksum"], "loaded_at": r["loaded_at"]} for r in rows
+        ],
+        "errors": errs,
     }

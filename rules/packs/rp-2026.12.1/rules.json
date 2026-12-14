@@ -1,0 +1,620 @@
+{
+  "pack_version": "rp-2026.12.1",
+  "schema_version": 1,
+  "released_at": "2026-12-14",
+  "notes": "首期基线规则包：账户、SSH、内核参数、服务、防火墙、软件、文件系统、补丁公告。每条规则声明检查方式与修复动作，平台只执行白名单动作。",
+  "rules": [
+    {
+      "code": "SYS-001",
+      "name": "时区与时间同步",
+      "category": "system",
+      "category_label": "系统信息",
+      "severity": "low",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin"
+      ],
+      "rationale": "时间不一致会导致日志无法对齐、证书校验失败。",
+      "check": {
+        "kind": "timezone",
+        "key": "Timezone",
+        "expect": "Asia/Shanghai",
+        "display": "时区 {value}",
+        "target_display": "时区 Asia/Shanghai"
+      },
+      "remediate": {
+        "action": "set_timezone",
+        "value": "Asia/Shanghai",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "只改系统时区，不改变业务进程的本地时间计算方式。"
+      },
+      "sim": {
+        "good": "Asia/Shanghai",
+        "bad": [
+          "Etc/UTC",
+          "UTC"
+        ],
+        "weight": 45
+      }
+    },
+    {
+      "code": "SYS-002",
+      "name": "时间同步服务开机自启",
+      "category": "system",
+      "category_label": "系统信息",
+      "severity": "low",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin"
+      ],
+      "rationale": "chronyd 未启用时，主机重启后时间会漂移。",
+      "check": {
+        "kind": "service_state",
+        "key": "chronyd",
+        "expect": "enabled",
+        "display": "chronyd 开机自启：{value}",
+        "target_display": "chronyd 已启用"
+      },
+      "remediate": {
+        "action": "enable_service",
+        "value": "enabled",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "此规则方向为启用；平台会先读取当前 enable 状态再决定动作。"
+      },
+      "sim": {
+        "good": "enabled",
+        "bad": [
+          "disabled",
+          "static"
+        ],
+        "weight": 40
+      }
+    },
+    {
+      "code": "ACCT-001",
+      "name": "UID 0 账户唯一",
+      "category": "account",
+      "category_label": "账户安全",
+      "severity": "high",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin"
+      ],
+      "rationale": "除 root 外的 UID 0 账户等价于超级用户，通常是后门或误配。",
+      "check": {
+        "kind": "account_check",
+        "key": "uid0_unique",
+        "expect": "root",
+        "display": "UID 0 账户：{value}",
+        "target_display": "仅 root"
+      },
+      "remediate": null,
+      "sim": {
+        "good": "root",
+        "bad": [
+          "root,svc_legacy",
+          "root,admin2"
+        ],
+        "weight": 25
+      }
+    },
+    {
+      "code": "ACCT-002",
+      "name": "无空口令账户",
+      "category": "account",
+      "category_label": "账户安全",
+      "severity": "critical",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin"
+      ],
+      "rationale": "空口令账户可被直接登录，属于最高风险项。",
+      "check": {
+        "kind": "account_check",
+        "key": "empty_password",
+        "expect": "none",
+        "display": "空口令账户：{value}",
+        "target_display": "无空口令账户"
+      },
+      "remediate": null,
+      "sim": {
+        "good": "none",
+        "bad": [
+          "svc_legacy",
+          "test01"
+        ],
+        "weight": 18
+      }
+    },
+    {
+      "code": "ACCT-003",
+      "name": "/etc/passwd 权限",
+      "category": "account",
+      "category_label": "账户安全",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin"
+      ],
+      "rationale": "权限过宽会让普通用户篡改账户信息。",
+      "check": {
+        "kind": "file_permission",
+        "key": "/etc/passwd",
+        "expect": "644",
+        "display": "/etc/passwd 权限 {value}",
+        "target_display": "/etc/passwd 权限 644"
+      },
+      "remediate": {
+        "action": "set_file_mode",
+        "value": "644",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "改权限不影响已有会话；回滚按原权限恢复。"
+      },
+      "sim": {
+        "good": "644",
+        "bad": [
+          "666",
+          "664",
+          "600"
+        ],
+        "weight": 22
+      }
+    },
+    {
+      "code": "SSH-001",
+      "name": "禁止 root 直接登录",
+      "category": "ssh",
+      "category_label": "SSH 配置",
+      "severity": "high",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin"
+      ],
+      "rationale": "root 直接登录放大了口令爆破与密钥泄露的影响面。",
+      "check": {
+        "kind": "sshd_config",
+        "key": "PermitRootLogin",
+        "expect": "no",
+        "display": "PermitRootLogin {value}",
+        "target_display": "PermitRootLogin no"
+      },
+      "remediate": {
+        "action": "set_sshd",
+        "value": "no",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "变更前备份 sshd_config；写入后先 sshd -t 校验，通过才 reload。请确认存在可用的普通运维账号与 sudo。"
+      },
+      "sim": {
+        "good": "no",
+        "bad": [
+          "yes",
+          "prohibit-password"
+        ],
+        "weight": 55
+      }
+    },
+    {
+      "code": "SSH-002",
+      "name": "禁用口令认证（仅密钥）",
+      "category": "ssh",
+      "category_label": "SSH 配置",
+      "severity": "high",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin"
+      ],
+      "rationale": "口令认证是暴力破解的主要入口。",
+      "check": {
+        "kind": "sshd_config",
+        "key": "PasswordAuthentication",
+        "expect": "no",
+        "display": "PasswordAuthentication {value}",
+        "target_display": "PasswordAuthentication no"
+      },
+      "remediate": {
+        "action": "set_sshd",
+        "value": "no",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "高危断连点：执行前必须确认至少一把可用公钥已就位，且存在带外控制台。"
+      },
+      "sim": {
+        "good": "no",
+        "bad": [
+          "yes"
+        ],
+        "weight": 60
+      }
+    },
+    {
+      "code": "SSH-003",
+      "name": "SSH 空闲会话超时",
+      "category": "ssh",
+      "category_label": "SSH 配置",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin"
+      ],
+      "rationale": "长期挂起的会话容易被旁人接管。",
+      "check": {
+        "kind": "sshd_config",
+        "key": "ClientAliveInterval",
+        "expect": "300",
+        "display": "ClientAliveInterval {value}",
+        "target_display": "ClientAliveInterval 300"
+      },
+      "remediate": {
+        "action": "set_sshd",
+        "value": "300",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "仅影响空闲会话回收，不改变认证方式。"
+      },
+      "sim": {
+        "good": "300",
+        "bad": [
+          "0",
+          "unset",
+          "600"
+        ],
+        "weight": 50
+      }
+    },
+    {
+      "code": "SSH-004",
+      "name": "SSH 最大认证尝试次数",
+      "category": "ssh",
+      "category_label": "SSH 配置",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin"
+      ],
+      "rationale": "限制尝试次数可显著降低在线爆破成功率。",
+      "check": {
+        "kind": "sshd_config",
+        "key": "MaxAuthTries",
+        "expect": "4",
+        "display": "MaxAuthTries {value}",
+        "target_display": "MaxAuthTries 4"
+      },
+      "remediate": {
+        "action": "set_sshd",
+        "value": "4",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "对正常密钥登录无影响。"
+      },
+      "sim": {
+        "good": "4",
+        "bad": [
+          "6",
+          "unset",
+          "10"
+        ],
+        "weight": 45
+      }
+    },
+    {
+      "code": "SYSCTL-001",
+      "name": "关闭 IP 转发",
+      "category": "kernel",
+      "category_label": "内核参数",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin"
+      ],
+      "rationale": "非路由主机开启转发会被用于横向穿透。",
+      "check": {
+        "kind": "sysctl",
+        "key": "net.ipv4.ip_forward",
+        "expect": "0",
+        "display": "net.ipv4.ip_forward = {value}",
+        "target_display": "net.ipv4.ip_forward = 0"
+      },
+      "remediate": {
+        "action": "set_sysctl",
+        "value": "0",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "若主机承担路由、NAT、容器网关职责，必须登记豁免，否则会中断转发。"
+      },
+      "sim": {
+        "good": "0",
+        "bad": [
+          "1"
+        ],
+        "weight": 40
+      }
+    },
+    {
+      "code": "SYSCTL-002",
+      "name": "忽略 ICMP 重定向",
+      "category": "kernel",
+      "category_label": "内核参数",
+      "severity": "low",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin"
+      ],
+      "rationale": "接受重定向可能被利用篡改路由。",
+      "check": {
+        "kind": "sysctl",
+        "key": "net.ipv4.conf.all.accept_redirects",
+        "expect": "0",
+        "display": "accept_redirects = {value}",
+        "target_display": "accept_redirects = 0"
+      },
+      "remediate": {
+        "action": "set_sysctl",
+        "value": "0",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "运行时生效并写入 /etc/sysctl.d/99-chsm.conf，重启后保持。"
+      },
+      "sim": {
+        "good": "0",
+        "bad": [
+          "1"
+        ],
+        "weight": 35
+      }
+    },
+    {
+      "code": "SVC-001",
+      "name": "停用明文远程服务",
+      "category": "service",
+      "category_label": "系统服务",
+      "severity": "high",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin"
+      ],
+      "rationale": "telnet/rsh 明文传输凭据。",
+      "check": {
+        "kind": "service_state",
+        "key": "telnet.socket",
+        "expect": "disabled",
+        "display": "telnet.socket：{value}",
+        "target_display": "telnet.socket 已停用"
+      },
+      "remediate": {
+        "action": "disable_service",
+        "value": "disabled",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "停用前记录原 enable 状态，回滚可恢复；不会影响 sshd。"
+      },
+      "sim": {
+        "good": "disabled",
+        "bad": [
+          "enabled",
+          "active"
+        ],
+        "weight": 30
+      }
+    },
+    {
+      "code": "FW-001",
+      "name": "主机防火墙启用",
+      "category": "network",
+      "category_label": "网络安全",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin"
+      ],
+      "rationale": "未启用防火墙时，安全组之外的入站流量无第二道防线。",
+      "check": {
+        "kind": "firewall_state",
+        "key": "firewalld",
+        "expect": "active",
+        "display": "firewalld：{value}",
+        "target_display": "firewalld 运行中"
+      },
+      "remediate": {
+        "action": "enable_firewall",
+        "value": "active",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "高危断连点：启用前必须确认管理网段已在放行列表内，否则会切断 SSH。"
+      },
+      "sim": {
+        "good": "active",
+        "bad": [
+          "inactive",
+          "failed"
+        ],
+        "weight": 45
+      }
+    },
+    {
+      "code": "PKG-001",
+      "name": "基础运维工具齐全",
+      "category": "package",
+      "category_label": "软件管理",
+      "severity": "low",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin"
+      ],
+      "rationale": "缺少基础工具会导致后续巡检、排障无法执行。",
+      "check": {
+        "kind": "package_state",
+        "key": "curl,vim,chrony",
+        "expect": "installed",
+        "display": "基础工具：{value}",
+        "target_display": "curl / vim / chrony 已安装"
+      },
+      "remediate": {
+        "action": "install_packages",
+        "value": "installed",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "none",
+        "note": "只安装指定包，绝不执行全量 upgrade；卸载不做回滚（已装包通常无害）。"
+      },
+      "sim": {
+        "good": "installed",
+        "bad": [
+          "missing:vim,chrony",
+          "missing:chrony"
+        ],
+        "weight": 40
+      }
+    },
+    {
+      "code": "MNT-001",
+      "name": "/tmp 挂载加固",
+      "category": "filesystem",
+      "category_label": "文件系统",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin"
+      ],
+      "rationale": "可执行位的临时目录常被用于投放提权载荷。",
+      "check": {
+        "kind": "mount_option",
+        "key": "/tmp",
+        "expect": "noexec,nodev,nosuid",
+        "display": "/tmp 挂载选项 {value}",
+        "target_display": "含 noexec,nodev,nosuid"
+      },
+      "remediate": {
+        "action": "set_mount_option",
+        "value": "noexec,nodev,nosuid",
+        "mode": "manual",
+        "requires_restart": true,
+        "rollback": "manual",
+        "note": "需改 /etc/fstab 并重新挂载，可能影响依赖 /tmp 执行的程序，必须人工确认维护窗口。"
+      },
+      "sim": {
+        "good": "rw,nosuid,nodev,noexec,relatime",
+        "bad": [
+          "rw,relatime",
+          "rw,nosuid,nodev,relatime"
+        ],
+        "weight": 55
+      }
+    },
+    {
+      "code": "LOG-001",
+      "name": "审计服务运行中",
+      "category": "audit",
+      "category_label": "日志审计",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin"
+      ],
+      "rationale": "缺少审计服务时无法满足事后追溯要求。",
+      "check": {
+        "kind": "service_state",
+        "key": "auditd",
+        "expect": "enabled",
+        "display": "auditd：{value}",
+        "target_display": "auditd 已启用"
+      },
+      "remediate": {
+        "action": "enable_service",
+        "value": "enabled",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "启用审计服务会增加磁盘写入，容量规划需确认。"
+      },
+      "sim": {
+        "good": "enabled",
+        "bad": [
+          "disabled",
+          "inactive"
+        ],
+        "weight": 35
+      }
+    },
+    {
+      "code": "KERN-001",
+      "name": "内核安全更新",
+      "category": "patch",
+      "category_label": "系统补丁",
+      "severity": "high",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin"
+      ],
+      "rationale": "内核漏洞通常需要重启才能修复。",
+      "check": {
+        "kind": "advisory",
+        "key": "kernel",
+        "expect": "up-to-date",
+        "display": "内核安全更新：{value}",
+        "target_display": "内核为最新安全版本"
+      },
+      "remediate": {
+        "mode": "forbidden",
+        "requires_restart": true,
+        "rollback": "none",
+        "note": "平台不提供内核升级的远程自动执行：需要重启、需要引导回退预案，必须独立维护窗口人工处理。"
+      },
+      "sim": {
+        "good": "up-to-date",
+        "bad": [
+          "3 个待安装安全更新"
+        ],
+        "weight": 65
+      }
+    }
+  ]
+}
