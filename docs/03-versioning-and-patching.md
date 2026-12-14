@@ -89,6 +89,7 @@ Status: proposed（**V0.2**，经一轮对抗式复核修订；复核记录见 `
 - 路径规范化白名单：拒绝 `..`、绝对路径、symlink 目标逃逸；路径必须落在声明的组件根内。
 - `replace_strategy` 增加 `delete`（用于移除有漏洞文件），`delete` 必须声明目标 sha256，防止误删现场变更文件。
 - mode/owner 显式声明；逐文件写入记入 `payload_apply_log`（path、前后 sha256、结果），以**文件组原子提交点**分批提交；断电续跑依据该日志决定继续或回退该批，不允许"半应用"被当作成功。
+- **换行归一化前提**：仓库由 `.gitattributes` 强制 `eol=lf`（含脚本、YAML、JSON、MD）。开发机 `core.autocrlf=true` 时 CRLF 会使 payload sha256 与 manifest 不符；构建端必须以索引内容生成校验和，现场校验前先确认目标文件未发生平台换行转换。该条为补丁契约校验的隐含前置，T4 需加入校验用例。
 
 ### 4.3 依赖、冲突与重试（修正 #9）
 

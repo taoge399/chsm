@@ -1,0 +1,28 @@
+# 补丁包的 sha256 与 manifest 绑定，工作区换行不得随平台漂移。
+# core.autocrlf=true 的开发机上，CRLF 会让校验和与验签失败。
+* text=auto eol=lf
+
+*.py text eol=lf
+*.ts text eol=lf
+*.vue text eol=lf
+*.js text eol=lf
+*.sh text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.toml text eol=lf
+*.conf text eol=lf
+Dockerfile text eol=lf
+
+# 介质与二进制禁止任何换行/编码转换
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.tar binary
+*.gz binary
+*.zip binary
+*.whl binary
