@@ -16,7 +16,9 @@
 | 规则包 | `rp-2026.12.2`（18 条） |
 | 蓝图 | `bp-std-linux` 2.1.0 / `bp-hardened-linux` 2.1.0 |
 
-联调库留档：`var/evidence/chsm-real-machine-2026-12-14.db`（含 133 条审计、3 个任务）。
+联调库留档：`var/evidence/chsm-real-machine-2026-12-14.db`——用 `VACUUM INTO` 生成的**一致性**快照
+（直接 `cp` 主库文件会漏掉 WAL 里尚未 checkpoint 的提交，第一次就踩了这个坑），
+内含真机资产、单据 `DO-20261214-0006/0007`、任务 `TASK-20261214-0006/0007` 与 95 条审计。
 
 ## 2. 验证矩阵
 
@@ -27,13 +29,13 @@
 | 3 | 只读体检 | 18 条规则读到真实值 | ✅ 全部读到；`PermitRootLogin prohibit-password`、`ip_forward=1`、`/tmp` 缺 `noexec` 等与手工核对一致 |
 | 4 | 非 root 直读 | 应失败并说清原因 | ✅ `sshd -T` Permission denied → 明确提示"读取生效配置需要 root，请启用 sudo" |
 | 5 | 凭据用 sudo | 读到 shadow / 生效配置 | ✅ 空口令账户检查通过（`/etc/shadow` 需 root） |
-| 6 | 计划生成 | 可跳过危险项，digest 随之变化 | ✅ 跳过 `SSH-001`/`SYSCTL-001`/`FW-001` 后 digest 从 `369d…` 变为 `210e…` |
+| 6 | 计划生成 | 可跳过危险项，digest 随之变化 | ✅ 跳过 `SSH-001`/`SYSCTL-001`/`FW-001`/`SSH-002` 后只执行 `SSH-004` + `LOG-001`，digest `092f0dcd…` |
 | 7 | 真实下发 | 改配置并**确认生效** | ✅ 写入 `/etc/ssh/sshd_config.d/00-chsm.conf`（600 root），`sshd -T` 回读 `clientaliveinterval 300` |
 | 8 | 主配置不被污染 | 只写平台专属 drop-in | ✅ `/etc/ssh/sshd_config` 原样 |
 | 9 | 管理通道 | reload 后仍可连 | ✅ `ssh` 服务 active，后续会话正常 |
 | 10 | 复验 | 重读真实状态 | ✅ `still_bad=0`，6 项残留为人工项/未知项 |
 | 11 | 真实失败 | 缺依赖时明确失败 | ✅ `auditd` 未安装 → "目标机未安装 auditd，请先安装" |
-| 12 | 自动回滚 | 把已改项还原 | ✅ `MaxAuthTries` 从 4 回到 6；drop-in 内容还原为改前；备份留存 `/var/backups/chsm/` |
+| 12 | 自动回滚 | 把已改项还原 | ✅ `MaxAuthTries` 4 → 6；drop-in 内容还原；备份留存 `/var/backups/chsm/etc_ssh_sshd_config.d_00-chsm.conf.SSH-004-*.bak` |
 | 13 | 回滚不越界 | 不回退前一个任务的成果 | ✅ `ClientAliveInterval 300` 保留 |
 | 14 | 提权缺失 | 不挂住、不静默降级 | ✅ 未配 NOPASSWD 时报"远端 sudo 需要口令"（`sudo -n` 立刻失败） |
 | 15 | 权限边界 | 一线运维不能改兼容性结论 | ✅ 403「无权执行变更兼容性验证结论」 |
