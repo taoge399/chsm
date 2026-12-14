@@ -9,7 +9,7 @@
 ## 1. 怎么跑
 
 ```bash
-cd D:/learn/code/chsm
+cd chsm
 python run.py          # 默认 http://127.0.0.1:8788
 python run.py 9000     # 指定端口
 ```
