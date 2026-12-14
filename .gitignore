@@ -1,0 +1,56 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node / frontend
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# Environment and secrets (never commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*_rsa
+id_ed25519*
+credentials.json
+secrets/
+
+# Runtime artifacts: 介质本体不入库，清单/校验和/签名/样例入库
+*.log
+data/
+backups/
+reports/
+*.tar
+*.tar.gz
+*.zip
+*.sha256
+!deployment/patches/**/manifest.json
+!deployment/patches/**/checksums.sha256
+!deployment/patches/**/signature
+!deployment/patches/**/CHANGES.md
+!deployment/patches/**/SBOM
+!deployment/releases/**/manifest.json
+!deployment/releases/**/checksums.sha256
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local patch staging (generated, not source)
+.staging/
+.applied_patches/
