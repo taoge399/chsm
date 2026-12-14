@@ -98,11 +98,15 @@ def cmd_version(args) -> int:
     info = version_mod.describe()
     head("版本")
     out(f"  平台版本   {info['version']}")
-    if info.get("tag"):
-        out(f"  发布 tag   {info['tag']}（与 VERSION {'一致' if info.get('tag_matches') else '不一致'}）")
+    if not info.get("git"):
+        out("  发布 tag   —（无法读取 git：无 .git 或未安装 git，按发布包形态处理）")
+        out(f"  提交       未知（以 VERSION={info['version']} 与发布清单为准）")
     else:
-        out("  发布 tag   —（开发构建，非 tag 提交不可用于发布）")
-    out(f"  提交       {info.get('commit')}{'（工作区有未提交改动）' if info.get('dirty') else ''}")
+        if info.get("tag"):
+            out(f"  发布 tag   {info['tag']}（与 VERSION {'一致' if info.get('tag_matches') else '不一致'}）")
+        else:
+            out("  发布 tag   —（开发构建，非 tag 提交不可用于发布）")
+        out(f"  提交       {info.get('commit')}{'（工作区有未提交改动）' if info.get('dirty') else ''}")
     try:
         db.init_db()
         out(f"  数据库     schema v{db.schema_version()} · {config.DB_PATH}")
