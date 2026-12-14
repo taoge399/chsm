@@ -135,6 +135,9 @@ select:focus, input:focus { border-color: var(--brand); box-shadow: 0 0 0 3px rg
 
 /* ---------------- table ---------------- */
 .tbl { width: 100%; border-collapse: collapse; font-size: 12.8px; }
+/* 窄屏（笔记本 1366 / 窗口分屏）时让表格在卡片内横向滚动，
+   而不是把主机名、编号折成两三行——挤压后的表格比滚动条更难读。 */
+.card .bd.tight .tbl { min-width: 620px; }
 .tbl th {
   text-align: left; color: var(--muted); font-weight: 500; padding: 10px 14px;
   background: #fbfcfd; border-bottom: 1px solid var(--line); white-space: nowrap;
