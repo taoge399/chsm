@@ -1,5 +1,8 @@
 # 版本与补丁体系 — CHSM
 
+> **历史文档（V1.0 正式版设计）**。`slim` 分支已整体移除补丁体系：`services/patching.py`、`scripts/build_patch.py`、
+> `chsmctl patch *`、`deployment/patches/` 均不存在，本文仅存档。
+
 Status: proposed（**V0.2**，经一轮对抗式复核修订；复核记录见 `docs/05-adversarial-review.md`）
 适用：平台自身作为商用产品的升级/打补丁能力，以及本仓库的版本与发版纪律。
 

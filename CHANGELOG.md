@@ -4,6 +4,35 @@
 
 版本遵循 SemVer，来源为签名 tag；格式参考 Keep a Changelog。
 
+## [内部精简版 slim] — 去掉交付单与审批，界面按「选主机 → 体检 → 修复 → 复验 → 报告」重做
+
+内部团队自用，不再按"商用平台"设计。分支：`slim`。
+
+### Changed
+
+- **交互主线**：不再建交付单、提交审批、等待放行。在「体检与修复」页选一台主机 → 一键体检 →
+  一键修复（或逐项修复）→ 复验 → 报告。后台每次操作仍生成一条运行记录，保留计划指纹、
+  执行前备份、单机失败自动回滚、复验读数。
+- **界面**：导航从 9 项减为 5 项（首页 / 主机管理 / 体检与修复 / 安全报告 / 设置）；
+  首页是 4 个统计卡 + 5 步工作流程 + 风险主机 + 最近操作。
+- **角色**：从 5 种（viewer/auditor/ops/approver/admin）减为 3 种（viewer/ops/admin）；
+  内置演示账号改为 `zhangwei`(ops) / `admin` / `viewer`。
+- **环境策略**：去掉"生产默认只读 + 审批 + 维护窗口"，只保留并发与灰度上限
+  （生产逐台执行，失败单机回滚）。
+
+### Added
+
+- 单主机接口：`GET /assets/{id}/state`、`POST /assets/{id}/check`、`POST /assets/{id}/fix`
+  （可带 `codes` 只修指定项）、`POST /assets/{id}/verify`、`GET /assets/{id}/report`。
+- `tests/api_flow.py` 改为自起临时服务、跑完整主流程（33 项）；`tests/test_units.py` 重写（38 项）。
+
+### Removed
+
+- **交付单与审批**：`approvals` 表相关读写、`orders` 的提交/审批/驳回/取消/换蓝图/计划勾选接口、前端审批中心与交付单向导。
+- **补丁体系**：`backend/app/services/patching.py`、`scripts/build_patch.py`、`chsmctl patch *` 子命令、`deployment/patches/`。
+- **审计哈希链**：`audit_logs` 仍只追加（保留禁改触发器），但不再计算/校验哈希链；`chsmctl audit verify` 与 `app.cli audit verify` 移除。
+- **规则包签名与灰度切换**：`POST /api/v1/system/activate-rules` 移除，只保留 `reload-rules`。
+
 ## [Unreleased] — 真机联调（Ubuntu 26.04 / OpenSSH 10.2）
 
 首次在真实 Linux 主机上跑通「体检 → 计划 → 下发 → 复验 → 失败 → 自动回滚」，

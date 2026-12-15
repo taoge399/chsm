@@ -43,7 +43,6 @@ def _row_to_asset(row: dict) -> dict:
         "provider_label": policy.PROVIDER_LABEL.get(row["provider"], row["provider"]),
         "environment": row["environment"],
         "environment_label": policy.ENV_LABEL.get(row["environment"], row["environment"]),
-        "readonly_protected": policy.policy_for(row["environment"])["readonly_default"],
         "os_family": row["os_family"],
         "os_name": row["os_name"],
         "os_version": row["os_version"],

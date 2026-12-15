@@ -1,25 +1,21 @@
-"""交付单生命周期：草稿 → 体检 → 计划 → 审批 → 执行 → 复验。
+"""对单台主机的体检 / 修复 / 复验。
 
-状态机（合法迁移之外一律拒绝，不做"尽力而为"）：
-  draft --precheck--> prechecked --plan--> planned --submit--> pending_approval
-  planned --submit(免审批)--> approved
-  pending_approval --approve--> approved / --reject--> rejected
-  approved --execute--> executing --> executed / failed
-  executed --verify--> verified
-  任意未终结态 --cancel--> cancelled
+一次操作对应 `orders` 表里的一条记录（内部称 run）：
+    checked（已体检，已生成变更计划）
+    checked/executing/fixed/failed --fix--> executing --> fixed / failed
+    fixed/failed/checked --verify--> verified
 
-审批与执行是分离的两步：审批只对"某个 digest 的计划"放行，
-计划内容一旦变化（换蓝图、跳过变更项）digest 就变，原审批自动失效。
+界面只暴露：选主机 → 体检 → 修复 → 复验 → 报告。
+没有交付单、审批流与职责分离；修复前由操作人直接确认。
 """
 
 from __future__ import annotations
 
-import datetime as dt
 import json
 
 from ..core import db
 from ..core.auth import require
-from ..core.errors import ApiError, E_CONFLICT, E_FORBIDDEN, E_NOT_FOUND, E_PRECHECK, E_WINDOW
+from ..core.errors import ApiError, E_CONFLICT, E_NOT_FOUND, E_PRECHECK
 from ..executors.base import get_executor
 from ..rules import engine
 from . import assets as assets_svc
@@ -29,20 +25,12 @@ from . import planner
 from . import policy
 
 STATUS_LABEL = {
-    "draft": "草稿",
-    "prechecked": "已体检",
-    "planned": "已生成计划",
-    "pending_approval": "待审批",
-    "approved": "已放行",
-    "executing": "执行中",
-    "executed": "已执行",
+    "checked": "已体检",
+    "executing": "修复中",
+    "fixed": "已修复",
     "verified": "已复验",
-    "failed": "执行失败",
-    "rejected": "已驳回",
-    "cancelled": "已取消",
+    "failed": "修复失败",
 }
-
-APPROVAL_TTL_HOURS = 24
 
 
 def _public(row: dict) -> dict:
@@ -60,16 +48,10 @@ def _public(row: dict) -> dict:
         "blueprint_name": row.get("blueprint_name") or row["blueprint_id"],
         "blueprint_version": row["blueprint_version"],
         "rules_pack_version": row["rules_pack_version"],
-        "check_only": bool(row["check_only"]),
         "created_by": row["created_by"],
-        "created_by_display": row["created_by_display"],
-        "approved_by": row["approved_by"],
-        "window_confirmed": bool(row["window_confirmed"]),
         "plan_id": row["plan_id"],
         "task_id": row["task_id"],
-        "approval_id": row["approval_id"],
         "risk_level": plan.get("risk_level"),
-        "requires_approval": plan.get("requires_approval"),
         "changes": (plan.get("stats") or {}).get("changes"),
         "verify_conclusion": row["verify_conclusion"],
         "verify": verify,
@@ -78,64 +60,11 @@ def _public(row: dict) -> dict:
     }
 
 
-def create(user: dict, payload: dict) -> dict:
-    require(user, "order.write", "新建交付单")
-    asset_ids = payload.get("asset_ids") or []
-    if not asset_ids:
-        raise ApiError(E_PRECHECK, "请至少选择一台主机", 422, hint="回到第 1 步勾选要交付的主机")
-    rows = []
-    for asset_id in dict.fromkeys(asset_ids):
-        rows.append(assets_svc.raw_asset(asset_id))
-    bp_id = payload.get("blueprint_id")
-    if not bp_id:
-        raise ApiError(E_PRECHECK, "请选择一套蓝图", 422, hint="可以使用平台推荐的默认蓝图")
-    bp = bp_svc.get(bp_id)
-    env = max((r["environment"] for r in rows), key=policy.rank)
-
-    order = {
-        "id": db.next_id("DO"),
-        "name": payload.get("name") or f"{policy.ENV_LABEL.get(env, env)}交付 · {len(rows)} 台",
-        "environment": env,
-        "blueprint_id": bp["blueprint_id"],
-        "blueprint_version": bp["version"],
-        "rules_pack_version": bp["rules_pack"],
-        "check_only": 1 if bp.get("check_only") else 0,
-        "status": "draft",
-        "created_by": user["username"],
-        "created_by_display": user["display"],
-        "created_at": db.utcnow(),
-        "updated_at": db.utcnow(),
-    }
-    db.insert("orders", order)
-    for row in rows:
-        db.insert("order_assets", {"order_id": order["id"], "asset_id": row["id"]})
-    from ..core import audit
-
-    audit.audit(user["username"], "order.created", order["id"],
-                detail={"assets": [r["id"] for r in rows], "blueprint": bp["blueprint_id"], "env": env})
-    return get(order["id"])
-
-
-def get(order_id: str) -> dict:
-    row = db.query_one(
-        "SELECT o.*, (SELECT payload FROM plans p WHERE p.order_id=o.id ORDER BY p.created_at DESC LIMIT 1) AS plan_payload,"
-        " (SELECT COUNT(*) FROM order_assets oa WHERE oa.order_id=o.id) AS asset_count"
-        " FROM orders o WHERE o.id=? AND o.deleted_at IS NULL",
-        (order_id,),
-    )
+def _raw(order_id: str) -> dict:
+    row = db.query_one("SELECT * FROM orders WHERE id=? AND deleted_at IS NULL", (order_id,))
     if not row:
-        raise ApiError(E_NOT_FOUND, "交付单不存在", 404, hint="请回到「交付任务」列表确认")
-    bp = _safe_bp(row["blueprint_id"])
-    row["blueprint_name"] = bp["name"] if bp else row["blueprint_id"]
-    data = _public(row)
-    data["asset_ids"] = [r["asset_id"] for r in db.query(
-        "SELECT asset_id FROM order_assets WHERE order_id=? ORDER BY asset_id", (order_id,))]
-    data["assets"] = [_brief(a) for a in assets_svc.list_assets(limit=500) if a["id"] in data["asset_ids"]]
-    data["precheck"] = planner.latest_precheck(order_id)
-    data["plan"] = planner.latest_plan(order_id)
-    data["approval"] = _approval_of(order_id)
-    data["task"] = exec_svc.get_task(row["task_id"]) if row["task_id"] and _task_exists(row["task_id"]) else None
-    return data
+        raise ApiError(E_NOT_FOUND, "操作记录不存在", 404)
+    return row
 
 
 def _task_exists(task_id: str) -> bool:
@@ -163,187 +92,120 @@ def _brief(asset: dict) -> dict:
     }
 
 
-def list_orders(status: str | None = None, limit: int = 100) -> list[dict]:
-    sql = (
+def get(order_id: str) -> dict:
+    row = db.query_one(
         "SELECT o.*, (SELECT payload FROM plans p WHERE p.order_id=o.id ORDER BY p.created_at DESC LIMIT 1) AS plan_payload,"
         " (SELECT COUNT(*) FROM order_assets oa WHERE oa.order_id=o.id) AS asset_count"
-        " FROM orders o WHERE o.deleted_at IS NULL"
+        " FROM orders o WHERE o.id=? AND o.deleted_at IS NULL",
+        (order_id,),
     )
-    params: list = []
-    if status:
-        sql += " AND o.status=?"
-        params.append(status)
-    sql += " ORDER BY o.created_at DESC LIMIT ?"
-    params.append(max(1, min(limit, 200)))
-    rows = db.query(sql, params)
-    out = []
-    for row in rows:
-        bp = _safe_bp(row["blueprint_id"])
-        row["blueprint_name"] = bp["name"] if bp else row["blueprint_id"]
-        out.append(_public(row))
-    return out
+    if not row:
+        raise ApiError(E_NOT_FOUND, "操作记录不存在", 404)
+    bp = _safe_bp(row["blueprint_id"])
+    row["blueprint_name"] = bp["name"] if bp else row["blueprint_id"]
+    data = _public(row)
+    data["asset_ids"] = [r["asset_id"] for r in db.query(
+        "SELECT asset_id FROM order_assets WHERE order_id=? ORDER BY asset_id", (order_id,))]
+    data["assets"] = [_brief(a) for a in assets_svc.list_assets(limit=500) if a["id"] in data["asset_ids"]]
+    data["precheck"] = planner.latest_precheck(order_id)
+    data["plan"] = planner.latest_plan(order_id)
+    data["task"] = exec_svc.get_task(row["task_id"]) if row["task_id"] and _task_exists(row["task_id"]) else None
+    return data
 
 
-def set_blueprint(order_id: str, blueprint_id: str, user: dict) -> dict:
-    require(user, "order.write", "更换蓝图")
-    order = _raw(order_id)
-    if order["status"] not in ("draft", "prechecked", "planned"):
-        raise ApiError(E_CONFLICT, "当前状态不允许更换蓝图", 409, hint="请新建交付单")
-    bp = bp_svc.get(blueprint_id)
-    db.update("orders", "id", order_id, {
+def latest_run(asset_id: str) -> dict | None:
+    """某台主机最近一次体检/修复记录。"""
+    return db.query_one(
+        "SELECT o.* FROM orders o JOIN order_assets oa ON oa.order_id=o.id "
+        "WHERE oa.asset_id=? AND o.deleted_at IS NULL ORDER BY o.created_at DESC LIMIT 1",
+        (asset_id,),
+    )
+
+
+def asset_state(asset_id: str) -> dict:
+    """主机当前状态：最近一次运行 + 体检结果/计划/任务/复验。"""
+    asset = assets_svc.get_asset(asset_id)
+    row = latest_run(asset_id)
+    if not row:
+        return {"asset": asset, "run": None}
+    return {"asset": asset, "run": get(row["id"])}
+
+
+def check(asset_id: str, user: dict, blueprint_id: str | None = None) -> dict:
+    """体检：只读采集 → 判定合规 → 生成变更计划（不执行任何写操作）。"""
+    require(user, "order.write", "体检")
+    asset = assets_svc.raw_asset(asset_id)
+    bp = bp_svc.get(blueprint_id or bp_svc.recommend(asset))
+    order = {
+        "id": db.next_id("RUN"),
+        "name": asset["hostname"],
+        "environment": asset["environment"],
         "blueprint_id": bp["blueprint_id"],
         "blueprint_version": bp["version"],
         "rules_pack_version": bp["rules_pack"],
         "check_only": 1 if bp.get("check_only") else 0,
         "status": "draft",
-        "plan_id": None,
+        "created_by": user["username"],
+        "created_by_display": user["display"],
+        "created_at": db.utcnow(),
         "updated_at": db.utcnow(),
+    }
+    db.insert("orders", order)
+    db.insert("order_assets", {"order_id": order["id"], "asset_id": asset["id"]})
+
+    planner.precheck(order, user["username"])
+    plan = planner.build_plan(order, user["username"])
+    db.update("orders", "id", order["id"], {
+        "status": "checked", "plan_id": plan["plan_id"], "updated_at": db.utcnow()
     })
     from ..core import audit
 
-    audit.audit(user["username"], "order.blueprint_changed", order_id,
-                detail={"from": order["blueprint_id"], "to": bp["blueprint_id"]})
-    return get(order_id)
+    audit.audit(user["username"], "run.checked", order["id"],
+                detail={"asset": asset_id, "plan": plan["plan_id"], "changes": plan["stats"]["changes"]})
+    return get(order["id"])
 
 
-def run_precheck(order_id: str, user: dict) -> dict:
-    require(user, "order.write", "执行体检")
-    order = _raw(order_id)
-    if order["status"] not in ("draft", "prechecked", "planned"):
-        raise ApiError(E_CONFLICT, "当前状态不允许重新体检", 409)
-    payload = planner.precheck(order, user["username"])
-    db.update("orders", "id", order_id, {"status": "prechecked", "updated_at": db.utcnow()})
-    return payload
-
-
-def make_plan(order_id: str, user: dict) -> dict:
-    require(user, "order.write", "生成变更计划")
-    order = _raw(order_id)
-    if order["status"] not in ("prechecked", "planned", "draft"):
-        raise ApiError(E_CONFLICT, "当前状态不允许生成计划", 409)
-    plan = planner.build_plan(order, user["username"])
-    db.update("orders", "id", order_id, {
-        "status": "planned", "plan_id": plan["plan_id"], "updated_at": db.utcnow()
-    })
+def _select_codes(order_id: str, plan: dict, codes: list[str] | None) -> dict:
+    """按操作人选定的检查项裁剪计划：未选中的可自动项标为 skipped。codes=None 表示全部可自动项。"""
+    if codes is not None:
+        wanted = set(codes)
+        for host in plan["hosts"]:
+            for item in host["items"]:
+                if item["action"] in ("auto", "confirm"):
+                    item["skipped"] = item["code"] not in wanted
+        remaining = sum(
+            1 for h in plan["hosts"] for i in h["items"]
+            if i["action"] in ("auto", "confirm") and not i["skipped"]
+        )
+        if remaining == 0:
+            raise ApiError(E_CONFLICT, "所选项目中没有可自动修复的项", 409,
+                           hint="请选择标有「自动执行」的检查项，或直接点「一键修复」")
+    plan["digest"] = planner.plan_digest(plan)
+    plan["stats"]["changes"] = sum(
+        1 for h in plan["hosts"] for i in h["items"]
+        if i["action"] in ("auto", "confirm") and not i["skipped"]
+    )
+    db.execute(
+        "UPDATE plans SET digest=?, payload=?, stats=? WHERE id=?",
+        (plan["digest"], json.dumps(plan, ensure_ascii=False),
+         json.dumps(plan["stats"], ensure_ascii=False), plan["plan_id"]),
+    )
     return plan
 
 
-def submit(order_id: str, user: dict, note: str | None = None) -> dict:
-    require(user, "order.write", "提交审批")
+def fix(order_id: str, user: dict, codes: list[str] | None = None,
+        idempotency_key: str | None = None) -> dict:
+    """修复：执行最近一次体检生成的计划；codes 为空表示修复全部可自动项。"""
+    require(user, "task.run", "修复")
     order = _raw(order_id)
-    if order["status"] not in ("planned", "prechecked"):
-        raise ApiError(E_CONFLICT, "请先生成变更计划再提交", 409, hint="回到第 3 步生成变更计划")
+    if order["status"] not in ("checked", "fixed", "failed"):
+        raise ApiError(E_CONFLICT, f"当前状态（{STATUS_LABEL.get(order['status'], order['status'])}）不允许修复", 409,
+                       hint="请重新体检后再生计划")
     plan = planner.latest_plan(order_id)
     if not plan:
-        raise ApiError(E_PRECHECK, "还没有变更计划", 422)
-    if plan["digest"] != _plan_digest_from_db(plan["plan_id"]):
-        raise ApiError(E_CONFLICT, "计划内容已变化，请重新生成计划", 409)
-
-    stats = plan["stats"]
-    if stats["changes"] == 0 and stats["forbidden"] == 0 and stats["manual"] == 0:
-        db.update("orders", "id", order_id, {"status": "approved", "updated_at": db.utcnow()})
-        return get(order_id)
-
-    if not plan["requires_approval"]:
-        db.update("orders", "id", order_id, {
-            "status": "approved", "approved_by": "auto", "updated_at": db.utcnow()
-        })
-        from ..core import audit
-
-        audit.audit(user["username"], "order.auto_approved", order_id,
-                    detail={"reason": "该环境免审批", "plan": plan["plan_id"]})
-        return get(order_id)
-
-    expires = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=APPROVAL_TTL_HOURS)).replace(microsecond=0).isoformat()
-    approval_id = db.next_id("AP")
-    db.insert("approvals", {
-        "id": approval_id,
-        "order_id": order_id,
-        "plan_id": plan["plan_id"],
-        "plan_digest": plan["digest"],
-        "requested_by": user["username"],
-        "requested_at": db.utcnow(),
-        "status": "pending",
-        "expires_at": expires,
-    })
-    db.update("orders", "id", order_id, {
-        "status": "pending_approval", "approval_id": approval_id, "updated_at": db.utcnow()
-    })
-    from ..core import audit
-
-    audit.audit(user["username"], "approval.requested", order_id,
-                detail={"approval": approval_id, "plan": plan["plan_id"], "digest": plan["digest"], "note": note})
-    return get(order_id)
-
-
-def decide(approval_id: str, user: dict, decision: str, comment: str | None,
-           window_confirmed: bool) -> dict:
-    require(user, "approval.decide", "审批")
-    row = db.query_one("SELECT * FROM approvals WHERE id=?", (approval_id,))
-    if not row:
-        raise ApiError(E_NOT_FOUND, "审批单不存在", 404)
-    if row["status"] != "pending":
-        raise ApiError(E_CONFLICT, f"该审批已处理（{row['status']}）", 409)
-    if row["expires_at"] and row["expires_at"] <= db.utcnow():
-        db.update("approvals", "id", approval_id, {"status": "expired"})
-        raise ApiError(E_CONFLICT, "审批已过期，请重新提交", 409)
-    if row["requested_by"] == user["username"]:
-        raise ApiError(E_FORBIDDEN, "不能审批自己提交的操作（职责分离）", 403,
-                       hint="请由其他审批人处理，或切换身份")
-
-    plan = planner.get_plan(row["plan_id"])
-    if plan["digest"] != row["plan_digest"] or plan["digest"] != _plan_digest_from_db(plan["plan_id"]):
-        raise ApiError(E_CONFLICT, "计划内容已变化，该审批作废", 409, hint="请让申请人重新生成计划")
-
-    if decision not in ("approve", "reject"):
-        raise ApiError(E_CONFLICT, "未知审批结论", 400)
-    if decision == "approve" and plan["requires_window"] and not window_confirmed:
-        raise ApiError(E_WINDOW, "生产变更需要确认在维护窗口内执行", 422,
-                       hint="请勾选「确认该操作在维护窗口内」后再通过")
-
-    db.update("approvals", "id", approval_id, {
-        "status": "approved" if decision == "approve" else "rejected",
-        "approver_id": user["username"],
-        "decided_at": db.utcnow(),
-        "decision": decision,
-        "comment": comment,
-        "window_confirmed": 1 if window_confirmed else 0,
-    })
-    if decision == "approve":
-        db.update("orders", "id", row["order_id"], {
-            "status": "approved",
-            "approved_by": user["username"],
-            "window_confirmed": 1 if window_confirmed else 0,
-            "updated_at": db.utcnow(),
-        })
-    else:
-        db.update("orders", "id", row["order_id"], {"status": "rejected", "updated_at": db.utcnow()})
-    from ..core import audit
-
-    audit.audit(user["username"], f"approval.{decision}d", row["order_id"],
-                detail={"approval": approval_id, "comment": comment, "window_confirmed": window_confirmed})
-    return get(row["order_id"])
-
-
-def execute(order_id: str, user: dict, idempotency_key: str | None, inject_failure: bool) -> dict:
-    require(user, "task.run", "执行变更")
-    order = _raw(order_id)
-    if order["status"] not in ("approved", "executed", "failed"):
-        raise ApiError(E_CONFLICT, f"当前状态（{STATUS_LABEL.get(order['status'])}）不允许执行", 409,
-                       hint="需要先完成审批" if order["status"] == "pending_approval" else None)
-    plan = planner.latest_plan(order_id)
-    if not plan:
-        raise ApiError(E_PRECHECK, "没有可执行的变更计划", 422)
-    if plan["requires_window"] and not order["window_confirmed"]:
-        raise ApiError(E_WINDOW, "生产变更未确认维护窗口，拒绝执行", 422,
-                       hint="请由审批人确认维护窗口后再执行")
-    if plan["requires_approval"] and not order["approved_by"]:
-        raise ApiError(E_CONFLICT, "计划尚未审批放行", 409)
-
-    result = exec_svc.create_task(order, plan, user["username"], {"inject_failure": bool(inject_failure)},
-                                  idempotency_key)
-    # 幂等重放不能把已经收敛的单据退回「执行中」——否则重放会覆盖任务的终态，
-    # 让本已结束的交付单重新变成不可执行、也不可复验的中间状态。
+        raise ApiError(E_PRECHECK, "还没有变更计划，请先体检", 422)
+    plan = _select_codes(order_id, plan, codes)
+    result = exec_svc.create_task(order, plan, user["username"], {"inject_failure": False}, idempotency_key)
     if not result.get("idempotent_replay"):
         db.update("orders", "id", order_id, {
             "status": "executing", "task_id": result["task_id"], "updated_at": db.utcnow()
@@ -354,8 +216,8 @@ def execute(order_id: str, user: dict, idempotency_key: str | None, inject_failu
 def verify(order_id: str, user: dict) -> dict:
     require(user, "order.write", "复验")
     order = _raw(order_id)
-    if order["status"] not in ("executed", "failed", "approved", "verified", "executing"):
-        raise ApiError(E_CONFLICT, f"当前状态（{STATUS_LABEL.get(order['status'])}）不能复验", 409)
+    if order["status"] not in ("checked", "executing", "fixed", "failed", "verified"):
+        raise ApiError(E_CONFLICT, f"当前状态（{STATUS_LABEL.get(order['status'], order['status'])}）不能复验", 409)
 
     plan = planner.latest_plan(order_id)
     if not plan:
@@ -452,63 +314,6 @@ def verify(order_id: str, user: dict) -> dict:
     })
     from ..core import audit
 
-    audit.audit(user["username"], "order.verified", order_id, result=conclusion,
+    audit.audit(user["username"], "run.verified", order_id, result=conclusion,
                 detail={"summary": payload["summary"]})
     return payload
-
-
-def cancel(order_id: str, user: dict) -> dict:
-    require(user, "order.write", "取消交付单")
-    order = _raw(order_id)
-    if order["status"] in ("verified", "cancelled"):
-        raise ApiError(E_CONFLICT, "该交付单已结束", 409)
-    db.update("orders", "id", order_id, {"status": "cancelled", "updated_at": db.utcnow()})
-    from ..core import audit
-
-    audit.audit(user["username"], "order.cancelled", order_id)
-    return get(order_id)
-
-
-def list_approvals(user: dict, status: str = "pending") -> list[dict]:
-    rows = db.query("SELECT * FROM approvals WHERE status=? ORDER BY requested_at DESC LIMIT 100", (status,))
-    out = []
-    for row in rows:
-        order = db.query_one("SELECT * FROM orders WHERE id=?", (row["order_id"],)) or {}
-        plan = planner.latest_plan(row["order_id"]) or {}
-        out.append({
-            "id": row["id"],
-            "order_id": row["order_id"],
-            "order_name": order.get("name"),
-            "environment": order.get("environment"),
-            "environment_label": policy.ENV_LABEL.get(order.get("environment", ""), order.get("environment")),
-            "requested_by": row["requested_by"],
-            "requested_at": row["requested_at"],
-            "expires_at": row["expires_at"],
-            "status": row["status"],
-            "plan_id": row["plan_id"],
-            "plan_digest": row["plan_digest"],
-            "risk_level": plan.get("risk_level"),
-            "restart_count": (plan.get("stats") or {}).get("restart"),
-            "changes": (plan.get("stats") or {}).get("changes"),
-            "requires_window": plan.get("requires_window"),
-            "self": row["requested_by"] == user["username"],
-            "can_decide": (row["requested_by"] != user["username"] and row["status"] == "pending"),
-        })
-    return out
-
-
-def _approval_of(order_id: str) -> dict | None:
-    row = db.query_one("SELECT * FROM approvals WHERE order_id=? ORDER BY requested_at DESC LIMIT 1", (order_id,))
-    return row
-
-
-def _raw(order_id: str) -> dict:
-    row = db.query_one("SELECT * FROM orders WHERE id=? AND deleted_at IS NULL", (order_id,))
-    if not row:
-        raise ApiError(E_NOT_FOUND, "交付单不存在", 404)
-    return row
-
-
-def _plan_digest_from_db(plan_id: str) -> str:
-    row = db.query_one("SELECT digest FROM plans WHERE id=?", (plan_id,))
-    return row["digest"] if row else ""

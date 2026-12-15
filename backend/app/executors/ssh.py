@@ -294,7 +294,7 @@ class SSHExecutor(Executor):
             return {"ok": False, "detail": "未采集到主机公钥：目标不可达或未开放 SSH"}
         kh.write_text("\n".join(keys) + "\n", encoding="utf-8")
         return {"ok": True, "fingerprint": self._fingerprint(kh), "keys": len(keys),
-                "detail": "指纹已登记；如与运维交付单上的指纹不一致，请立即停止并排查"}
+                "detail": "指纹已登记；如与资产登记时记录的指纹不一致，请立即停止并排查"}
 
     # ---------- 读状态 ----------
 

@@ -1,4 +1,4 @@
-"""执行引擎：把"已审批的计划"变成任务，并把每一步真实记录下来。
+"""执行引擎：把体检生成的计划变成任务，并把每一步真实记录下来。
 
 不可妥协的几条：
 - 同一个计划只能被执行一次（consumed_at 原子占用），重复提交由 Idempotency-Key 吸收；
@@ -89,7 +89,7 @@ def create_task(order: dict, plan: dict, actor: str, params: dict, idempotency_k
             raise ApiError(E_CONFLICT, "该计划已执行过，不能重复执行", 409,
                            hint="如需再次变更，请重新体检并生成新计划")
         if row["digest"] != plan["digest"]:
-            raise ApiError(E_CONFLICT, "计划内容与审批时的版本不一致，请重新审批", 409)
+            raise ApiError(E_CONFLICT, "计划内容已变化，请重新体检", 409)
         conn.execute("UPDATE plans SET consumed_at=? WHERE id=? AND consumed_at IS NULL", (now, plan["plan_id"]))
         conn.execute(
             "INSERT INTO tasks (id, order_id, plan_id, plan_digest, environment, status, progress, current_step,"
@@ -200,7 +200,7 @@ def _run(task_id: str, order: dict, plan: dict, params: dict, rules: dict[str, d
         "finished_at": db.utcnow(),
         "summary": json.dumps(summary, ensure_ascii=False),
     })
-    order_status = "executed" if status in ("success", "partial") else ("failed" if status == "failed" else "approved")
+    order_status = "fixed" if status in ("success", "partial") else ("failed" if status == "failed" else "checked")
     db.update("orders", "id", order["id"], {"status": order_status, "task_id": task_id, "updated_at": db.utcnow()})
 
     from ..core import audit

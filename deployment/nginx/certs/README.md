@@ -9,4 +9,4 @@
     -keyout server.key -out server.crt \
     -subj "/C=CN/O=CHSM-Test/CN=$(hostname)"
 
-注意：certs/ 与 pubkeys/ 下的私钥类文件已被 .gitignore 排除，不要提交到仓库。
+注意：certs/ 下的私钥类文件已被 .gitignore 排除，不要提交到仓库。

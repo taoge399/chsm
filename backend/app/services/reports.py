@@ -36,7 +36,6 @@ def build(order_id: str, actor: str) -> dict:
     plan = order["plan"]
     verify = order.get("verify") or {}
     task = order.get("task") or {}
-    approval = order.get("approval") or {}
     ex = get_executor()
 
     report_no = f"RPT-{order['id'].split('-')[-1]}-{db.utcnow()[:10].replace('-', '')}"
@@ -44,10 +43,10 @@ def build(order_id: str, actor: str) -> dict:
 
     lines: list[str] = []
     add = lines.append
-    add(f"# 主机安全交付报告 · {order['name']}")
+    add(f"# 主机安全体检修复报告 · {order['name']}")
     add("")
     add(f"- 报告编号：`{report_no}`")
-    add(f"- 交付单号：`{order['id']}`")
+    add(f"- 运行编号：`{order['id']}`")
     add(f"- 生成时间：{generated_at}")
     add(f"- 生成人：{actor}")
     add(f"- 环境类型：{order['environment_label']}")
@@ -75,13 +74,6 @@ def build(order_id: str, actor: str) -> dict:
         add(
             f"- 任务 `{task.get('id')}` 状态：{task.get('status')}（成功 {sm.get('success', 0)} 台 / "
             f"失败 {sm.get('failed', 0)} 台 / 未执行 {sm.get('skipped', 0)} 台）"
-        )
-    if approval:
-        decider = approval.get("approver_id") or "—"
-        state = "通过" if approval.get("status") == "approved" else approval.get("status")
-        add(
-            f"- 审批：申请 {approval.get('requested_by')} → {state} {decider}"
-            f"（维护窗口确认：{'是' if approval.get('window_confirmed') else '否'}）"
         )
     add("")
 
@@ -145,7 +137,7 @@ def build(order_id: str, actor: str) -> dict:
             add("")
     add("")
 
-    add("## 五、审批与审计")
+    add("## 五、操作记录")
     add("")
     logs = db.query(
         "SELECT ts, actor, action, result FROM audit_logs WHERE target IN (?,?) ORDER BY seq ASC LIMIT 60",
@@ -154,7 +146,7 @@ def build(order_id: str, actor: str) -> dict:
     if logs:
         add(_md_table(["时间", "操作人", "动作", "结果"], [[l["ts"], l["actor"], l["action"], l["result"]] for l in logs]))
     else:
-        add("（本单尚未产生审计记录）")
+        add("（尚无操作记录）")
     add("")
 
     add("## 六、版本与可复现性")

@@ -45,7 +45,7 @@ STEP_DELAY = float(os.environ.get("CHSM_STEP_DELAY") or (0.25 if EXECUTOR == "si
 TASK_HEARTBEAT_SECONDS = 10
 TASK_STALE_SECONDS = int(os.environ.get("CHSM_TASK_STALE_SECONDS") or 120)
 
-# 备份目录（执行前快照、补丁回滚）
+# 备份目录（执行前快照）
 BACKUP_DIR = VAR_DIR / "backups"
 REPORT_DIR = VAR_DIR / "reports"
 

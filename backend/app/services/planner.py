@@ -3,8 +3,8 @@
 职责边界：
 - 预检查只读：探测连通性、读当前配置、判合规，写 baseline_results 与合规快照；
 - 计划只描述"当前值 → 目标值、影响、是否重启、能否回滚"，不执行任何写操作；
-- 计划是审批对象，也是执行的唯一凭据（approved plan + digest）。计划内容一变，
-  digest 就变，已发出的审批自动作废——防止"批的是 A、执行的是 B"。
+- 计划是执行的唯一凭据（plan + digest）。计划内容一变，digest 就变，
+  已确认的修复不能拿旧指纹去执行——防止"看的是 A、修的是 B"。
 
 单机阻塞不影响整批：探测失败/不兼容的主机被隔离为 blocked，其余照常出计划。
 """
@@ -41,7 +41,7 @@ def _mode_to_action(mode: str) -> str:
 def precheck(order: dict, actor: str) -> dict:
     due = _order_assets(order)
     if not due:
-        raise ApiError(E_PRECHECK, "交付单里没有主机", 422)
+        raise ApiError(E_PRECHECK, "运行记录里没有主机", 422)
     bp = bp_svc.get(order["blueprint_id"])
     pack_version = order.get("rules_pack_version") or bp["rules_pack"]
     rules = bp_svc.resolve_rules(bp, pack_version)
@@ -263,12 +263,7 @@ def build_plan(order: dict, actor: str) -> dict:
         )
 
     env_policy = policy.policy_for(order["environment"])
-    changes = [i for h in hosts for i in h["items"] if i["action"] in ("auto", "confirm")]
     risk_level = {v: k for k, v in SEV_RANK.items()}.get(max_sev, "low")
-    requires_approval = bool(changes) and bool(env_policy["requires_approval"])
-    if order["environment"] == "production" and changes:
-        requires_approval = True
-        risk_level = "high" if SEV_RANK.get(risk_level, 0) < 3 else risk_level
 
     plan = {
         "plan_id": db.next_id("PL"),
@@ -284,8 +279,6 @@ def build_plan(order: dict, actor: str) -> dict:
         "executor": pre["executor"],
         "risk_level": risk_level,
         "risk_label": SEV_LABEL.get(risk_level, risk_level),
-        "requires_approval": requires_approval,
-        "requires_window": bool(env_policy["requires_window"]) and bool(changes),
         "concurrency_limit": env_policy["max_concurrency"],
         "gray_batch": env_policy["gray_batch"],
         "stats": stats,
@@ -300,8 +293,6 @@ def build_plan(order: dict, actor: str) -> dict:
             "order_id": order["id"],
             "digest": plan["digest"],
             "risk_level": plan["risk_level"],
-            "requires_approval": 1 if plan["requires_approval"] else 0,
-            "requires_window": 1 if plan["requires_window"] else 0,
             "restart_count": stats["restart"],
             "stats": json.dumps(stats, ensure_ascii=False),
             "payload": json.dumps(plan, ensure_ascii=False),

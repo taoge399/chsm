@@ -56,7 +56,7 @@ def main() -> None:
     print(f"规则包：{', '.join(boot['packs']) or '无'}")
     print(f"执行通道：{'仿真（不连接任何真实主机）' if config.EXECUTOR != 'ssh' else 'SSH 真实执行'}")
     if config.DEMO:
-        print(f"演示账号：zhangwei / liyun / admin / auditor，口令统一 {config.DEMO_PASSWORD}")
+        print(f"演示账号：zhangwei（操作员）/ admin（管理员）/ viewer（只读），口令统一 {config.DEMO_PASSWORD}")
     else:
         f = config.VAR_DIR / "initial-admin.txt"
         if boot["users"]["created"]:

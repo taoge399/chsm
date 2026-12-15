@@ -20,7 +20,6 @@ E_LOGIN = 1004
 # 2xxx
 E_NOT_FOUND = 2001
 E_CONFLICT = 2002
-E_NEED_APPROVAL = 2003
 E_PRECHECK = 2004
 E_BUSY = 2005
 E_WINDOW = 2006
@@ -39,7 +38,6 @@ MESSAGES = {
     E_LOGIN: "账号或口令不正确",
     E_NOT_FOUND: "资源不存在",
     E_CONFLICT: "当前状态不允许该操作",
-    E_NEED_APPROVAL: "该操作需要审批放行",
     E_PRECHECK: "预检查未通过",
     E_BUSY: "任务繁忙，请稍后重试",
     E_WINDOW: "不在约定的维护窗口内",

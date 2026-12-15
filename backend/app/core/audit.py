@@ -1,22 +1,14 @@
-"""审计日志：只追加 + 哈希链。
+"""操作日志：只追加，记录谁在什么时候对什么做了什么。
 
-表上有触发器禁止 UPDATE/DELETE；每次写入把上一条的 hash 串进来，
-任何一条被改都会让后序全部对不上。校验接口可以自证完整性，
-也可以导出成文件后用独立脚本核对（见 docs/07 §审计）。
+内部版不做哈希链；表上仍保留禁止 UPDATE/DELETE 的触发器，避免被误改。
+需要完整防篡改审计链的场合，请使用带哈希链的历史版本。
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 
 from . import db
-
-GENESIS = "0" * 64
-
-
-def _canon(payload: dict) -> str:
-    return json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
 
 def audit(
@@ -38,9 +30,6 @@ def audit(
         "request_id": request_id,
     }
     with db.tx() as conn:
-        row = conn.execute("SELECT seq, hash FROM audit_logs ORDER BY seq DESC LIMIT 1").fetchone()
-        prev = row["hash"] if row else GENESIS
-        digest = hashlib.sha256((prev + _canon(body)).encode("utf-8")).hexdigest()
         conn.execute(
             "INSERT INTO audit_logs (ts, actor, action, target, result, detail, request_id, prev_hash, hash) "
             "VALUES (?,?,?,?,?,?,?,?,?)",
@@ -52,32 +41,11 @@ def audit(
                 result,
                 json.dumps(detail or {}, ensure_ascii=False),
                 request_id,
-                prev,
-                digest,
+                "",
+                "",
             ),
         )
-    return {**body, "prev_hash": prev, "hash": digest}
-
-
-def verify() -> dict:
-    prev = GENESIS
-    count = 0
-    for row in db.query("SELECT * FROM audit_logs ORDER BY seq ASC"):
-        body = {
-            "ts": row["ts"],
-            "actor": row["actor"],
-            "action": row["action"],
-            "target": row["target"],
-            "result": row["result"],
-            "detail": db.dec(row["detail"], {}),
-            "request_id": row["request_id"],
-        }
-        expect = hashlib.sha256((prev + _canon(body)).encode("utf-8")).hexdigest()
-        if row["prev_hash"] != prev or row["hash"] != expect:
-            return {"ok": False, "entries": count, "broken_at": row["seq"], "head": prev}
-        prev = row["hash"]
-        count += 1
-    return {"ok": True, "entries": count, "head": prev}
+    return body
 
 
 def tail(limit: int = 50, actor: str | None = None, action: str | None = None) -> list[dict]:

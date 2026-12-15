@@ -1,7 +1,6 @@
 """HTTP 路由：只做鉴权、参数校验、调用服务、统一响应。
 
-所有能改客户主机的操作都不在这里直接执行——它们只创建"计划 + 审批 + 任务"。
-这是"调接口也绕不过生产保护"的落点。
+内部版：体检/修复/复验直接针对主机发起，不再有交付单、审批、职责分离。
 """
 
 from __future__ import annotations
@@ -14,7 +13,7 @@ from ..services import assets as assets_svc
 from ..services import blueprints as bp_svc
 from ..services import execution as exec_svc
 from ..services import orders as orders_svc
-from ..services import planner, reports, system
+from ..services import reports, system
 
 # ---------------------------------------------------------------- 认证
 
@@ -48,7 +47,6 @@ def logout(ctx):
 
 @route("GET", r"/api/v1/auth/me")
 def me(ctx):
-    # 回传 CSRF 令牌供前端双提交校验；它只在同源、已认证的响应里出现
     data = {**auth.public_user(ctx["user"]), "csrf": ctx["session"]["csrf"]}
     return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
 
@@ -92,7 +90,7 @@ def dashboard(ctx):
 
 @route("GET", r"/api/v1/system/audit")
 def audit_list(ctx):
-    auth.require(ctx["user"], "audit.read", "查看审计日志")
+    auth.require(ctx["user"], "audit.read", "查看操作日志")
     limit = int(ctx["query"].get("limit") or 100)
     return {"code": 0, "message": "success", "data": system.audit_export(limit), "request_id": ctx["rid"]}
 
@@ -106,13 +104,6 @@ def reload_rules(ctx):
 
     audit.audit(ctx["user"]["username"], "system.rules_reloaded", None)
     return {"code": 0, "message": "success", "data": bp_svc.rule_pack_status(), "request_id": ctx["rid"]}
-
-
-@route("POST", r"/api/v1/system/activate-rules")
-def activate_rules(ctx):
-    pack_version = (ctx["body"] or {}).get("pack_version")
-    return {"code": 0, "message": "success",
-            "data": system.activate_rules(pack_version, ctx["user"]), "request_id": ctx["rid"]}
 
 
 @route("GET", r"/api/v1/rules")
@@ -155,7 +146,7 @@ def assets(ctx):
         keyword=q.get("keyword"), status=q.get("status"),
     )
     for item in data:
-        item["recommended_blueprint"] = bp_svc.recommend({"compat": item["compat"], "environment": item["environment"]})
+        item["recommended_blueprint"] = bp_svc.recommend(item)
     return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
 
 
@@ -222,101 +213,71 @@ def asset_trust(ctx, asset_id: str):
             "request_id": ctx["rid"]}
 
 
-# ---------------------------------------------------------------- 蓝图
+# ---------------------------------------------------------------- 体检 / 修复 / 复验
 
 
-@route("GET", r"/api/v1/blueprints")
-def blueprints(ctx):
-    auth.require(ctx["user"], "asset.read", "查看蓝图")
-    data = [bp_svc.public_bp(bp) for bp in bp_svc.cached_all()]
+@route("GET", r"/api/v1/assets/(?P<asset_id>[^/]+)/state")
+def asset_state(ctx, asset_id: str):
+    auth.require(ctx["user"], "asset.read", "查看体检状态")
+    return {"code": 0, "message": "success", "data": orders_svc.asset_state(asset_id),
+            "request_id": ctx["rid"]}
+
+
+@route("POST", r"/api/v1/assets/(?P<asset_id>[^/]+)/check")
+def asset_check(ctx, asset_id: str):
+    bp_id = (ctx["body"] or {}).get("blueprint_id")
+    data = orders_svc.check(asset_id, ctx["user"], bp_id)
     return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
 
 
-# ---------------------------------------------------------------- 交付单
-
-
-@route("GET", r"/api/v1/orders")
-def orders_list(ctx):
-    auth.require(ctx["user"], "asset.read", "查看交付单")
-    return {"code": 0, "message": "success",
-            "data": orders_svc.list_orders(ctx["query"].get("status")), "request_id": ctx["rid"]}
-
-
-@route("POST", r"/api/v1/orders")
-def order_create(ctx):
-    return {"code": 0, "message": "success", "data": orders_svc.create(ctx["user"], ctx["body"]),
-            "request_id": ctx["rid"]}
-
-
-@route("GET", r"/api/v1/orders/(?P<order_id>[^/]+)")
-def order_detail(ctx, order_id: str):
-    auth.require(ctx["user"], "asset.read", "查看交付单")
-    return {"code": 0, "message": "success", "data": orders_svc.get(order_id), "request_id": ctx["rid"]}
-
-
-@route("POST", r"/api/v1/orders/(?P<order_id>[^/]+)/blueprint")
-def order_blueprint(ctx, order_id: str):
-    bp_id = ctx["body"].get("blueprint_id")
-    if not bp_id:
-        raise ApiError(E_PARAM, "缺少 blueprint_id", 422)
-    return {"code": 0, "message": "success", "data": orders_svc.set_blueprint(order_id, bp_id, ctx["user"]),
-            "request_id": ctx["rid"]}
-
-
-@route("POST", r"/api/v1/orders/(?P<order_id>[^/]+)/precheck")
-def order_precheck(ctx, order_id: str):
-    return {"code": 0, "message": "success", "data": orders_svc.run_precheck(order_id, ctx["user"]),
-            "request_id": ctx["rid"]}
-
-
-@route("POST", r"/api/v1/orders/(?P<order_id>[^/]+)/plan")
-def order_plan(ctx, order_id: str):
-    return {"code": 0, "message": "success", "data": orders_svc.make_plan(order_id, ctx["user"]),
-            "request_id": ctx["rid"]}
-
-
-@route("POST", r"/api/v1/orders/(?P<order_id>[^/]+)/plan/toggle")
-def order_plan_toggle(ctx, order_id: str):
-    auth.require(ctx["user"], "order.write", "调整变更项")
-    body = ctx["body"]
-    for field in ("asset_id", "code"):
-        if not body.get(field):
-            raise ApiError(E_PARAM, f"缺少 {field}", 422)
-    plan = planner.toggle_item(order_id, body["asset_id"], body["code"], bool(body.get("skipped")),
-                               ctx["user"]["username"])
-    return {"code": 0, "message": "success", "data": plan, "request_id": ctx["rid"]}
-
-
-@route("POST", r"/api/v1/orders/(?P<order_id>[^/]+)/submit")
-def order_submit(ctx, order_id: str):
-    return {"code": 0, "message": "success",
-            "data": orders_svc.submit(order_id, ctx["user"], ctx["body"].get("note")), "request_id": ctx["rid"]}
-
-
-@route("POST", r"/api/v1/orders/(?P<order_id>[^/]+)/execute")
-def order_execute(ctx, order_id: str):
+@route("POST", r"/api/v1/assets/(?P<asset_id>[^/]+)/fix")
+def asset_fix(ctx, asset_id: str):
+    body = ctx["body"] or {}
+    run_id = body.get("run_id")
+    if run_id:
+        run = orders_svc.get(run_id)
+        if asset_id not in run.get("asset_ids", []):
+            raise ApiError(E_PARAM, "运行记录与主机不匹配", 422)
+        target_id = run_id
+    else:
+        row = orders_svc.latest_run(asset_id)
+        if not row:
+            raise ApiError(E_CONFLICT, "请先体检", 409)
+        target_id = row["id"]
+    codes = body.get("codes")
+    if codes is not None and not isinstance(codes, list):
+        raise ApiError(E_PARAM, "codes 必须是检查项编号数组", 422)
     key = ctx["headers"].get("idempotency-key")
-    data = orders_svc.execute(order_id, ctx["user"], key, bool(ctx["body"].get("inject_failure")))
+    data = orders_svc.fix(target_id, ctx["user"], codes, key)
     return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
 
 
-@route("POST", r"/api/v1/orders/(?P<order_id>[^/]+)/verify")
-def order_verify(ctx, order_id: str):
-    return {"code": 0, "message": "success", "data": orders_svc.verify(order_id, ctx["user"]),
-            "request_id": ctx["rid"]}
+@route("POST", r"/api/v1/assets/(?P<asset_id>[^/]+)/verify")
+def asset_verify(ctx, asset_id: str):
+    run_id = (ctx["body"] or {}).get("run_id")
+    if run_id:
+        run = orders_svc.get(run_id)
+        if asset_id not in run.get("asset_ids", []):
+            raise ApiError(E_PARAM, "运行记录与主机不匹配", 422)
+        target_id = run_id
+    else:
+        row = orders_svc.latest_run(asset_id)
+        if not row:
+            raise ApiError(E_CONFLICT, "请先体检", 409)
+        target_id = row["id"]
+    data = orders_svc.verify(target_id, ctx["user"])
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
 
 
-@route("POST", r"/api/v1/orders/(?P<order_id>[^/]+)/cancel")
-def order_cancel(ctx, order_id: str):
-    return {"code": 0, "message": "success", "data": orders_svc.cancel(order_id, ctx["user"]),
-            "request_id": ctx["rid"]}
-
-
-@route("GET", r"/api/v1/orders/(?P<order_id>[^/]+)/report")
-def order_report(ctx, order_id: str):
+@route("GET", r"/api/v1/assets/(?P<asset_id>[^/]+)/report")
+def asset_report(ctx, asset_id: str):
     auth.require(ctx["user"], "report.read", "生成报告")
+    row = orders_svc.latest_run(asset_id)
+    if not row:
+        raise ApiError(E_CONFLICT, "请先体检", 409)
     fmt = (ctx["query"].get("format") or "json").lower()
-    data = reports.build(order_id, ctx["user"]["username"])
+    run_id = ctx["query"].get("run_id") or row["id"]
+    data = reports.build(run_id, ctx["user"]["username"])
     if fmt == "md":
         return {"__raw__": True, "body": data["markdown"].encode("utf-8"),
                 "content_type": "text/markdown; charset=utf-8", "filename": f"{data['report_no']}.md"}
@@ -328,22 +289,13 @@ def order_report(ctx, order_id: str):
     return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
 
 
-# ---------------------------------------------------------------- 审批
+# ---------------------------------------------------------------- 蓝图
 
 
-@route("GET", r"/api/v1/approvals")
-def approvals(ctx):
-    auth.require(ctx["user"], "asset.read", "查看审批")
-    status = ctx["query"].get("status") or "pending"
-    return {"code": 0, "message": "success", "data": orders_svc.list_approvals(ctx["user"], status),
-            "request_id": ctx["rid"]}
-
-
-@route("POST", r"/api/v1/approvals/(?P<approval_id>[^/]+)/decide")
-def approval_decide(ctx, approval_id: str):
-    body = ctx["body"]
-    data = orders_svc.decide(approval_id, ctx["user"], body.get("decision", ""),
-                             body.get("comment"), bool(body.get("window_confirmed")))
+@route("GET", r"/api/v1/blueprints")
+def blueprints(ctx):
+    auth.require(ctx["user"], "asset.read", "查看蓝图")
+    data = [bp_svc.public_bp(bp) for bp in bp_svc.cached_all()]
     return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
 
 
@@ -386,7 +338,7 @@ def demo_reset(ctx):
     if not config.DEMO:
         raise ApiError(E_CONFLICT, "演示模式已关闭", 409)
     auth.require(ctx["user"], "system.admin", "重置演示数据")
-    for table in ("task_steps", "task_hosts", "tasks", "approvals", "plans", "prechecks",
+    for table in ("task_steps", "task_hosts", "tasks", "plans", "prechecks",
                   "order_assets", "orders", "idempotency", "asset_compliance"):
         db.execute(f"DELETE FROM {table}")
     reset_states = bool(ctx["body"].get("reset_states", True))
@@ -397,5 +349,5 @@ def demo_reset(ctx):
             pass
     from ..core import audit
 
-    audit.audit(ctx["user"]["username"], "demo.reset", None, detail={"note": "清空业务数据，保留审计"})
+    audit.audit(ctx["user"]["username"], "demo.reset", None, detail={"note": "清空业务数据，保留操作日志"})
     return {"code": 0, "message": "success", "data": {"reset": True}, "request_id": ctx["rid"]}

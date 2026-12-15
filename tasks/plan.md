@@ -1,5 +1,7 @@
 # Implementation Plan: CHSM V1.0 商用最小闭环
 
+> 历史文档（V1.0 规划）。`slim` 分支已移除交付单/审批/补丁体系，本文仅存档。
+
 Source spec: `docs/02-prd-v1.1.md`、`docs/03-versioning-and-patching.md`、`spec/capability-map.md`
 Status: proposed — 规划产物，**未开始实现**
 

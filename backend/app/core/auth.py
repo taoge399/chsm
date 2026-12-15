@@ -19,16 +19,13 @@ from .errors import ApiError, E_AUTH, E_FORBIDDEN, E_LOGIN, E_PARAM
 
 ROLE_PERMS: dict[str, set[str]] = {
     "viewer": {"asset.read", "report.read"},
-    "auditor": {"asset.read", "report.read", "audit.read"},
     "ops": {"asset.read", "asset.write", "order.write", "task.run", "task.stop", "report.read", "audit.read"},
-    "approver": {"asset.read", "approval.decide", "report.read", "audit.read"},
     "admin": {
         "asset.read",
         "asset.write",
         "order.write",
         "task.run",
         "task.stop",
-        "approval.decide",
         "report.read",
         "audit.read",
         "system.admin",
@@ -39,10 +36,8 @@ ROLE_PERMS: dict[str, set[str]] = {
 
 ROLE_LABEL = {
     "viewer": "只读查看",
-    "auditor": "审计员",
-    "ops": "一线运维",
-    "approver": "安全审批",
-    "admin": "平台管理员",
+    "ops": "操作员",
+    "admin": "管理员",
 }
 
 PBKDF2_ROUNDS = 210_000
@@ -216,11 +211,9 @@ def purge_expired() -> int:
 # ------------------------------------------------------------------ 初始化
 
 DEMO_USERS = [
-    ("zhangwei", "张伟（一线运维）", "ops"),
-    ("liyun", "李云（安全审批）", "approver"),
+    ("zhangwei", "张伟（操作员）", "ops"),
     ("admin", "平台管理员", "admin"),
-    ("auditor", "王敏（审计员）", "auditor"),
-    ("viewer", "赵强（只读查看）", "viewer"),
+    ("viewer", "只读查看", "viewer"),
 ]
 
 

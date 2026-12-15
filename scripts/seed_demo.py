@@ -1,4 +1,4 @@
-"""生成一份可直接演示的数据：清空历史 + 跑完一单完整交付。
+"""生成一份可直接演示的数据：对演示主机跑完「体检 → 修复 → 复验」。
 
 用法（服务需已启动）：
     python scripts/seed_demo.py [base_url]
@@ -7,88 +7,73 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 import urllib.error
 import urllib.request
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8788"
+PASSWORD = os.environ.get("CHSM_DEMO_PASSWORD") or "demo1234"
 
 
-def call(method: str, path: str, body=None, token=None, headers=None):
-    data = json.dumps(body).encode() if body is not None else None
+def call(method: str, path: str, body=None, token=None):
+    data = json.dumps(body if body is not None else {}).encode() if method != "GET" else None
     req = urllib.request.Request(BASE + path, data=data, method=method)
     req.add_header("Content-Type", "application/json")
     if token:
         req.add_header("Authorization", f"Bearer {token}")
-    for k, v in (headers or {}).items():
-        req.add_header(k, v)
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with urllib.request.urlopen(req, timeout=20) as resp:
             return resp.status, json.loads(resp.read())
     except urllib.error.HTTPError as exc:
         return exc.code, json.loads(exc.read())
 
 
-def login(u: str) -> str:
-    _, res = call("POST", "/api/v1/auth/login", {"username": u, "password": "demo123"})
-    return res["data"]["token"]
-
-
 def main() -> int:
-    admin = login("admin")
-    ops = login("zhangwei")
-    approver = login("liyun")
+    st, res = call("POST", "/api/v1/auth/login", {"username": "zhangwei", "password": PASSWORD})
+    if st != 200:
+        print(f"登录失败（{st}）：{res.get('message')}；演示口令见启动日志或 CHSM_DEMO_PASSWORD")
+        return 1
+    token = res["data"]["token"]
 
-    call("POST", "/api/v1/demo/reset", {}, token=admin)
-    print("已重置演示数据")
+    st, res = call("GET", "/api/v1/assets", token=token)
+    assets = res.get("data") or []
+    if not assets:
+        print("没有主机，无法演示。请先在「主机管理」里添加主机。")
+        return 1
+    asset = assets[0]
+    aid = asset["id"]
+    print(f"演示主机：{asset['hostname']}（{asset['management_ip']}）")
 
-    _, res = call(
-        "POST",
-        "/api/v1/delivery-orders",
-        {
-            "name": "订单中心 · 2 台新机交付",
-            "asset_ids": ["AST-1001", "AST-1002"],
-            "blueprint_id": "bp-hardened-linux",
-        },
-        token=ops,
-    )
-    order_id = res["data"]["id"]
-    call("POST", f"/api/v1/delivery-orders/{order_id}/precheck", token=ops)
-    _, res = call("POST", f"/api/v1/delivery-orders/{order_id}/plan", token=ops)
-    plan = res["data"]
-    print(f"交付单 {order_id}：计划 {plan['plan_id']}，变更 {plan['stats']['changes']} 项，风险 {plan['risk_level']}")
-    _, res = call("POST", f"/api/v1/delivery-orders/{order_id}/submit", token=ops)
-    ap = res["data"]["approval"]["id"]
-    call("POST", f"/api/v1/approvals/{ap}/decide",
-         {"decision": "approve", "comment": "维护窗口已确认，同意执行", "window_confirmed": True}, token=approver)
-    _, res = call("POST", f"/api/v1/delivery-orders/{order_id}/execute", {}, token=ops,
-                  headers={"Idempotency-Key": f"seed-{order_id}"})
-    task_id = res["data"]["task"]["id"]
+    st, res = call("POST", f"/api/v1/assets/{aid}/check", {}, token=token)
+    if st != 200:
+        print(f"体检失败：{res.get('message')}")
+        return 1
+    run = res["data"]
+    stats = run["plan"]["stats"]
+    print(f"体检完成：通过 {stats['compliant']}，待修复 {stats['changes']}，需人工 {stats['manual']}")
 
-    deadline = time.time() + 40
-    while time.time() < deadline:
-        _, res = call("GET", f"/api/v1/tasks/{task_id}", token=ops)
-        if res["data"]["status"] != "running":
-            break
-        time.sleep(0.5)
-    print(f"执行结果：{res['data']['status']}")
+    if stats["changes"]:
+        st, res = call("POST", f"/api/v1/assets/{aid}/fix", {"run_id": run["id"]}, token=token)
+        if st != 200:
+            print(f"修复下发失败：{res.get('message')}")
+            return 1
+        task_id = res["data"]["task"]["id"]
+        for _ in range(200):
+            st, res = call("GET", f"/api/v1/tasks/{task_id}", token=token)
+            if res["data"]["status"] != "running":
+                break
+            time.sleep(0.3)
+        print(f"修复任务：{res['data']['status']} {res['data'].get('summary')}")
 
-    _, res = call("POST", f"/api/v1/delivery-orders/{order_id}/verify", token=ops)
-    print(f"复验结论：{res['data']['verify']['conclusion']}，报告编号 {res['data']['report_no']}")
+    st, res = call("POST", f"/api/v1/assets/{aid}/verify", {"run_id": run["id"]}, token=token)
+    if st == 200:
+        print(f"复验结论：{res['data']['conclusion_label']}（{res['data']['summary']}）")
 
-    # 再留一单停在"待审批"，方便直接体验审批中心
-    _, res = call(
-        "POST",
-        "/api/v1/delivery-orders",
-        {"name": "支付前置 · 1 台加固", "asset_ids": ["AST-1002"], "blueprint_id": "bp-hardened-linux"},
-        token=ops,
-    )
-    o2 = res["data"]["id"]
-    call("POST", f"/api/v1/delivery-orders/{o2}/precheck", token=ops)
-    call("POST", f"/api/v1/delivery-orders/{o2}/plan", token=ops)
-    call("POST", f"/api/v1/delivery-orders/{o2}/submit", token=ops)
-    print(f"待审批单 {o2} 已就绪（用 李云 身份可处理）")
+    st, res = call("GET", f"/api/v1/assets/{aid}/report?format=json", token=token)
+    if st == 200:
+        print(f"报告编号：{res['data']['report_no']}")
     return 0
 
 

@@ -1,5 +1,7 @@
 # Capability Map: CHSM
 
+> 历史文档（V1.0 规划）。`slim` 分支内部精简版已移除 `patching`、`delivery`（交付单）、审批相关能力，当前结构见 `docs/07`。
+
 Status: proposed — 待评审（Phase 0 门禁）
 
 模块 id 一旦确定不在本迭代内改名；依赖方向单向、无环；接口契约归被依赖方所有。

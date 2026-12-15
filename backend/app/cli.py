@@ -7,7 +7,6 @@
     python -m app.cli user add <用户名> <角色> --password <口令> --display <显示名>
     python -m app.cli user unlock <用户名>
     python -m app.cli rules validate      # 只校验规则包，不写库
-    python -m app.cli audit verify        # 校验审计哈希链
     python -m app.cli seed-demo           # 演示数据
 """
 
@@ -120,15 +119,6 @@ def cmd_rules(args) -> int:
     return 2
 
 
-def cmd_audit(args) -> int:
-    _ensure()
-    if args.action == "verify":
-        result = audit_mod.verify()
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0 if result["ok"] else 1
-    return 2
-
-
 def cmd_seed(_args) -> int:
     _ensure()
     created = assets_svc.seed_assets("cli")
@@ -154,9 +144,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     rules = sub.add_parser("rules", help="规则包")
     rules.add_argument("action", choices=["validate", "reload"])
-
-    audit = sub.add_parser("audit", help="审计")
-    audit.add_argument("action", choices=["verify"])
     return parser
 
 
@@ -170,7 +157,6 @@ def main(argv: list[str] | None = None) -> int:
         "seed-demo": cmd_seed,
         "user": cmd_user,
         "rules": cmd_rules,
-        "audit": cmd_audit,
     }
     if not args.command:
         parser.print_help()

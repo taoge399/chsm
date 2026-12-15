@@ -10,7 +10,6 @@ import shutil
 
 from ..core import audit as audit_mod
 from ..core import auth, config, db
-from ..core.errors import ApiError, E_NOT_FOUND, E_PARAM
 from .. import version
 from ..executors.base import get_executor
 from ..rules import engine
@@ -25,17 +24,12 @@ def version_info() -> dict:
         pack = bp_svc.rule_pack_status()
     except Exception as exc:  # noqa: BLE001
         pack = {"error": str(exc)}
-    patches = db.query("SELECT * FROM applied_patches ORDER BY applied_at DESC LIMIT 20")
+    patches = []
     return {
         "platform": info,
         "schema_version": db.schema_version(),
         "executor": {"mode": get_executor().name, "simulated": get_executor().simulated},
         "rules_pack": pack,
-        "applied_patches": [
-            {"patch_id": p["patch_id"], "kind": p["kind"], "version": p["version"],
-             "result": p["result"], "state": p["state"], "applied_at": p["applied_at"]}
-            for p in patches
-        ],
         "mode": {"demo": config.DEMO, "cookie_secure": config.COOKIE_SECURE},
         "db_path": str(config.DB_PATH),
     }
@@ -56,14 +50,12 @@ def self_check() -> dict:
     except Exception as exc:  # noqa: BLE001
         add("db", "数据库可读写", False, f"写入失败：{exc}", "检查磁盘空间与 var/ 目录权限", "error")
 
-    # 2. 审计链
+    # 2. 操作日志
     try:
-        chain = audit_mod.verify()
-        add("audit", "审计链完整性", chain["ok"],
-            f"{chain['entries']} 条记录，链头 {chain['head'][:12]}…" if chain["ok"] else f"在第 {chain.get('broken_at')} 条断裂",
-            "审计链断裂说明数据被外部修改，请导出审计并上报", "error")
+        n = db.query_one("SELECT COUNT(*) AS n FROM audit_logs")["n"]
+        add("audit", "操作日志可读", True, f"{n} 条记录")
     except Exception as exc:  # noqa: BLE001
-        add("audit", "审计链完整性", False, f"校验失败：{exc}", "", "error")
+        add("audit", "操作日志可读", False, f"读取失败：{exc}", "", "error")
 
     # 3. 规则包
     try:
@@ -128,11 +120,10 @@ def self_check() -> dict:
             "未登记指纹的主机会被拒绝连接（防中间人）")
 
     # 9. 待处理事项
-    pending = db.query_one("SELECT COUNT(*) AS n FROM approvals WHERE status='pending'")["n"]
     interrupted = db.query_one("SELECT COUNT(*) AS n FROM tasks WHERE status='interrupted'")["n"]
-    add("pending", "待处理事项", pending == 0 and interrupted == 0,
-        f"{pending} 个待审批，{interrupted} 个中断任务",
-        "待审批超过 24 小时会过期；中断任务需要人工确认后重新提交")
+    add("pending", "待处理事项", interrupted == 0,
+        f"{interrupted} 个中断任务",
+        "中断任务需要人工确认后重新发起")
 
     # 10. 演示模式
     add("demo", "演示模式", None if config.DEMO else True,
@@ -147,34 +138,6 @@ def self_check() -> dict:
         "warnings": len([c for c in checks if c["ok"] is None]),
         "checks": checks,
     }
-
-
-def activate_rules(pack_version: str, user: dict) -> dict:
-    """切换生效的规则包版本。
-
-    规则包是"安全结论的唯一来源"，换版本必须显式、可审计、可回退：
-    - 只允许系统管理员操作；
-    - 目标包必须已加载且整包校验通过（不允许带病切换）；
-    - 写入审计；旧版本数据仍保留在库中，报告可凭冻结版本复现。
-    """
-    auth.require(user, "system.admin", "切换规则包")
-    pack_version = (pack_version or "").strip()
-    packs = {p["pack_version"]: p for p in engine.sync_packs()}
-    if not packs:
-        raise ApiError(E_PARAM, "没有可用的规则包", 500, hint="先检查 rules/packs 目录")
-    if pack_version not in packs:
-        raise ApiError(E_NOT_FOUND, f"规则包不存在：{pack_version}", 404,
-                       hint=f"可选：{', '.join(sorted(packs))}；新包放到 rules/packs 下后点「重新加载」")
-    errs = engine.validate_pack(packs[pack_version])
-    if errs:
-        raise ApiError(E_PARAM, "目标规则包校验未通过，拒绝切换：" + "；".join(errs), 422)
-
-    before = engine.active_pack()["pack_version"]
-    db.set_setting("active_rules_pack", pack_version)
-    bp_svc.invalidate()
-    audit_mod.audit(user["username"], "system.rules_activated", pack_version,
-                    detail={"from": before, "to": pack_version})
-    return {"from": before, "to": pack_version, "status": bp_svc.rule_pack_status()}
 
 
 def dashboard() -> dict:
@@ -226,7 +189,6 @@ def dashboard() -> dict:
         },
         "tasks": {row["status"]: row["n"] for row in tasks},
         "orders": {row["status"]: row["n"] for row in orders},
-        "pending_approvals": db.query_one("SELECT COUNT(*) AS n FROM approvals WHERE status='pending'")["n"],
         "recent_activity": audit_mod.tail(12),
         "executor": {"mode": get_executor().name, "simulated": get_executor().simulated},
         "rules_pack": engine.active_pack().get("pack_version"),
@@ -237,5 +199,4 @@ def dashboard() -> dict:
 def audit_export(limit: int = 500) -> dict:
     rows = audit_mod.tail(limit)
     rows.reverse()
-    chain = audit_mod.verify()
-    return {"chain": chain, "entries": rows}
+    return {"entries": rows}
