@@ -38,6 +38,9 @@ class ActionResult:
     after: str | None = None
     output: str = ""
     rollback_ref: str | None = None
+    # changed=False 表示本次操作是"合法无操作"（例如服务本来就不存在、无需停用）：
+    # 不算失败，但绝不能记入 applied，否则失败回滚时会去"恢复"一个从未做过的变更。
+    changed: bool = True
 
 
 class Executor:

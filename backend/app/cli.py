@@ -39,7 +39,8 @@ def cmd_doctor(_args) -> int:
         print(f"  {mark} {item['label']}：{item['detail']}")
         if item["ok"] is not True and item["hint"]:
             print(f"      建议：{item['hint']}")
-    print(f"\n结论：{'全部通过' if data['ok'] else f'{data['errors']} 个错误'}，{data['warnings']} 个提示")
+    err_text = "全部通过" if data["ok"] else f"{data['errors']} 个错误"
+    print(f"\n结论：{err_text}，{data['warnings']} 个提示")
     return 0 if data["ok"] else 1
 
 

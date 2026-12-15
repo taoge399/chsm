@@ -25,9 +25,38 @@ PRIVILEGE_LABEL = {"none": "不提权", "sudo": "sudo -n 提权"}
 
 # 兼容性结论：pending=未验证（只允许只读体检）、verified=已实机验证、eol=已停止维护
 COMPAT_VALUES = {"pending", "verified", "eol"}
+LIFECYCLE_VALUES = {"supported", "eol"}
 PRIVILEGES = set(PRIVILEGE_LABEL)
 
 OS_FAMILIES = {"rhel", "debian", "openeuler", "kylin", "suse", "other"}
+
+
+def _parse_ssh_port(value) -> int:
+    if value in (None, ""):
+        return 22
+    try:
+        port = int(str(value).strip())
+    except (TypeError, ValueError):
+        raise ApiError(E_PARAM, f"SSH 端口必须是数字：{value!r}", 422)
+    if not 1 <= port <= 65535:
+        raise ApiError(E_PARAM, f"SSH 端口超出范围（1-65535）：{port}", 422)
+    return port
+
+
+def _check_lifecycle(value: str) -> str:
+    value = (value or "supported").strip().lower()
+    if value not in LIFECYCLE_VALUES:
+        raise ApiError(E_PARAM, f"未知生命周期取值：{value}", 422,
+                       hint=f"可选：{' / '.join(sorted(LIFECYCLE_VALUES))}")
+    return value
+
+
+def _check_provider(value: str) -> str:
+    value = (value or "other").strip().lower()
+    if value not in policy.PROVIDER_LABEL:
+        raise ApiError(E_PARAM, f"未知云厂商 / 部署形态：{value}", 422,
+                       hint=f"可选：{' / '.join(sorted(policy.PROVIDER_LABEL))}")
+    return value
 
 
 def _row_to_asset(row: dict) -> dict:
@@ -112,7 +141,15 @@ def raw_asset(asset_id: str) -> dict:
     return row
 
 
-def create_asset(payload: dict, actor: str) -> dict:
+def create_asset(payload: dict, user: dict, *, trusted: bool = False) -> dict:
+    """新增主机。权限与兼容性护栏：
+
+    - 调用者必须具备 asset.write（路由层也拦一道，服务层兜底防止 CSV 导入等旁路绕过）；
+    - compat 决定"是否允许在该发行版上下发变更"，只有系统管理员可以指定非 pending 值；
+      普通运维/CSV 导入一律落 pending，避免自证"已验证"解锁执行。
+    """
+    if not trusted:
+        require(user, "asset.write", "新增主机")
     for field in ("hostname", "management_ip", "os_name", "os_version", "environment"):
         if not payload.get(field):
             raise ApiError(E_PARAM, f"缺少必填字段：{field}", 422)
@@ -129,6 +166,14 @@ def create_asset(payload: dict, actor: str) -> dict:
     if privilege not in PRIVILEGES:
         raise ApiError(E_PARAM, f"未知提权方式：{privilege}", 422,
                        hint="可选：none（不提权）/ sudo（需要目标机为该账号配置 NOPASSWD）")
+    compat = (payload.get("compat") or "pending").strip().lower()
+    if compat not in COMPAT_VALUES:
+        raise ApiError(E_PARAM, f"未知兼容性取值：{compat}", 422,
+                       hint=f"可选：{'/'.join(sorted(COMPAT_VALUES))}")
+    if compat != "pending" and not trusted:
+        require(user, "system.admin", "指定兼容性验证结论")
+    lifecycle = _check_lifecycle(payload.get("lifecycle") or "supported")
+    provider = _check_provider(payload.get("provider") or "other")
 
     now = db.utcnow()
     asset = {
@@ -136,7 +181,7 @@ def create_asset(payload: dict, actor: str) -> dict:
         "hostname": payload["hostname"],
         "management_ip": payload["management_ip"],
         "business_ip": payload.get("business_ip"),
-        "provider": payload.get("provider") or "other",
+        "provider": provider,
         "environment": env,
         "os_family": os_family,
         "os_name": payload["os_name"],
@@ -145,10 +190,10 @@ def create_asset(payload: dict, actor: str) -> dict:
         "access_type": payload.get("access_type") or "ssh",
         "credential_ref": payload.get("credential_ref"),
         "privilege": privilege,
-        "ssh_port": int(payload.get("ssh_port") or 22),
+        "ssh_port": _parse_ssh_port(payload.get("ssh_port")),
         "status": "unknown",
-        "compat": payload.get("compat") or "pending",
-        "lifecycle": payload.get("lifecycle") or "supported",
+        "compat": compat,
+        "lifecycle": lifecycle,
         "business": payload.get("business"),
         "owner": payload.get("owner"),
         "sim_profile": payload.get("sim_profile") or "typical",
@@ -160,7 +205,8 @@ def create_asset(payload: dict, actor: str) -> dict:
     db.insert("assets", asset)
     from ..core import audit
 
-    audit.audit(actor, "asset.created", asset["id"], detail={"hostname": asset["hostname"], "env": env})
+    audit.audit(user["username"], "asset.created", asset["id"],
+                detail={"hostname": asset["hostname"], "env": env, "compat": compat})
     return get_asset(asset["id"])
 
 
@@ -182,8 +228,15 @@ def update_asset(asset_id: str, payload: dict, user: dict) -> dict:
         if data["privilege"] not in PRIVILEGES:
             raise ApiError(E_PARAM, f"未知提权方式：{data['privilege']}", 422,
                            hint="可选：none / sudo")
+    if "ssh_port" in data:
+        data["ssh_port"] = _parse_ssh_port(data["ssh_port"])
+    if "lifecycle" in data:
+        data["lifecycle"] = _check_lifecycle(data["lifecycle"])
     if "environment" in payload and payload["environment"] != asset["environment"]:
         require(user, "system.admin", "变更主机环境属性")
+        if payload["environment"] not in policy.ENV_POLICY:
+            raise ApiError(E_PARAM, f"未知环境类型：{payload['environment']}", 422,
+                           hint="可选：production / staging / test / delivery")
         data["environment"] = payload["environment"]
     if not data:
         return get_asset(asset_id)
@@ -228,17 +281,19 @@ def test_connection(asset_id: str, user: dict) -> dict:
             "executor": ex.name, "simulated": ex.simulated}
 
 
-def trust_host(asset_id: str, user: dict) -> dict:
+def trust_host(asset_id: str, user: dict, confirm: bool = False, fingerprint: str | None = None) -> dict:
+    """登记主机指纹（两段式）：先扫描返回指纹，人工核对后带 fingerprint 确认写入。"""
     require(user, "asset.write", "登记主机指纹")
     row = raw_asset(asset_id)
     ex = get_executor()
     if not hasattr(ex, "trust_host"):
         raise ApiError(E_CONFLICT, "仿真模式下无需登记主机指纹", 409)
-    result = ex.trust_host(row)
+    result = ex.trust_host(row, confirm=bool(confirm), fingerprint=fingerprint)
     from ..core import audit
 
-    audit.audit(user["username"], "asset.trust_host", asset_id, result="success" if result["ok"] else "failure",
-                detail={"fingerprint": result.get("fingerprint")})
+    action = "asset.trust_host" if confirm else "asset.trust_host_scan"
+    audit.audit(user["username"], action, asset_id, result="success" if result.get("ok") else "failure",
+                detail={"fingerprint": result.get("fingerprint"), "pending": result.get("pending")})
     return result
 
 
@@ -275,8 +330,13 @@ def _summarize(findings: list[dict]) -> dict:
     }
 
 
-def import_assets(text: str, actor: str) -> dict:
-    """CSV 导入：逐行校验，成功多少报多少，错误行原样返回供下载修正。"""
+def import_assets(text: str, user: dict) -> dict:
+    """CSV 导入：逐行校验，成功多少报多少，错误行原样返回供下载修正。
+
+    导入与单条新增走同一道权限/兼容性护栏：CSV 里即便带 compat=verified，
+    非管理员行也会被拒绝；CSV 模板本身不含 compat 列，默认落 pending。
+    """
+    require(user, "asset.write", "批量导入")
     reader = csv.DictReader(io.StringIO(text))
     if not reader.fieldnames:
         raise ApiError(E_PARAM, "CSV 为空或缺少表头", 422)
@@ -290,13 +350,13 @@ def import_assets(text: str, actor: str) -> dict:
         if not any(clean.values()):
             continue
         try:
-            create_asset(clean, actor)
+            create_asset(clean, user)
             created += 1
         except ApiError as exc:
             errors.append({"line": lineno, "hostname": clean.get("hostname", ""), "reason": exc.message})
     from ..core import audit
 
-    audit.audit(actor, "asset.imported", None, detail={"created": created, "failed": len(errors)})
+    audit.audit(user["username"], "asset.imported", None, detail={"created": created, "failed": len(errors)})
     return {"created": created, "failed": len(errors), "errors": errors[:50]}
 
 
@@ -348,8 +408,9 @@ def refresh_compliance(asset_id: str, pack_version: str, findings: list[dict], s
 SEED_ASSETS = [
     # (hostname, ip, provider, env, family, os_name, version, arch, compat, lifecycle, business, owner, profile, user)
     ("ctyun-prod-01", "10.20.1.11", "ctyun", "production", "rhel", "Rocky Linux", "9.4", "x86_64", "verified", "supported", "订单中心", "张伟", "typical", "root"),
-    ("ctyun-prod-02", "10.20.1.12", "ctyun", "production", "openeuler", "openEuler", "24.03", "x86_64", "verified", "supported", "支付前置", "李云", "typical", "root"),
-    ("ctyun-test-01", "10.20.2.21", "ctyun", "test", "debian", "Ubuntu", "22.04", "x86_64", "verified", "supported", "联调环境", "张伟", "clean", "ubuntu"),
+    ("hw-prod-01", "10.20.1.12", "huawei", "production", "openeuler", "openEuler", "24.03", "x86_64", "verified", "supported", "支付前置", "李云", "typical", "root"),
+    ("ali-prod-01", "10.20.1.13", "aliyun", "production", "rhel", "Alibaba Cloud Linux", "3", "x86_64", "verified", "supported", "交易网关", "张伟", "typical", "root"),
+    ("tx-test-01", "10.20.2.21", "tencent", "test", "debian", "Ubuntu", "22.04", "x86_64", "verified", "supported", "联调环境", "张伟", "clean", "ubuntu"),
     ("idc-db-01", "10.30.1.31", "idc", "production", "kylin", "银河麒麟 V10", "V10-SP3", "aarch64", "pending", "supported", "核心数据库", "李云", "typical", "root"),
     ("idc-app-01", "10.30.1.32", "idc", "delivery", "rhel", "CentOS", "7.9", "x86_64", "eol", "eol", "待交付应用", "张伟", "drift", "root"),
     ("vmware-web-01", "10.40.1.41", "vmware", "staging", "debian", "Debian", "12", "x86_64", "verified", "supported", "门户站点", "张伟", "typical", "root"),
@@ -359,6 +420,7 @@ SEED_ASSETS = [
 def seed_assets(actor: str = "system") -> int:
     if db.query_one("SELECT COUNT(*) AS n FROM assets")["n"] > 0:
         return 0
+    system_user = {"username": actor, "display": "系统初始化", "role": "admin"}
     count = 0
     for host, ip, provider, env, fam, name, ver, arch, compat, life, biz, owner, profile, user in SEED_ASSETS:
         create_asset(
@@ -378,7 +440,8 @@ def seed_assets(actor: str = "system") -> int:
                 "sim_profile": profile,
                 "credential_ref": user,
             },
-            actor,
+            system_user,
+            trusted=True,
         )
         count += 1
     return count

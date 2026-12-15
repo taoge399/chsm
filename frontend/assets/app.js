@@ -800,8 +800,36 @@ async function hostAction(assetId, action) {
           </dl>
         </div>
         <div class="modal-foot"><button class="btn primary" onclick="closeModal()">知道了</button></div>`);
-    } else {
-      toast('已登记主机指纹');
+      await renderHosts();
+      return;
+    }
+    if (action === 'trust-host') {
+      if (r.ok === false) { toast(r.detail || '未能登记主机指纹', true); return; }
+      if (r.pending) {
+        const host = S.assets.find((x) => x.id === assetId) || {};
+        confirmDialog({
+          title: '核对并登记主机指纹',
+          sub: host.hostname || assetId,
+          danger: false,
+          okText: '指纹一致，确认登记',
+          html: `<div class="banner warn">${ico('key')}<div>请与云控制台 / 机房登记的指纹逐字核对，<b>一致才确认</b>；不一致说明可能被中间人替换。</div></div>
+            <dl class="kv mt16">
+              <dt>扫描到的指纹</dt><dd class="mono" style="word-break:break-all">${esc(r.fingerprint || '—')}</dd>
+              <dt>公钥条数</dt><dd>${esc(r.keys ?? '—')}</dd>
+              <dt>说明</dt><dd>${esc(r.detail || '')}</dd>
+            </dl>`,
+          onOk: async () => {
+            const cr = await api('POST', `/api/v1/assets/${assetId}/trust-host`, { confirm: true, fingerprint: r.fingerprint });
+            if (cr.ok === false) { toast(cr.detail || '指纹登记失败', true); return; }
+            toast('指纹已核对并登记');
+            await renderHosts();
+          },
+        });
+        return;
+      }
+      toast('指纹已登记');
+      await renderHosts();
+      return;
     }
     await renderHosts();
   } catch (e) { showErr(e); }
@@ -941,6 +969,7 @@ async function renderCheck() {
         <div class="field"><label>体检蓝图</label><select id="selBp">${bpOpts}</select></div>
         <button class="btn ok lg" id="btnCheck" onclick="doCheck()" ${canRun ? '' : 'disabled'}>${ico('play')}一键体检</button>
       </div>
+      <div id="bpInfo" class="small muted" style="margin-top:8px"></div>
     </div>
     <div id="checkBody" class="mt16"></div>` : `
     <div class="card pad"><div class="empty" style="padding:56px 20px">
@@ -960,8 +989,23 @@ async function renderCheck() {
     };
   }
   const selBp = document.getElementById('selBp');
-  if (selBp) selBp.onchange = () => { S.bpId = selBp.value; };
+  if (selBp) selBp.onchange = () => { S.bpId = selBp.value; paintBpInfo(); };
+  paintBpInfo();
   if (S.assets.length) await loadState();
+}
+
+function paintBpInfo() {
+  const box = document.getElementById('bpInfo');
+  if (!box) return;
+  const cur = S.assets.find((a) => a.id === S.hostId);
+  const auto = cur && cur.recommended_blueprint;
+  const id = S.bpId || auto;
+  const bp = S.bps.find((b) => b.blueprint_id === id);
+  if (!bp) { box.textContent = ''; return; }
+  const std = (bp.aligned_standards || []).map((s) => s.name + (s.clause ? ' ' + s.clause : '')).join('；');
+  const autoTxt = !S.bpId && auto ? '（按主机自动推荐）' : '';
+  box.innerHTML = `${ico('layers')} ${esc(bp.name)}${esc(autoTxt)} · ${esc(bp.rule_count)} 条规则`
+    + (std ? ` · 对齐标准：<b>${esc(std)}</b>` : '');
 }
 
 async function loadState() {
@@ -976,8 +1020,14 @@ async function loadState() {
   } catch (e) { showErr(e); }
 }
 
-function itemStatus(it) {
+function itemStatus(it, run) {
   if (it.action === 'compliant') return { cls: 'ok', label: '通过' };
+  const v = run && run.verify;
+  if (run && run.status === 'verified' && v) {
+    if ((v.still_bad || []).some((x) => x.code === it.code)) return { cls: 'err', label: '仍未达标' };
+    if ((v.residual || []).some((x) => x.code === it.code)) return { cls: 'violet', label: '遗留项' };
+    if (it.action === 'auto' || it.action === 'confirm') return { cls: 'ok', label: '已达标' };
+  }
   if (it.action === 'auto' || it.action === 'confirm') {
     return it.skipped ? { cls: 'slate', label: '已跳过' } : { cls: 'warn', label: '待修复' };
   }
@@ -1023,9 +1073,10 @@ function renderCheckBody(keepScroll) {
   const items = host.items || [];
   const stats = plan.stats || {};
   const busy = run.status === 'executing' || (S.task && S.task.status === 'running');
+  const verified = run.status === 'verified';
   const canRun = can('order.write');
 
-  const fixable = items.filter((i) => (i.action === 'auto' || i.action === 'confirm') && !i.skipped);
+  const fixable = verified ? [] : items.filter((i) => (i.action === 'auto' || i.action === 'confirm') && !i.skipped);
   const compliantCount = items.filter((i) => i.action === 'compliant').length;
   const otherCount = items.length - fixable.length - compliantCount;
   const rate = items.length ? Math.round(compliantCount * 100 / items.length) : 0;
@@ -1060,6 +1111,7 @@ function renderCheckBody(keepScroll) {
         <button class="btn" id="btnVerify" ${busy ? 'disabled' : ''} onclick="doVerify(false)">${ico('refresh')}复验</button>
         <button class="btn ghost" onclick="go('report')">${ico('fileText')}查看报告</button>
       </div>
+      ${verified ? '<div class="small muted" style="text-align:center;margin-top:6px">已复验：如需继续修复，请先重新体检生成新计划</div>' : ''}
     </div>
   </div>`;
 
@@ -1069,10 +1121,10 @@ function renderCheckBody(keepScroll) {
   // 检查项筛选
   const tab = S.checkTab || 'all';
   const filtered = items.filter((it) => {
-    const isFix = (it.action === 'auto' || it.action === 'confirm') && !it.skipped;
+    const isFix = !verified && (it.action === 'auto' || it.action === 'confirm') && !it.skipped;
     if (tab === 'todo') return isFix;
-    if (tab === 'ok') return it.action === 'compliant';
-    if (tab === 'other') return !isFix && it.action !== 'compliant';
+    if (tab === 'ok') return it.action === 'compliant' || (verified && itemStatus(it, run).cls === 'ok');
+    if (tab === 'other') return !isFix && it.action !== 'compliant' && !(verified && itemStatus(it, run).cls === 'ok');
     return true;
   });
   const tabs = [
@@ -1083,8 +1135,8 @@ function renderCheckBody(keepScroll) {
   ].map(([k, label, n]) => `<button class="${tab === k ? 'on' : ''}" onclick="setCheckTab('${k}')">${label} <span class="cnt">${n}</span></button>`).join('');
 
   const rows = filtered.map((it) => {
-    const stt = itemStatus(it);
-    const canFix = (it.action === 'auto' || it.action === 'confirm') && !it.skipped;
+    const stt = itemStatus(it, run);
+    const canFix = !verified && (it.action === 'auto' || it.action === 'confirm') && !it.skipped;
     const sev = it.severity ? `<span class="sev ${esc(it.severity)}">${esc(sevLabel(it.severity))}</span>` : '';
     const same = it.action === 'compliant' || String(it.current) === String(it.target);
     const valHtml = same
@@ -1097,6 +1149,7 @@ function renderCheckBody(keepScroll) {
         <div class="item-meta"><span class="tag">${esc(it.code)}</span>${it.category_label ? `<span class="small muted">${esc(it.category_label)}</span>` : ''}
           ${it.skipped ? '<span class="tag">已跳过</span>' : ''}</div>
         ${it.note ? `<div class="item-note">${esc(it.note)}</div>` : ''}
+        ${(it.standards && it.standards.length) ? `<div class="item-note small muted">${ico('layers')} 标准依据：${esc(it.standards.join('；'))}</div>` : ''}
       </td>
       <td data-label="当前值 → 目标值">${valHtml}</td>
       <td class="nowrap" data-label="处理方式">${it.action === 'compliant' ? '' : `<span class="small">${esc(it.action_label || '')}</span>`}</td>
@@ -1412,7 +1465,8 @@ async function renderSettings() {
       <div class="kv-card"><div class="k">平台版本</div><div class="v">${esc(p.version || '—')} <span class="tag" style="margin-left:4px">${esc(p.commit || p.build || 'dev')}</span></div></div>
       <div class="kv-card"><div class="k">数据库 schema</div><div class="v mono">v${esc(ver ? ver.schema_version : '—')}</div></div>
       <div class="kv-card"><div class="k">执行通道</div><div class="v">${ex.simulated ? badge('warn', '仿真（不连真实主机）') : badge('ok', 'SSH 真实执行（' + (ex.mode || '') + '）')}</div></div>
-      <div class="kv-card"><div class="k">规则包</div><div class="v">${esc(pack.active || '—')} <span class="small muted">· ${pack.rule_count ?? '—'} 条规则</span></div></div>
+      <div class="kv-card"><div class="k">规则包</div><div class="v">${esc(pack.active || '—')} <span class="small muted">· ${pack.rule_count ?? '—'} 条规则</span>
+        ${(ver && ver.standards && ver.standards.length) ? `<div class="small muted" style="margin-top:4px;font-weight:500">对齐标准：${esc(ver.standards.map((s) => s.name).join(' / '))}</div>` : ''}</div></div>
     </div>
     ${isAdmin ? `
       <div class="divider"></div>

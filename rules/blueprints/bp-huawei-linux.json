@@ -1,0 +1,42 @@
+{
+  "blueprint_id": "bp-huawei-linux",
+  "name": "华为云 HSS 主机安全基线 · Linux",
+  "version": "3.0.0",
+  "tier": "vendor",
+  "provider": "huawei",
+  "summary": "对齐华为云主机安全服务 HSS 基线检查域：身份鉴别、访问控制、安全审计、入侵防范；SSH 会话控制与内核信息隐藏从严执行，口令复杂度与有效期按通用推荐值执行。",
+  "applies_to": [
+    "rhel",
+    "debian",
+    "openeuler",
+    "kylin"
+  ],
+  "rules_pack": "rp-2026.12.3",
+  "aligned_standards": [
+    "djbh-2-l3",
+    "huawei-hss",
+    "cis-linux"
+  ],
+  "extends": "bp-hardened-linux",
+  "rule_codes": [],
+  "overrides": {
+    "SSH-005": {
+      "mode": "auto"
+    },
+    "SSH-011": {
+      "mode": "auto"
+    },
+    "SYSCTL-013": {
+      "mode": "auto"
+    },
+    "SYSCTL-014": {
+      "mode": "auto"
+    },
+    "ACCT-010": {
+      "mode": "confirm"
+    },
+    "LOG-003": {
+      "mode": "confirm"
+    }
+  }
+}

@@ -29,6 +29,7 @@ BACKUP_DIR = "/var/backups/chsm"
 SSHD_CONFIG = "/etc/ssh/sshd_config"
 SSHD_DROPIN = "/etc/ssh/sshd_config.d/00-chsm.conf"
 SYSCTL_PERSIST = "/etc/sysctl.d/99-chsm.conf"
+MODPROBE_FILE = "/etc/modprobe.d/chsm-disable.conf"
 
 
 # ------------------------------------------------------------------ 纯函数（可单测）
@@ -143,6 +144,17 @@ def parse_packages(output: str, requested: list[str]) -> str:
     return "installed" if not missing else "missing:" + ",".join(missing)
 
 
+def parse_rpm_listing(output: str, requested: list[str]) -> str:
+    """解析 `rpm -q --qf '%{NAME};'` 的输出：按完整包名精确比对。
+
+    与 dpkg 同理，子串匹配会把 bash-completion 当成 bash 已安装；按分隔符拆开后
+    逐名比对，未安装的包不会出现在 stdout（rpm 把提示写到 stderr）。
+    """
+    found = {x.strip().lower() for x in re.split(r"[;\n]", output) if x.strip()}
+    missing = [p for p in requested if p.split(":")[0].lower() not in found]
+    return "installed" if not missing else "missing:" + ",".join(missing)
+
+
 def parse_dpkg_listing(output: str, requested: list[str]) -> str:
     """解析 `dpkg-query -W <pkg...>` 的输出：每行「包名<TAB>版本」，未安装的不出现。
 
@@ -155,6 +167,79 @@ def parse_dpkg_listing(output: str, requested: list[str]) -> str:
             found.add(name.lower())
     missing = [p for p in requested if p.split(":")[0].lower() not in found]
     return "installed" if not missing else "missing:" + ",".join(missing)
+
+
+def _conf_parts(line: str) -> tuple[str | None, str, str]:
+    """拆一行 key=value / key value 配置；注释与空行返回 (None, "", " ")。"""
+    raw = line.strip()
+    if not raw or raw.startswith("#") or raw.startswith(";"):
+        return None, "", " "
+    if "=" in raw:
+        key, _, val = raw.partition("=")
+        return key.strip(), val.strip().strip('"').strip("'"), " = "
+    parts = raw.split(None, 1)
+    return parts[0], (parts[1].strip().strip('"').strip("'") if len(parts) > 1 else ""), " "
+
+
+def conf_get(content: str, param: str) -> str:
+    """读取配置文件中的参数值（首行生效）；不存在返回 unset。"""
+    want = param.lower()
+    for line in content.splitlines():
+        key, value, _ = _conf_parts(line)
+        if key is not None and key.lower() == want:
+            return value or "unset"
+    return "unset"
+
+
+def conf_set(content: str, param: str, value: str, sep: str = "space") -> str:
+    """改写配置文件参数：替换第一条生效行、注释后续重复行，不存在则追加。
+
+    sep 仅决定「新建行」的写法：login.defs / sshd 用空格，auditd.conf / pwquality.conf
+    习惯用等号；已有行沿用其原有分隔符，尽量少改动客户文件格式。
+    """
+    default_sep = " = " if sep == "equals" else " "
+    out: list[str] = []
+    replaced = False
+    for line in content.splitlines():
+        key, _, used = _conf_parts(line)
+        if key is not None and key.lower() == param.lower():
+            if not replaced:
+                out.append(f"{param}{used if '=' in line else default_sep}{value}")
+                replaced = True
+            else:
+                out.append(f"# {line}  # chsm: 重复项，首行生效，本行已失效")
+        else:
+            out.append(line)
+    if not replaced:
+        out.append(f"{param}{default_sep}{value}")
+    return "\n".join(out) + "\n"
+
+
+_HASH_PREFIX = {"$6$": "sha512", "$5$": "sha256", "$y$": "yescrypt", "$2": "bcrypt", "$1$": "md5"}
+
+
+def parse_hash_algo(prefix: str) -> str:
+    p = (prefix or "").strip()
+    if not p or p in ("!", "*", "!!"):
+        return "locked"
+    for mark, name in _HASH_PREFIX.items():
+        if p.startswith(mark):
+            return name
+    return "unknown"
+
+
+def parse_loaded_modules(output: str) -> set[str]:
+    lines = output.splitlines()
+    names: set[str] = set()
+    for line in lines[1:]:
+        cols = line.split()
+        if cols:
+            names.add(cols[0])
+    return names
+
+
+def parse_hash_prefix(output: str) -> str:
+    return (output or "").strip().splitlines()[0].strip() if (output or "").strip() else ""
 
 
 # ------------------------------------------------------------------ 执行器
@@ -274,8 +359,11 @@ class SSHExecutor(Executor):
         parts = line.split()
         return parts[1] if len(parts) >= 2 else None
 
-    def trust_host(self, asset: dict) -> dict:
-        """登记主机指纹：先 keyscan，再由调用方把指纹展示给人确认。"""
+    def trust_host(self, asset: dict, confirm: bool = False, fingerprint: str | None = None) -> dict:
+        """登记主机指纹（两段式，不做 TOFU）：
+        1) 不带 confirm：只扫描并返回指纹，不写 known_hosts，由人从云控制台/机房核对；
+        2) 带 confirm=True + fingerprint：与本次扫描结果一致才写入。
+        """
         kh = self._known_hosts(asset)
         host = asset["management_ip"]
         port = str(asset.get("ssh_port") or 22)
@@ -288,13 +376,30 @@ class SSHExecutor(Executor):
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
-            return {"ok": False, "detail": f"无法采集主机公钥：{exc}"}
+            return {"ok": False, "pending": False, "detail": f"无法采集主机公钥：{exc}"}
         keys = [ln for ln in proc.stdout.splitlines() if ln.strip() and not ln.startswith("#")]
         if not keys:
-            return {"ok": False, "detail": "未采集到主机公钥：目标不可达或未开放 SSH"}
+            return {"ok": False, "pending": False, "detail": "未采集到主机公钥：目标不可达或未开放 SSH"}
+        pending = kh.with_suffix(".pending")
+        pending.write_text("\n".join(keys) + "\n", encoding="utf-8")
+        scanned = self._fingerprint(pending)
+        if not confirm:
+            pending.unlink(missing_ok=True)
+            return {"ok": True, "pending": True, "fingerprint": scanned, "keys": len(keys),
+                    "detail": "已扫描到主机公钥。请与云控制台或机房登记的主机指纹核对，确认一致后再登记"}
+        expected = (fingerprint or "").strip()
+        if not expected:
+            pending.unlink(missing_ok=True)
+            return {"ok": False, "pending": True, "fingerprint": scanned,
+                    "detail": "缺少待确认指纹：请先扫描、核对指纹后带 fingerprint 确认登记"}
+        if expected != scanned:
+            pending.unlink(missing_ok=True)
+            return {"ok": False, "pending": True, "fingerprint": scanned,
+                    "detail": f"指纹不一致（扫描到 {scanned}，提交确认的是 {expected}），已拒绝登记"}
         kh.write_text("\n".join(keys) + "\n", encoding="utf-8")
-        return {"ok": True, "fingerprint": self._fingerprint(kh), "keys": len(keys),
-                "detail": "指纹已登记；如与资产登记时记录的指纹不一致，请立即停止并排查"}
+        pending.unlink(missing_ok=True)
+        return {"ok": True, "pending": False, "fingerprint": scanned, "keys": len(keys),
+                "detail": "指纹已核对并登记"}
 
     # ---------- 读状态 ----------
 
@@ -304,10 +409,8 @@ class SSHExecutor(Executor):
         cache: dict[str, str] = {}
 
         for rule in rules:
-            kind = rule["check"]["kind"]
-            key = rule["check"]["key"]
             try:
-                value, err = self._read_one(asset, kind, key, cache)
+                value, err = self._read_one(asset, rule, cache)
             except ValueError as exc:
                 errors[rule["code"]] = str(exc)
                 continue
@@ -318,7 +421,25 @@ class SSHExecutor(Executor):
             values[engine.state_key(rule)] = value
         return StateRead(values, errors)
 
-    def _read_one(self, asset: dict, kind: str, key: str, cache: dict) -> tuple[str, str]:
+    def _read_file(self, asset: dict, path: str, cache: dict) -> tuple[bool, str, str]:
+        """读远端文本文件（带缓存）；返回 (存在, 内容, 错误)。"""
+        hit = cache.get(f"file:{path}")
+        if hit is not None:
+            return hit
+        code, out, err = self._run(asset, ["cat", path], timeout=15)
+        res = (True, out, "") if code == 0 else (False, "", err or "")
+        cache[f"file:{path}"] = res
+        return res
+
+    @staticmethod
+    def _is_missing(err: str) -> bool:
+        low = (err or "").lower()
+        return "no such file" in low or "cannot open" in low or "not found" in low
+
+    def _read_one(self, asset: dict, rule: dict, cache: dict) -> tuple[str, str]:
+        check = rule["check"]
+        kind = check["kind"]
+        key = check["key"]
         if kind == "advisory":
             return "unknown", ""
 
@@ -379,7 +500,51 @@ class SSHExecutor(Executor):
                 if code != 0:
                     return "unknown", self._fail_reason(code, err)
                 return parse_empty_password(out), ""
+            if key == "gid0_unique":
+                code, out, err = self._run(asset, ["awk", "-F:", "$4==0{print $1}", "/etc/group"], timeout=15)
+                if code != 0:
+                    return "unknown", self._fail_reason(code, err)
+                return parse_uid0(out), ""
+            if key == "system_shell":
+                code, out, err = self._run(
+                    asset,
+                    ["awk", "-F:", '($3 < 1000 && $1 != "root") && $7 !~ /(nologin|false|sync|shutdown|halt)$/ {print $1}',
+                     "/etc/passwd"],
+                    timeout=15,
+                )
+                if code != 0:
+                    return "unknown", self._fail_reason(code, err)
+                return parse_empty_password(out), ""
+            if key == "root_hash_algo":
+                code, out, err = self._run(
+                    asset, ["awk", "-F:", '$1=="root"{print substr($2,1,3)}', "/etc/shadow"], timeout=15
+                )
+                if code != 0:
+                    return "unknown", self._fail_reason(code, err)
+                return parse_hash_algo(parse_hash_prefix(out)), ""
             return "unknown", f"未知账户检查项：{key}"
+
+        if kind == "config_value":
+            param = check.get("param") or ""
+            if not param:
+                return "unknown", "规则缺少配置项名（param）"
+            exists, content, err = self._read_file(asset, key, cache)
+            if not exists:
+                if self._is_missing(err):
+                    return "missing", ""
+                return "unknown", self._fail_reason(1, err)
+            return conf_get(content, param), ""
+
+        if kind == "kernel_module":
+            if "lsmod" not in cache:
+                code, out, err = self._run(asset, ["lsmod"], timeout=15)
+                if code != 0:
+                    return "unknown", self._fail_reason(code, err)
+                cache["lsmod"] = out
+            loaded = parse_loaded_modules(cache["lsmod"])
+            mods = [m.strip() for m in key.split(",") if m.strip()]
+            hit = [m for m in mods if m in loaded]
+            return ("loaded:" + ",".join(hit)) if hit else "none", ""
 
         if kind == "package_state":
             pkgs = [p.strip() for p in key.split(",") if p.strip()]
@@ -390,8 +555,10 @@ class SSHExecutor(Executor):
                 if code != 0 and not out.strip():
                     return "unknown", self._fail_reason(code, err)
                 return parse_dpkg_listing(out, pkgs), ""
-            code, out, err = self._run(asset, ["rpm", "-q"] + pkgs, timeout=25)
-            return parse_packages(out, pkgs), ""
+            code, out, err = self._run(asset, ["rpm", "-q", "--qf", "%{NAME};"] + pkgs, timeout=25)
+            if code != 0 and not out.strip():
+                return "unknown", self._fail_reason(code, err)
+            return parse_rpm_listing(out, pkgs), ""
 
         if kind == "firewall_state":
             code, out, err = self._run(asset, ["systemctl", "is-active", key], timeout=15)
@@ -438,6 +605,13 @@ class SSHExecutor(Executor):
             return None, self._fail_reason(code, err)
         return target, ""
 
+    def _restore_file(self, asset: dict, path: str, backup: str | None, existed: bool) -> None:
+        """把文件恢复到变更前：有备份从备份还原；原先不存在则删除平台新建的文件。"""
+        if backup:
+            self._run(asset, ["cp", "-a", backup, path], timeout=20)
+        elif not existed:
+            self._run(asset, ["rm", "-f", path], timeout=15)
+
     def apply(self, asset: dict, rule: dict, current: str) -> ActionResult:
         rem = rule.get("remediate") or {}
         action = rem.get("action")
@@ -465,28 +639,32 @@ class SSHExecutor(Executor):
             new_content = sshd_set(cur if exists else "", key, value)
             code, _, err = self._run(asset, ["tee", path], stdin_text=new_content, timeout=20)
             if code != 0:
-                return ActionResult(False, f"写入 {path} 失败：{self._fail_reason(code, err)}",
-                                    rollback_ref=backup)
+                self._restore_file(asset, path, backup, exists)
+                return ActionResult(False, f"写入 {path} 失败，已恢复原文件：{self._fail_reason(code, err)}")
             if use_dropin:
                 code, _, err = self._run(asset, ["chmod", "600", path], timeout=10)
                 if code != 0:
+                    self._restore_file(asset, path, backup, exists)
                     return ActionResult(False, f"设置 {path} 权限失败（sshd 会拒绝读取）："
-                                               f"{self._fail_reason(code, err)}", rollback_ref=backup)
+                                               f"{self._fail_reason(code, err)}；已恢复原文件", rollback_ref=None)
 
             # 写进去 ≠ 生效：用 root 视角回读真实生效值。重复项、drop-in 覆盖、
             # Include 顺序都可能让写入落空，这里必须当场发现而不是留给复验。
+            # 发现未生效时**就地还原**，不把半成品留在主机上。
             code, out, err = self._run(asset, ["sshd", "-T"], timeout=25)
             if code != 0:
-                return ActionResult(False, f"写入后无法读取生效配置，不能确认已生效："
-                                           f"{self._fail_reason(code, err)}", rollback_ref=backup)
+                self._restore_file(asset, path, backup, exists)
+                return ActionResult(False, f"写入后无法读取生效配置，不能确认已生效，已恢复原文件："
+                                           f"{self._fail_reason(code, err)}", rollback_ref=None)
             effective = sshd_parse(out).get(key.lower(), "unset")
             if effective.strip().lower() != value.strip().lower():
                 where = f"{SSHD_DROPIN}" if use_dropin else SSHD_CONFIG
+                self._restore_file(asset, path, backup, exists)
                 return ActionResult(
                     False,
-                    f"已写入 {where}，但 sshd 生效值仍是「{effective}」而非「{value}」——"
-                    f"主配置里可能有更早的同名设置压过了它，需人工处理",
-                    rollback_ref=backup)
+                    f"向 {where} 写入后 sshd 生效值仍是「{effective}」而非「{value}」——"
+                    f"主配置里可能有更早的同名设置压过了它；本次写入已恢复，需人工处理",
+                    rollback_ref=None)
             return ActionResult(True, f"已写入 {path} 并确认生效值为 {effective}，备份 {backup or '无（新建文件）'}",
                                 before=current, after=value, rollback_ref=backup)
 
@@ -508,8 +686,9 @@ class SSHExecutor(Executor):
             if code != 0:
                 # 持久化失败时把运行时值改回去，不把半成品留给主机
                 self._run(asset, ["sysctl", "-w", f"{key}={current}"], timeout=20)
-                return ActionResult(False, f"持久化失败（重启后会丢失）：{self._fail_reason(code, err)}",
-                                    before=current, after=value, rollback_ref=backup)
+                self._restore_file(asset, SYSCTL_PERSIST, backup, existed)
+                return ActionResult(False, f"持久化失败（重启后会丢失），已恢复运行时值与原文件："
+                                           f"{self._fail_reason(code, err)}")
             return ActionResult(True, f"已设置 {key}={value} 并写入 {SYSCTL_PERSIST}", before=current, after=value,
                                 rollback_ref=backup)
 
@@ -522,7 +701,8 @@ class SSHExecutor(Executor):
         if action == "disable_service":
             ok, why = self._unit_exists(asset, key)
             if not ok:
-                return ActionResult(True, f"目标机没有 {key}（{why}），无需停用", before=current, after="not-found")
+                return ActionResult(True, f"目标机没有 {key}（{why}），无需停用", before=current, after="not-found",
+                                    changed=False)
             code, _, err = self._run(asset, ["systemctl", "disable", "--now", key], timeout=30)
             if code != 0:
                 return ActionResult(False, f"停用服务失败：{self._fail_reason(code, err)}")
@@ -567,6 +747,63 @@ class SSHExecutor(Executor):
             if code != 0:
                 return ActionResult(False, f"时区设置失败：{self._fail_reason(code, err)}")
             return ActionResult(True, f"时区已设为 {value}", before=current, after=value)
+
+        if action == "set_config":
+            param = rule["check"].get("param") or ""
+            if not param:
+                return ActionResult(False, "规则缺少配置项名（param）")
+            code, content, err = self._run(asset, ["cat", key], timeout=15)
+            exists = code == 0
+            if not exists and not self._is_missing(err or ""):
+                return ActionResult(False, f"读取 {key} 失败，已中止变更：{self._fail_reason(code, err)}")
+            backup: str | None = None
+            if exists:
+                backup, berr = self._backup_file(asset, key, tag)
+                if not backup:
+                    return ActionResult(False, f"备份 {key} 失败，已中止变更：{berr}")
+            new_content = conf_set(content if exists else "", param, value, rem.get("sep") or "space")
+            code, _, err = self._run(asset, ["tee", key], stdin_text=new_content, timeout=20)
+            if code != 0:
+                self._restore_file(asset, key, backup, exists)
+                return ActionResult(False, f"写入 {key} 失败，已恢复原文件：{self._fail_reason(code, err)}")
+            code, readback, _ = self._run(asset, ["cat", key], timeout=15)
+            if code != 0 or conf_get(readback, param).strip().lower() != value.strip().lower():
+                self._restore_file(asset, key, backup, exists)
+                return ActionResult(False, f"已写入 {key}，但回读 {param} 未得到目标值 {value}，已恢复原文件")
+            return ActionResult(True, f"已设置 {key} 的 {param} = {value}"
+                                      + (f"，原文件备份 {backup}" if backup else "（新建文件）"),
+                                before=current, after=value, rollback_ref=backup)
+
+        if action == "disable_module":
+            mods = [m.strip() for m in key.split(",") if m.strip()]
+            code, content, err = self._run(asset, ["cat", MODPROBE_FILE], timeout=15)
+            exists = code == 0
+            backup: str | None = None
+            if exists:
+                backup, berr = self._backup_file(asset, MODPROBE_FILE, tag)
+                if not backup:
+                    return ActionResult(False, f"备份 {MODPROBE_FILE} 失败，已中止变更：{berr}")
+            text = content if exists else ""
+            for mod in mods:
+                if f"install {mod} " not in text:
+                    text += ("" if (not text or text.endswith("\n")) else "\n") + f"install {mod} /bin/true\n"
+                if f"blacklist {mod}" not in text:
+                    text += f"blacklist {mod}\n"
+            code, _, err = self._run(asset, ["tee", MODPROBE_FILE], stdin_text=text, timeout=20)
+            if code != 0:
+                self._restore_file(asset, MODPROBE_FILE, backup, exists)
+                return ActionResult(False, f"写入 {MODPROBE_FILE} 失败，已恢复原文件：{self._fail_reason(code, err)}")
+            code, lsmod, _ = self._run(asset, ["lsmod"], timeout=15)
+            loaded = parse_loaded_modules(lsmod) if code == 0 else set()
+            for mod in mods:
+                if mod in loaded:
+                    rc, _, rerr = self._run(asset, ["modprobe", "-r", mod], timeout=20)
+                    if rc != 0:
+                        self._restore_file(asset, MODPROBE_FILE, backup, exists)
+                        return ActionResult(False, f"已禁止加载 {mod}，但卸载已加载模块失败（可能仍在使用）："
+                                                   f"{self._fail_reason(rc, rerr)}；已恢复 {MODPROBE_FILE}")
+            return ActionResult(True, f"已禁止加载文件系统模块：{', '.join(mods)}（并卸载本次已加载的模块）",
+                                before=current, after="absent", rollback_ref=backup)
 
         return ActionResult(False, f"平台不提供「{action}」的远程自动执行（需人工处理）")
 
@@ -637,8 +874,20 @@ class SSHExecutor(Executor):
             return ActionResult(code == 0, "已恢复原权限" if code == 0 else f"回滚失败：{self._fail_reason(code, err)}", after=before)
 
         if action == "disable_service":
+            if before in ("not-found", "masked"):
+                return ActionResult(True, "原本不存在或已屏蔽该服务，无需恢复", after=before)
             code, _, err = self._run(asset, ["systemctl", "enable", "--now", key], timeout=30)
             return ActionResult(code == 0, "已恢复服务" if code == 0 else f"回滚失败：{self._fail_reason(code, err)}", after=before)
+
+        if action in ("set_config", "disable_module"):
+            path = key if action == "set_config" else MODPROBE_FILE
+            if ref:
+                code, _, err = self._run(asset, ["cp", "-a", ref, path], timeout=20)
+                return ActionResult(code == 0, f"已从备份 {ref} 还原 {path}" if code == 0
+                                    else f"回滚失败：{self._fail_reason(code, err)}", after=before)
+            code, _, err = self._run(asset, ["rm", "-f", path], timeout=15)
+            return ActionResult(code == 0, f"已删除平台新建的 {path}" if code == 0
+                                else f"回滚失败：{self._fail_reason(code, err)}", after=before)
 
         if action == "enable_service":
             if before in ("enabled", "static"):

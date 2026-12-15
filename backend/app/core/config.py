@@ -35,6 +35,8 @@ COOKIE_NAME = "chsm_session"
 COOKIE_SECURE = _flag("CHSM_COOKIE_SECURE")
 LOGIN_MAX_FAILURES = int(os.environ.get("CHSM_LOGIN_MAX_FAILURES") or 5)
 LOGIN_LOCK_MINUTES = int(os.environ.get("CHSM_LOGIN_LOCK_MINUTES") or 15)
+LOGIN_IP_MAX_FAILURES = int(os.environ.get("CHSM_LOGIN_IP_MAX_FAILURES") or 30)
+LOGIN_IP_WINDOW_SECONDS = int(os.environ.get("CHSM_LOGIN_IP_WINDOW_SECONDS") or 300)
 
 # 演示模式：允许 /api/v1/demo/* 与内置演示账号提示；生产部署必须 CHSM_DEMO=0
 DEMO = _flag("CHSM_DEMO", "1")

@@ -74,6 +74,17 @@ class Client:
         return status, res
 
 
+def wait_task(client, task_id, tries=300):
+    task = None
+    for _ in range(tries):
+        st, res = client.call("GET", f"/api/v1/tasks/{task_id}")
+        task = res.get("data")
+        if task and task["status"] != "running":
+            return task
+        time.sleep(0.1)
+    return task
+
+
 def free_port() -> int:
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
@@ -121,6 +132,8 @@ def main() -> int:
         anon = Client(base)
         st, res = anon.call("GET", "/api/v1/assets")
         check("未登录被拒 401", st == 401, st)
+        st, res = anon.call("GET", "/api/v1/health/version")
+        check("匿名版本接口不泄露 db_path", st == 200 and "db_path" not in (res.get("data") or {}), res.get("data", {}).keys())
 
         # 演示账号接口（登录页一键切换用）：仅演示模式返回账号与口令
         st, res = anon.call("GET", "/api/v1/auth/demo")
@@ -157,6 +170,58 @@ def main() -> int:
         check("viewer 可读主机", st == 200, st)
         st, res = viewer.call("POST", f"/api/v1/assets/{assets[0]['id']}/check", {})
         check("viewer 不可体检 403", st == 403, st)
+        st, res = viewer.call("POST", "/api/v1/assets", {
+            "hostname": "viewer-host", "management_ip": "10.99.0.1", "os_name": "Rocky Linux",
+            "os_version": "9.4", "environment": "test", "os_family": "rhel"})
+        check("viewer 不可新增主机 403", st == 403, st)
+
+        # 兼容性结论只有管理员能指定；普通运维/CSV 导入不能自证 verified 解锁执行
+        st, res = ops.call("POST", "/api/v1/assets", {
+            "hostname": "ops-forged", "management_ip": "10.99.0.2", "os_name": "Rocky Linux",
+            "os_version": "9.4", "environment": "test", "os_family": "rhel", "compat": "verified"})
+        check("ops 新增主机不能自带 compat=verified 403", st == 403, (st, res.get("message")))
+        st, res = ops.call("POST", "/api/v1/assets", {
+            "hostname": "ops-badport", "management_ip": "10.99.0.3", "os_name": "Rocky Linux",
+            "os_version": "9.4", "environment": "test", "os_family": "rhel", "ssh_port": "abc"})
+        check("非法 ssh_port 返回 422 而非 500", st == 422, (st, res.get("message")))
+        st, res = ops.call("POST", "/api/v1/assets", {
+            "hostname": "ops-normal", "management_ip": "10.99.0.4", "os_name": "Rocky Linux",
+            "os_version": "9.4", "environment": "test", "os_family": "rhel"})
+        created_asset = res.get("data") or {}
+        check("ops 新增普通主机成功且 compat 默认 pending",
+              st == 200 and created_asset.get("compat") == "pending" and created_asset.get("ssh_port") == 22, (st, res.get("message")))
+        csv_text = ("hostname,management_ip,os_family,os_name,os_version,environment,compat\n"
+                    "csv-forged,10.99.0.5,rhel,Rocky Linux,9.4,test,verified\n")
+        st, res = ops.call("POST", "/api/v1/assets/import", {"csv": csv_text})
+        d = res.get("data") or {}
+        check("CSV 导入不能绕过 compat 权限", st == 200 and d.get("created") == 0 and d.get("failed") == 1, d)
+
+        # 输入参数校验：非法 limit / codes 不产生 500
+        st, res = ops.call("GET", "/api/v1/system/audit?limit=abc")
+        check("audit limit 非数字返回 422", st == 422, (st, res.get("message")))
+
+        # 蓝图与规则库：四家云厂商蓝图 + 标准映射
+        st, res = ops.call("GET", "/api/v1/blueprints")
+        bps = {b["blueprint_id"]: b for b in (res.get("data") or [])}
+        check("蓝图包含四家云厂商基线", {"bp-aliyun-linux", "bp-huawei-linux", "bp-ctyun-linux", "bp-tencent-cvm"} <= set(bps),
+              sorted(bps))
+        check("阿里云蓝图声明对齐标准",
+              any(x["id"] == "aliyun-ecs" for x in (bps.get("bp-aliyun-linux") or {}).get("aligned_standards", [])), bps.get("bp-aliyun-linux"))
+        check("规则包升级为 rp-2026.12.3", (bps.get("bp-std-linux") or {}).get("rules_pack") == "rp-2026.12.3")
+        aliyun_host = next((a for a in assets if a.get("provider") == "aliyun"), None)
+        check("阿里云主机自动推荐阿里云蓝图",
+              aliyun_host is not None and aliyun_host.get("recommended_blueprint") == "bp-aliyun-linux",
+              aliyun_host and aliyun_host.get("recommended_blueprint"))
+        st, res = ops.call("GET", "/api/v1/rules")
+        rules_data = res.get("data") or {}
+        rule_list = rules_data.get("rules") or []
+        check("规则库含 61 条标准基线规则", st == 200 and len(rule_list) == 61, len(rule_list))
+        check("规则库返回 6 项标准目录", len(rules_data.get("standards") or []) == 6, rules_data.get("standards"))
+        check("每条规则带标准依据", all(r.get("standards") for r in rule_list))
+        st, res2 = ops.call("GET", "/api/v1/rules")
+        packs1 = [(p["version"], p["loaded_at"]) for p in (rules_data.get("pack") or {}).get("packs", [])]
+        packs2 = [(p["version"], p["loaded_at"]) for p in ((res2.get("data") or {}).get("pack") or {}).get("packs", [])]
+        check("规则库重复查询不重写规则表", packs1 == packs2 and len(packs1) >= 3, (packs1, packs2))
 
         # 不存在的资产 → 404
         st, res = ops.call("POST", "/api/v1/assets/AST-NOPE/check", {})
@@ -183,6 +248,35 @@ def main() -> int:
 
         st, res = ops.call("GET", f"/api/v1/assets/{aid}/state")
         check("状态查询返回最近运行", st == 200 and res["data"]["run"]["id"] == run_id)
+
+        # 同一秒内连续两次体检：latest_run 必须取后写入的那一条（rowid 次级排序）
+        st, res = ops.call("POST", f"/api/v1/assets/{aid}/check", {})
+        run_a = res.get("data") or {}
+        st, res = ops.call("POST", f"/api/v1/assets/{aid}/check", {})
+        run_b = res.get("data") or {}
+        st, res = ops.call("GET", f"/api/v1/assets/{aid}/state")
+        check("同秒多次体检取最新一条", run_b.get("id") and res["data"]["run"]["id"] == run_b["id"],
+              (run_a.get("created_at"), run_b.get("created_at"), res["data"]["run"]["id"]))
+
+        # 输入校验：codes 含非字符串、report run_id 不属于该主机、report markdown 预览
+        st, res = ops.call("POST", f"/api/v1/assets/{aid}/fix", {"run_id": run_b["id"], "codes": [{}]})
+        check("codes 含非法项返回 422 而非 500", st == 422, (st, res.get("message")))
+        other = next(a for a in assets if a["id"] != aid)
+        st, res = ops.call("GET", f"/api/v1/assets/{other['id']}/report?format=json&run_id={run_b['id']}")
+        check("跨主机 run_id 取报告被拒 422", st == 422, (st, res.get("message")))
+        st, body, ctype = ops.call("GET", f"/api/v1/assets/{aid}/report?format=md&run_id={run_b['id']}", raw=True)
+        md_unfixed = body.decode("utf-8", "replace")
+        check("未执行修复的报告不写已执行", st == 200 and "| 未执行 |" in md_unfixed and "| 已执行 |" not in md_unfixed,
+              md_unfixed[:200])
+        check("报告执行通道取自冻结计划（仿真）", "仿真（未连接真实主机）" in md_unfixed)
+        check("报告带标准依据列", "标准依据" in md_unfixed)
+        st, rep1 = ops.call("GET", f"/api/v1/assets/{aid}/report?format=json&run_id={run_b['id']}")
+        st, rep2 = ops.call("GET", f"/api/v1/assets/{aid}/report?format=json&run_id={run_b['id']}")
+        r1, r2 = rep1.get("data") or {}, rep2.get("data") or {}
+        check("同一状态重复取报告返回同一编号与指纹",
+              r1.get("report_no") == r2.get("report_no") and r1.get("sha256") == r2.get("sha256") and bool(r1.get("sha256")),
+              (r1.get("report_no"), r2.get("report_no")))
+        check("markdown 报告指纹与 JSON 一致", r1.get("sha256") in md_unfixed)
 
         # 只修其中一项（逐项修复）
         first = auto_codes[0]
@@ -233,6 +327,50 @@ def main() -> int:
         check("下载 Markdown 报告", st == 200 and b"# " in body and "text/markdown" in ctype, ctype)
         st, body, ctype = ops.call("GET", f"/api/v1/assets/{aid}/report?format=html", raw=True)
         check("下载 HTML 报告", st == 200 and b"<html" in body.lower(), ctype)
+        st, body, ctype = ops.call("GET", f"/api/v1/assets/{aid}/report?format=md", raw=True)
+        md_fixed = body.decode("utf-8", "replace")
+        check("已修复报告写已执行", "| 已执行 |" in md_fixed, md_fixed[:200])
+        st, res = ops.call("GET", f"/api/v1/assets/{aid}/state")
+        check("复验后运行状态为已复验", res["data"]["run"]["status"] == "verified", res["data"]["run"]["status"])
+
+        # 幂等键按运行隔离：同一个 Key 用在另一次运行上不能串单返回上一次的任务
+        target2 = None
+        for a in assets:
+            if a["id"] == aid:
+                continue
+            st, res = ops.call("POST", f"/api/v1/assets/{a['id']}/check", {})
+            if st != 200 or res.get("code") != 0:
+                continue
+            r2 = res.get("data") or {}
+            items2 = ((r2.get("plan") or {}).get("hosts") or [{}])[0].get("items") or []
+            if any(i["action"] in ("auto", "confirm") for i in items2):
+                target2 = (a, r2, items2)
+                break
+        check("找到第二台可修复主机用于幂等测试", target2 is not None)
+        if target2:
+            a2, r21, items21 = target2
+            a2id = a2["id"]
+            first_code = next(i["code"] for i in items21 if i["action"] in ("auto", "confirm"))
+            st, res = ops.call("POST", f"/api/v1/assets/{a2id}/fix",
+                               {"run_id": r21["id"], "codes": [first_code]}, headers={"Idempotency-Key": "K-SAME"})
+            t1 = ((res.get("data") or {}).get("task") or {}).get("id")
+            check("第一次带幂等键下发成功", st == 200 and bool(t1), res.get("message"))
+            wait_task(ops, t1)
+            st, res = ops.call("POST", f"/api/v1/assets/{a2id}/fix",
+                               {"run_id": r21["id"], "codes": [first_code]}, headers={"Idempotency-Key": "K-SAME"})
+            rep_task = ((res.get("data") or {}).get("task") or {}).get("id")
+            check("同一运行同 Key 重放返回原任务", st == 200 and rep_task == t1 and (res.get("data") or {}).get("replay") is True,
+                  (st, rep_task, t1))
+            st, res = ops.call("POST", f"/api/v1/assets/{a2id}/check", {})
+            r22 = res.get("data") or {}
+            items22 = ((r22.get("plan") or {}).get("hosts") or [{}])[0].get("items") or []
+            code2 = next((i["code"] for i in items22 if i["action"] in ("auto", "confirm")), first_code)
+            st, res = ops.call("POST", f"/api/v1/assets/{a2id}/fix",
+                               {"run_id": r22["id"], "codes": [code2]}, headers={"Idempotency-Key": "K-SAME"})
+            t2 = ((res.get("data") or {}).get("task") or {}).get("id")
+            check("同 Key 用于另一运行不会返回旧任务", st == 200 and bool(t2) and t2 != t1 and (res.get("data") or {}).get("replay") is False,
+                  (st, t2, t1, res.get("message")))
+            wait_task(ops, t2)
 
         # 权限：ops 不能重载规则包，admin 可以
         st, res = ops.call("POST", "/api/v1/system/reload-rules", {})

@@ -39,17 +39,38 @@ python run.py                     # http://127.0.0.1:8788
 `POST /api/v1/assets/{id}/fix`（可带 `codes` 只修指定项；支持 `run_id` 与 `Idempotency-Key`）、
 `POST /api/v1/assets/{id}/verify`、`GET /api/v1/assets/{id}/report?format=json|md|html`。
 
+## 基线标准
+
+内置规则包 `rp-2026.12.3`（61 条规则），按**主流云厂商主机安全基线的检查域**与**等保 2.0 三级 /
+CIS Linux Benchmark** 重做，每条规则带 `standards` 标准依据，报告逐项展示：
+
+| 标准 | 说明 |
+|---|---|
+| 阿里云 ECS 安全基线 / 华为云 HSS 基线 / 天翼云主机基线 / 腾讯云 CVM 安全基线 | 检查域级映射，四家覆盖 61 条并集 |
+| 等保 2.0 三级（GB/T 22239-2019 安全计算环境） | 条款级映射：8.1.4.1 身份鉴别 / .2 访问控制 / .3 安全审计 / .4 入侵防范 |
+| CIS Linux Benchmark | 章节级映射：1 初始设置 / 2 服务 / 3 网络配置 / 4 日志审计 / 5 访问认证授权 |
+
+蓝图 7 套：`bp-std-linux`（交付 25 条）→ `bp-hardened-linux`（全量加固 61 条）→ `bp-check-linux`
+（只读体检）；四家云厂商专用蓝图 `bp-aliyun-linux` / `bp-huawei-linux` / `bp-ctyun-linux` /
+`bp-tencent-cvm`（按资产 `provider` 自动推荐）。
+
+> **来源声明**：规则包是按公开基线检查域抽象出的通用实现，阈值为通用推荐值，不是厂商控制台的
+> 逐字复制，也不承诺与厂商评分公式一致；云控制台侧项目（安全组、云监控、快照、Agent 配额等）
+> 不在主机内检查范围，需人工核对。完整映射表、阈值与未覆盖边界见 **`docs/10-baseline-standards.md`**。
+
 ## 测试与自检
 
 ```bash
-python tests/test_units.py        # 47 项纯函数单测（规则比较/文本改写/口令/策略/sysctl 回滚）
-python tests/api_flow.py          # 35 项 HTTP 端到端回归（自起临时服务，跑完整主流程）
+python tests/test_units.py        # 101 项纯函数单测（比较语义/配置改写/账户与哈希解析/规则包校验/蓝图/回滚）
+python tests/api_flow.py          # 64 项 HTTP 端到端回归（自起临时服务，跑完整主流程）
 python scripts/chsmctl.py doctor  # 现场自检，每项带处理建议
 python scripts/chsmctl.py backup  # 一致性备份包
+python scripts/build_baseline_pack.py  # 重新生成基线规则包 rp-2026.12.3 与 7 套蓝图
 ```
 
-端到端回归覆盖：登录与 401/403/404、体检、单项修复、计划消费后再次修复被拒、复验、
-一键修复后 `still_bad==0`、三种格式报告、管理员重载规则与自检、操作日志、旧接口（orders/approvals）返回 404。
+端到端回归覆盖：登录与 401/403/404、限流、体检、单项修复、计划消费后再次修复被拒、复验、
+一键修复后 `still_bad==0`、三种格式报告与报告幂等、标准依据展示、蓝图与云厂商推荐、幂等键
+隔离、管理员重载规则与自检、操作日志、旧接口（orders/approvals）返回 404。
 
 ## 零第三方依赖
 
@@ -65,7 +86,9 @@ CHSM_EXECUTOR=ssh CHSM_DEMO=0 python run.py
 ```
 
 已在一台 Ubuntu 26.04 / OpenSSH 10.2 主机上完成真机联调（全程含失败与回滚，记录见 `docs/09`）。
-未验证的发行版、`dnf` 路径、SELinux 场景等边界见 `docs/07` §7。
+注意：本轮新增的检查器与修复动作（`config_value`、`kernel_module`、`set_config`、
+`disable_module`）目前只在单测与仿真执行器下验证，**尚未真机实测**；真机验证未覆盖的发行版、
+`dnf` 路径、SELinux 场景等边界见 `docs/07` §7 与 `docs/10` §7。
 
 ## 部署
 
@@ -85,11 +108,12 @@ docker compose --env-file .env up -d --build
 | 文档 | 内容 |
 |---|---|
 | **`docs/07-architecture-and-runbook.md`** | **架构、数据模型、体检修复时序、安全设计、故障处置、已知边界** |
+| **`docs/10-baseline-standards.md`** | **基线标准来源、61 条规则与等保/云厂商/CIS 映射、阈值、未覆盖边界** |
 | `docs/08-deploy-and-upgrade.md` | 部署、纳管、首次变更、备份恢复（补丁章节已过时） |
 | `docs/09-real-machine-validation.md` | 真机联调记录 |
 | `docs/01-charter.md` ~ `docs/06-prototype.md` | V1.0 阶段的历史文档（审批/补丁/审计链已移除） |
 | `docs/adr/0001~0004` | 决策记录 |
-| `CHANGELOG.md` | 变更日志（顶部为 `内部精简版 slim` 段） |
+| `CHANGELOG.md` | 变更日志（最新在上） |
 
 ## 目录骨架
 
@@ -102,9 +126,9 @@ backend/app/
   api/routes.py  全部 REST 路由（只做鉴权与参数校验）
   cli.py         后端运维命令（doctor / rules / user）
 frontend/        免构建原生 JS 单页（5 导航：安全总览 / 主机管理 / 体检与修复 / 安全报告 / 系统设置）
-rules/           packs/（版本化规则包）+ blueprints/（蓝图，只引用规则编号 + overrides）
+rules/           packs/（版本化规则包，当前 rp-2026.12.3）+ blueprints/（蓝图，只引用规则编号 + overrides）
 deployment/      Dockerfile / docker-compose / nginx
-scripts/         chsmctl.py（现场运维 CLI）、seed_demo.py
+scripts/         chsmctl.py（现场运维 CLI）、seed_demo.py、build_baseline_pack.py（基线规则包生成器）
 tests/           test_units.py（纯函数）、api_flow.py（端到端）
 agent/           主机 Agent（V1.1，未实现，目录留空）
 ```

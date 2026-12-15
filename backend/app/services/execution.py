@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import datetime as dt
+import hashlib
 import json
 import threading
 import time
@@ -65,6 +66,11 @@ def _progress(task_id: str) -> int:
     return int(done * 100 / total) if total else 0
 
 
+def _idem_key(order_id: str, raw_key: str) -> str:
+    """幂等键按运行记录隔离：同一个 Key 用在不同运行上互不影响，不会串单返回别的任务。"""
+    return hashlib.sha256(f"{order_id}\n{raw_key}".encode("utf-8")).hexdigest()
+
+
 def create_task(order: dict, plan: dict, actor: str, params: dict, idempotency_key: str | None) -> dict:
     runnable = [
         h for h in plan["hosts"]
@@ -74,8 +80,9 @@ def create_task(order: dict, plan: dict, actor: str, params: dict, idempotency_k
         raise ApiError(E_CONFLICT, "本次计划没有需要执行的变更项", 409,
                        hint="可以直接生成交付报告，或调整计划后重新提交")
 
-    if idempotency_key:
-        hit = db.query_one("SELECT response FROM idempotency WHERE key=?", (idempotency_key,))
+    scoped_key = _idem_key(order["id"], idempotency_key) if idempotency_key else None
+    if scoped_key:
+        hit = db.query_one("SELECT response FROM idempotency WHERE key=?", (scoped_key,))
         if hit:
             return {**db.dec(hit["response"], {}), "idempotent_replay": True}
 
@@ -92,12 +99,12 @@ def create_task(order: dict, plan: dict, actor: str, params: dict, idempotency_k
             raise ApiError(E_CONFLICT, "计划内容已变化，请重新体检", 409)
         conn.execute("UPDATE plans SET consumed_at=? WHERE id=? AND consumed_at IS NULL", (now, plan["plan_id"]))
         conn.execute(
-            "INSERT INTO tasks (id, order_id, plan_id, plan_digest, environment, status, progress, current_step,"
+                "INSERT INTO tasks (id, order_id, plan_id, plan_digest, environment, status, progress, current_step,"
             " concurrency_limit, stop_requested, idempotency_key, created_by, created_at, started_at, heartbeat_at, params)"
             " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 task_id, order["id"], plan["plan_id"], plan["digest"], order["environment"], "running", 0,
-                "任务已下发", int(plan.get("concurrency_limit") or 2), 0, idempotency_key, actor, now, now, now,
+                "任务已下发", int(plan.get("concurrency_limit") or 2), 0, scoped_key, actor, now, now, now,
                 json.dumps(params, ensure_ascii=False),
             ),
         )
@@ -116,11 +123,11 @@ def create_task(order: dict, plan: dict, actor: str, params: dict, idempotency_k
 
     result = {"task_id": task_id, "order_id": order["id"], "plan_id": plan["plan_id"],
               "plan_digest": plan["digest"], "status": "running", "hosts": len(runnable)}
-    if idempotency_key:
+    if scoped_key:
         db.execute(
             "INSERT INTO idempotency (key, scope, request_hash, response, created_at) VALUES (?,?,?,?,?) "
             "ON CONFLICT(key) DO UPDATE SET response=excluded.response",
-            (idempotency_key, "execute", None, json.dumps(result, ensure_ascii=False), db.utcnow()),
+            (scoped_key, order["id"], plan["digest"], json.dumps(result, ensure_ascii=False), db.utcnow()),
         )
 
     from ..core import audit
@@ -241,11 +248,22 @@ def _run_host(task_id: str, host: dict, host_plan: dict, ex, rules: dict[str, di
                 raise _Fault(f"规则 {item['code']} 不在当前规则包中，已中止（不允许执行未知规则）")
             result = ex.apply(dict(_asset_row(host["asset_id"])), rule, item["value"])
             if not result.ok:
-                raise _Fault(f"{item['name']}：{result.detail}")
+                # 执行器理论上应自己保证失败不留残留；这里再兜一层：
+                # 只要结果带了 before（说明可能已动过配置），失败时就地回滚这一项。
+                suffix = ""
+                if result.before is not None:
+                    fix = ex.rollback(dict(_asset_row(host["asset_id"])), rule, result.before, result.rollback_ref)
+                    suffix = "；已就地回滚该变更项" if fix.ok else f"；就地回滚未完全成功：{fix.detail}"
+                raise _Fault(f"{item['name']}：{result.detail}{suffix}")
+            if not getattr(result, "changed", True):
+                # 合法无操作（例如目标机没有该服务、无需停用）：不算失败，但绝不能进 applied，
+                # 否则后续失败回滚会去"恢复"一个从未做过的变更。
+                _set_task(task_id, {"current_step": f"{host['hostname']} · {item['name']}：无需变更"})
+                continue
             applied.append({"item": item, "rule": rule, "before": result.before, "ref": result.rollback_ref})
             _set_task(task_id, {"current_step": f"{host['hostname']} · 已应用 {item['name']}"})
         time.sleep(pause)
-        _step(hid, 2, "success", f"已应用 {len(applied)} 项变更")
+        _step(hid, 2, "success", f"已应用 {len(applied)} 项变更" if applied else "本机无需变更（均为无操作项）")
 
         time.sleep(pause)
         if inject_failure:
@@ -377,7 +395,7 @@ def get_task(task_id: str) -> dict:
 
 
 def list_tasks(limit: int = 50) -> list[dict]:
-    rows = db.query("SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?", (max(1, min(limit, 200)),))
+    rows = db.query("SELECT * FROM tasks ORDER BY created_at DESC, rowid DESC LIMIT ?", (max(1, min(limit, 200)),))
     out = []
     for r in rows:
         out.append({

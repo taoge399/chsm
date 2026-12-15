@@ -4,6 +4,62 @@
 
 版本遵循 SemVer，来源为签名 tag；格式参考 Keep a Changelog。
 
+## [基线规范化与护栏加固 2026-12-15]
+
+按「主流云厂商主机安全基线 + 等保 2.0 三级 + CIS Linux Benchmark」重做基线规则与蓝图，并修复
+上一轮审查列出的权限绕过、护栏缺陷、一致性与体验问题。新增测试全部通过：单测 101 项、端到端 64 项。
+
+### Added
+
+- **基线规则包 `rp-2026.12.3`**（61 条规则，`scripts/build_baseline_pack.py` 生成）：覆盖账户与口令（13）、
+  SSH（11）、内核参数（14）、服务（5）、防火墙与强制访问控制（4）、日志审计（6）、文件系统与模块（4）、
+  时区与时间同步（2）、基础软件（1）、内核补丁（1）。
+  - 规则包新增 `standards` 标准目录：`djbh-2-l3`（等保 2.0 三级，条款级）、`aliyun-ecs`、`huawei-hss`、
+    `ctyun-host`、`tencent-cvm`（检查域级）、`cis-linux`（章节级）；每条规则带 `standards` 依据，
+    加载时校验标准目录与被引用的标准 ID。映射表与边界见 `docs/10-baseline-standards.md`。
+- **检查器与动作扩展**：新增检查器 `config_value`（读配置文件参数，支持数值比较）与 `kernel_module`
+  （已加载模块）；新增动作 `set_config`（备份 → 改写 → 回读校验）与 `disable_module`（写 modprobe 禁用文件）；
+  运算符补齐 `eq/ne/le/ge/lt/gt/in/not_in/no_more`（`no_more` 仅用于文件权限，按八进制掩码比较）。
+- **7 套蓝图**：`bp-std-linux`（交付 25 条）、`bp-hardened-linux`（全量 61 条）、`bp-check-linux`（只读全量）、
+  `bp-aliyun-linux` / `bp-huawei-linux` / `bp-ctyun-linux` / `bp-tencent-cvm`（继承加固蓝图 + 厂商
+  `overrides`）。资产支持 `provider = aliyun/huawei/ctyun/tencent/idc/vmware`，体检页按 `provider` 推荐对应蓝图。
+- 规则库、蓝图、设置页规则包卡片、报告变更明细均展示**标准依据 / 对齐标准**；报告编号按状态指纹
+  幂等（同一状态重复导出得到同一编号与同一 sha256）。
+- `trust-host` 改为两段式：先返回主机指纹，带 `confirm=true` 与指纹一致才写入 `known_hosts`。
+- 登录新增**单 IP 失败限流**（30 次 / 300 秒 → 429），防止恶意锁定 admin 造成可用性拒绝。
+- `scripts/build_baseline_pack.py`、`docs/10-baseline-standards.md` 新增。
+
+### Fixed
+
+- **权限绕过**：`POST /assets` 补 `asset.write` 校验；新增主机与 CSV 导入不能再把 `compat` 直接设为
+  `verified`（仅内部种子与显式受信路径允许）；`viewer` 写操作统一 403。
+- **参数校验**：`ssh_port`、`lifecycle`、`environment` 枚举校验；`audit?limit=`、`demo/drift count`、
+  `codes` 元素类型、`Idempotency-Key` 长度、`Content-Length` 非数字/负数由 500 改为 400/422。
+- **报告护栏**：`run_id` 跨主机 422（且先校验归属再回退"最近一次"）；报告只按真实任务结果写
+  "已执行 / 未执行 / 失败（已回滚）"，仿真通道不再出现"已执行"；执行通道取自冻结计划的
+  `executor`/`simulated`；"已执行变更项"只列真实成功且 `changed` 的项。
+- **执行一致性**：幂等键按运行记录隔离（`sha256(order_id + "\n" + key)`），同一 Key 用于另一次运行不再串单；
+  修复失败且已动过配置时就地回滚该项；`ActionResult.changed=False`（如目标机没有该服务）不算失败、
+  也不进 `applied`；复验每台主机只读一次状态（原先读两遍 SSH）。
+- **规则引擎**：规则包按文件 `mtime/size` 签名缓存，重复查询不重写规则表；校验器不再对 `expect` /
+  `remediate.note` 做误报的 Shell 元字符检查（只查会进命令的 `key/param/value`）；sysctl 持久化写入失败
+  就地恢复原文件；`set_sshd` 失败（含 `sshd -T` 校验不通过）就地恢复原配置。
+- **计划与排序**：SQLite 秒级时间戳同秒排序统一加 `rowid` 次级键（体检/计划/任务/运行记录）；体检
+  中途失败清理孤儿 draft 记录；主机的规则包没有适用规则时列为 blocker，不再默认全过；
+  计划冻结 `executor/simulated` 并纳入 `plan_digest`。
+- **信息泄露与安全头**：`/health/version` 不再返回 `db_path`；CSP 增加 `frame-ancestors 'self'; base-uri 'self'; object-src 'none'`，
+  `X-Frame-Options` 改为 `SAMEORIGIN`（支持报告在站内 iframe 预览）。
+- **前端**：复验后检查项显示"已达标 / 仍未达标 / 遗留项"，已复验运行禁用一键修复并提示重新体检；
+  信任主机指纹需二次确认；基线蓝图信息展示对齐标准。
+- **兼容**：`cli.py` 去掉仅 Python 3.12 支持的嵌套 f-string，源码在 3.11 下可编译（已加测试）。
+
+### 验证边界
+
+- 新增检查器/动作（`config_value`、`kernel_module`、`set_config`、`disable_module`）及两段式
+  `trust-host` 目前只在单测与仿真执行器中验证，**未在真实主机上实测**；真机请先用只读蓝图体检再逐项修复。
+- 云厂商基线为公开检查域的通用实现与通用推荐阈值，不是厂商控制台逐字复制；安全组、云监控、快照、
+  Agent 配额等控制台侧项目需人工核对（清单见 `docs/10` §5）。
+
 ## [真机复测修复 2026-12-15]
 
 第二轮真机（Ubuntu 26.04.1，SSH 通道，普通账号 + sudo -n）跑完整流程时暴露并修复：

@@ -84,9 +84,12 @@ def precheck(order: dict, actor: str) -> dict:
         # 只对适用于该系统族的规则做检查与判定：Firewalld 只属于 RHEL 系，
         # 在 Ubuntu 上既读不到也不该去启（否则一键修复会因未安装 firewalld 整机回滚）。
         host_rules = rules_for_asset(rules, row["os_family"])
+        if not host_rules:
+            # 一条适用规则都没有时不能当"全部通过"：那是规则包覆盖缺口，必须拦下来说清楚
+            blockers.append(f"规则包 {pack_version} 中没有适用于 {row['os_family']} 系统族的规则")
         states: dict[str, str] = {}
         findings: list[dict] = []
-        if probe.reachable:
+        if probe.reachable and host_rules:
             read = ex.read_states(dict(row), host_rules)
             states = read.values
             for rule in host_rules:
@@ -97,6 +100,8 @@ def precheck(order: dict, actor: str) -> dict:
                     item["current"] = "读取失败：" + read.errors[rule["code"]]
                 findings.append(item)
             assets_svc.refresh_compliance(row["id"], pack_version, findings, scan_ref)
+            db.update("assets", "id", row["id"], {"status": "online", "updated_at": db.utcnow()})
+        elif probe.reachable:
             db.update("assets", "id", row["id"], {"status": "online", "updated_at": db.utcnow()})
         else:
             db.update("assets", "id", row["id"], {"status": "offline", "updated_at": db.utcnow()})
@@ -166,7 +171,9 @@ def precheck(order: dict, actor: str) -> dict:
 
 
 def latest_precheck(order_id: str) -> dict | None:
-    row = db.query_one("SELECT payload FROM prechecks WHERE order_id=? ORDER BY created_at DESC LIMIT 1", (order_id,))
+    row = db.query_one(
+        "SELECT payload FROM prechecks WHERE order_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1", (order_id,)
+    )
     return db.dec(row["payload"]) if row else None
 
 
@@ -192,6 +199,7 @@ def build_plan(order: dict, actor: str) -> dict:
 
     bp = bp_svc.get(order["blueprint_id"])
     rules = {r["code"]: r for r in bp_svc.resolve_rules(bp, pre["rules_pack_version"])}
+    catalog = engine.pack_catalog(pre["rules_pack_version"])
     hosts: list[dict] = []
     stats = {"hosts": 0, "changes": 0, "automated": 0, "manual": 0, "check_only": 0,
              "forbidden": 0, "compliant": 0, "restart": 0}
@@ -257,6 +265,8 @@ def build_plan(order: dict, actor: str) -> dict:
                     "requires_restart": finding["requires_restart"],
                     "rollback": finding["rollback"],
                     "note": finding["note"],
+                    "standards": engine.format_standards(finding.get("standards"), catalog),
+                    "rationale": finding.get("rationale") or "",
                     "skipped": False,
                 }
             )
@@ -290,6 +300,7 @@ def build_plan(order: dict, actor: str) -> dict:
         "environment": order["environment"],
         "environment_label": env_policy["label"],
         "executor": pre["executor"],
+        "simulated": bool(pre.get("simulated")),
         "risk_level": risk_level,
         "risk_label": SEV_LABEL.get(risk_level, risk_level),
         "concurrency_limit": env_policy["max_concurrency"],
@@ -323,6 +334,8 @@ def plan_digest(plan: dict) -> str:
     body = {
         "plan_id": plan["plan_id"],
         "blueprint": [plan["blueprint_id"], plan["blueprint_version"], plan["rules_pack_version"]],
+        # 执行通道与仿真标记也冻结进指纹：同一份计划不能在另一个通道上被执行/复现
+        "executor": [plan.get("executor"), bool(plan.get("simulated"))],
         "hosts": [
             [h["asset_id"], h["status"],
              [[i["code"], i["expect"], i["action"], bool(i["skipped"])] for i in h["items"]]]
@@ -340,41 +353,10 @@ def get_plan(plan_id: str) -> dict:
 
 
 def latest_plan(order_id: str) -> dict | None:
-    row = db.query_one("SELECT payload FROM plans WHERE order_id=? ORDER BY created_at DESC LIMIT 1", (order_id,))
-    return db.dec(row["payload"]) if row else None
-
-
-def toggle_item(order_id: str, asset_id: str, code: str, skipped: bool, actor: str) -> dict:
-    row = db.query_one("SELECT * FROM plans WHERE order_id=? ORDER BY created_at DESC LIMIT 1", (order_id,))
-    if not row:
-        raise ApiError(E_NOT_FOUND, "还没有变更计划", 404)
-    if row["consumed_at"]:
-        raise ApiError(E_CONFLICT, "计划已执行过，不能再修改", 409, hint="请重新体检并生成新计划")
-    plan = db.dec(row["payload"])
-    target = None
-    for host in plan["hosts"]:
-        if host["asset_id"] != asset_id:
-            continue
-        for item in host["items"]:
-            if item["code"] == code:
-                if item["action"] not in ("auto", "confirm"):
-                    raise ApiError(E_CONFLICT, f"「{item['name']}」不是可执行的变更项，无法跳过", 409)
-                item["skipped"] = bool(skipped)
-                target = item
-    if target is None:
-        raise ApiError(E_NOT_FOUND, "计划中找不到该变更项", 404)
-    plan["digest"] = plan_digest(plan)
-    plan["stats"]["changes"] = sum(
-        1 for h in plan["hosts"] for i in h["items"] if i["action"] in ("auto", "confirm") and not i["skipped"]
+    row = db.query_one(
+        "SELECT payload FROM plans WHERE order_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1", (order_id,)
     )
-    db.execute("UPDATE plans SET digest=?, payload=?, stats=? WHERE id=?",
-               (plan["digest"], json.dumps(plan, ensure_ascii=False),
-                json.dumps(plan["stats"], ensure_ascii=False), plan["plan_id"]))
-    from ..core import audit
-
-    audit.audit(actor, "plan.item_toggled", plan["plan_id"],
-                detail={"asset": asset_id, "code": code, "skipped": bool(skipped), "new_digest": plan["digest"]})
-    return plan
+    return db.dec(row["payload"]) if row else None
 
 
 def _order_assets(order: dict) -> list[str]:

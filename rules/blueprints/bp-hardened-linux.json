@@ -1,30 +1,75 @@
 {
   "blueprint_id": "bp-hardened-linux",
   "name": "生产加固 · Linux 主机",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "tier": "hardened",
-  "summary": "生产环境推荐：在标准交付之上追加仅密钥登录、认证尝试次数、口令文件权限、内核重定向与审计服务。高风险项一律走审批。",
+  "summary": "生产环境推荐：标准交付之上补齐口令生命周期/复杂度/哈希算法、SSH 全量加固、全部内核网络参数、SELinux/AppArmor、日志容量与 cron 权限、临时目录加固与无用模块禁用。",
   "applies_to": [
     "rhel",
     "debian",
     "openeuler",
     "kylin"
   ],
-  "rules_pack": "rp-2026.12.2",
+  "rules_pack": "rp-2026.12.3",
+  "aligned_standards": [
+    "djbh-2-l3",
+    "cis-linux",
+    "aliyun-ecs",
+    "huawei-hss",
+    "ctyun-host",
+    "tencent-cvm"
+  ],
   "extends": "bp-std-linux",
   "rule_codes": [
-    "ACCT-003",
-    "SSH-002",
-    "SSH-004",
+    "ACCT-004",
+    "ACCT-005",
+    "ACCT-006",
+    "ACCT-007",
+    "ACCT-008",
+    "ACCT-010",
+    "ACCT-012",
+    "ACCT-013",
+    "SSH-005",
+    "SSH-008",
+    "SSH-009",
+    "SSH-010",
+    "SSH-011",
     "SYSCTL-002",
-    "LOG-001"
+    "SYSCTL-003",
+    "SYSCTL-004",
+    "SYSCTL-005",
+    "SYSCTL-006",
+    "SYSCTL-007",
+    "SYSCTL-008",
+    "SYSCTL-011",
+    "SYSCTL-012",
+    "SYSCTL-013",
+    "SYSCTL-014",
+    "SVC-004",
+    "SVC-005",
+    "FW-003",
+    "FW-004",
+    "LOG-002",
+    "LOG-003",
+    "LOG-004",
+    "LOG-005",
+    "LOG-006",
+    "MNT-002",
+    "MNT-003",
+    "MOD-001"
   ],
   "overrides": {
-    "SSH-001": {
+    "SSH-002": {
       "mode": "confirm"
     },
     "FW-001": {
       "mode": "confirm"
+    },
+    "MNT-001": {
+      "mode": "manual"
+    },
+    "KERN-001": {
+      "mode": "forbidden"
     }
   }
 }

@@ -1,0 +1,649 @@
+"""生成标准基线规则包 rp-2026.12.3 与配套蓝图。
+
+基线内容按主流云厂商公开的主机安全基线检查域 + 等保 2.0 三级 + CIS Linux
+Benchmark 对齐，统一抽象为本平台可执行的检查器/动作，不写任何 Shell 字符串。
+
+运行：python scripts/build_baseline_pack.py
+产物：rules/packs/rp-2026.12.3/rules.json
+      rules/blueprints/bp-*.json
+
+说明（如实声明）：
+- 各云厂商基线以公开文档中的检查项类别为准（账号与口令、SSH、日志审计、
+  内核网络参数、服务最小化、文件系统、补丁），这里按"检查域"映射到统一规则；
+- 具体阈值（口令有效期、复杂度、SSH 超时等）取业界通用推荐值，客户合同若约定
+  不同数值，请在蓝图 overrides 或规则包副本中调整，不要直接改历史规则包；
+- 云控制台侧项目（安全组、云盘加密、快照、密钥对、云监控 Agent）不在主机内
+  检查范围，见 docs/10-baseline-standards.md 的人工核对清单。
+"""
+
+from __future__ import annotations
+
+import json
+import pathlib
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+PACK_VERSION = "rp-2026.12.3"
+PACK_DIR = ROOT / "rules" / "packs" / PACK_VERSION
+BP_DIR = ROOT / "rules" / "blueprints"
+
+ALL = ["rhel", "debian", "openeuler", "kylin"]
+RHEL = ["rhel", "openeuler", "kylin"]  # 注：openEuler / 麒麟默认不一定启用 SELinux，FW-003 只放 rhel+kylin
+SELINUX_FAMILY = ["rhel", "kylin"]
+
+STANDARDS = [
+    {"id": "djbh-2-l3", "name": "网络安全等级保护基本要求 三级（GB/T 22239-2019）安全计算环境",
+     "short": "等保2.0三级"},
+    {"id": "aliyun-ecs", "name": "阿里云 云服务器 ECS 安全基线（主机安全基线检查项）",
+     "short": "阿里云ECS基线"},
+    {"id": "huawei-hss", "name": "华为云 主机安全服务 HSS 基线检查规范（Linux）",
+     "short": "华为云HSS基线"},
+    {"id": "ctyun-host", "name": "天翼云 主机安全基线规范（Linux）",
+     "short": "天翼云主机基线"},
+    {"id": "tencent-cvm", "name": "腾讯云 云服务器 CVM 安全基线（主机加固）",
+     "short": "腾讯云CVM基线"},
+    {"id": "cis-linux", "name": "CIS Linux Benchmark（RHEL / Ubuntu 发行版基准）",
+     "short": "CIS Linux"},
+]
+VENDORS = ["aliyun-ecs", "huawei-hss", "ctyun-host", "tencent-cvm"]
+
+
+def refs(djbh: str | None = None, cis: str | None = None, vendors: list[str] | None = None) -> list[str]:
+    out: list[str] = []
+    if djbh:
+        out.append(f"djbh-2-l3#{djbh}")
+    if cis:
+        out.append(f"cis-linux#{cis}")
+    out.extend(vendors if vendors is not None else VENDORS)
+    return out
+
+
+def rem(action, value, mode, rollback="auto", restart=False, note="", sep=None) -> dict:
+    d = {"action": action, "value": value, "mode": mode, "requires_restart": restart,
+         "rollback": rollback, "note": note}
+    if sep:
+        d["sep"] = sep
+    return d
+
+
+def manual(note: str, rollback: str = "manual", restart: bool = False) -> dict:
+    return {"action": None, "mode": "manual", "requires_restart": restart, "rollback": rollback, "note": note}
+
+
+def rule(code, name, cat, cat_label, severity, applies_to, rationale, check, remediate, sim, standards):
+    return {
+        "code": code, "name": name, "category": cat, "category_label": cat_label, "severity": severity,
+        "applies_to": applies_to, "rationale": rationale, "check": check, "remediate": remediate,
+        "sim": sim, "standards": standards,
+    }
+
+
+RULES: list[dict] = []
+
+
+# ============================================================ 系统信息
+
+RULES += [
+    rule("SYS-001", "时区与时间同步", "system", "系统信息", "low", ALL,
+         "时间不一致会导致日志无法对齐、证书校验失败、审计追溯失真。",
+         {"kind": "timezone", "key": "Timezone", "expect": "Asia/Shanghai",
+          "display": "时区 {value}", "target_display": "时区 Asia/Shanghai"},
+         rem("set_timezone", "Asia/Shanghai", "auto", note="只改系统时区，不改变业务进程的本地时间计算方式。"),
+         {"good": "Asia/Shanghai", "bad": ["Etc/UTC", "UTC"], "weight": 45},
+         refs(cis="1")),
+    rule("SYS-002", "时间同步服务开机自启", "system", "系统信息", "low", ALL,
+         "chronyd 未启用时，主机重启后时间会漂移，影响证书校验与日志对齐。",
+         {"kind": "service_state", "key": "chronyd", "expect": "enabled",
+          "display": "chronyd 开机自启：{value}", "target_display": "chronyd 已启用"},
+         rem("enable_service", "enabled", "auto",
+             note="平台先读取当前状态再决定动作；若目标机使用 systemd-timesyncd，请登记豁免或改规则。"),
+         {"good": "enabled", "bad": ["disabled", "static"], "weight": 40},
+         refs(cis="2")),
+]
+
+# ============================================================ 账户与口令
+
+RULES += [
+    rule("ACCT-001", "UID 0 账户唯一", "account", "账户与口令", "high", ALL,
+         "除 root 外的 UID 0 账户等价于超级用户，通常是后门或误配。",
+         {"kind": "account_check", "key": "uid0_unique", "expect": "root",
+          "display": "UID 0 账户：{value}", "target_display": "仅 root"},
+         None,
+         {"good": "root", "bad": ["root,svc_legacy", "root,admin2"], "weight": 22},
+         refs("8.1.4.1", "5")),
+    rule("ACCT-002", "无空口令账户", "account", "账户与口令", "critical", ALL,
+         "空口令账户可被直接登录，属于最高风险项。",
+         {"kind": "account_check", "key": "empty_password", "expect": "none",
+          "display": "空口令账户：{value}", "target_display": "无空口令账户"},
+         None,
+         {"good": "none", "bad": ["svc_legacy", "test01"], "weight": 18},
+         refs("8.1.4.1", "5")),
+    rule("ACCT-003", "/etc/passwd 权限", "account", "账户与口令", "medium", ALL,
+         "/etc/passwd 权限过宽会让普通用户篡改账户信息。",
+         {"kind": "file_permission", "key": "/etc/passwd", "expect": "644", "op": "eq",
+          "display": "/etc/passwd 权限 {value}", "target_display": "/etc/passwd 权限 644"},
+         rem("set_file_mode", "644", "confirm", note="改权限不影响已有会话；回滚按原权限恢复。"),
+         {"good": "644", "bad": ["666", "664", "600"], "weight": 22},
+         refs("8.1.4.2", "5")),
+    rule("ACCT-004", "/etc/shadow 权限", "account", "账户与口令", "high", ALL,
+         "/etc/shadow 保存口令哈希，权限不得向其他用户或组开放（标准为 640 root:shadow 或更严格）。",
+         {"kind": "file_permission", "key": "/etc/shadow", "expect": "640", "op": "no_more",
+          "display": "/etc/shadow 权限 {value}", "target_display": "/etc/shadow 权限不宽于 640"},
+         rem("set_file_mode", "600", "confirm",
+             note="仅属主可读；修正后请确认 /etc/shadow 属主为 root、属组为 root 或 shadow。"),
+         {"good": "640", "bad": ["644", "666", "650"], "weight": 26},
+         refs("8.1.4.2", "5")),
+    rule("ACCT-005", "/etc/group 权限", "account", "账户与口令", "medium", ALL,
+         "/etc/group 权限过宽可被篡改，用于把账号加入特权组。",
+         {"kind": "file_permission", "key": "/etc/group", "expect": "644", "op": "eq",
+          "display": "/etc/group 权限 {value}", "target_display": "/etc/group 权限 644"},
+         rem("set_file_mode", "644", "confirm", note="回滚按原权限恢复。"),
+         {"good": "644", "bad": ["666", "664"], "weight": 20},
+         refs("8.1.4.2", "5")),
+    rule("ACCT-006", "/etc/gshadow 权限", "account", "账户与口令", "medium", ALL,
+         "/etc/gshadow 保存组口令与管理信息，权限不得宽于 640。",
+         {"kind": "file_permission", "key": "/etc/gshadow", "expect": "640", "op": "no_more",
+          "display": "/etc/gshadow 权限 {value}", "target_display": "/etc/gshadow 权限不宽于 640"},
+         rem("set_file_mode", "600", "confirm", note="修正后属主为 root、属组为 root 或 shadow。"),
+         {"good": "640", "bad": ["644", "666"], "weight": 20},
+         refs("8.1.4.2", "5")),
+    rule("ACCT-007", "GID 0 账户唯一", "account", "账户与口令", "medium", ALL,
+         "除 root 外拥有 GID 0 的账户同样属于特权组，应清理。",
+         {"kind": "account_check", "key": "gid0_unique", "expect": "root",
+          "display": "GID 0 账户：{value}", "target_display": "仅 root"},
+         None,
+         {"good": "root", "bad": ["root,ops2", "root,app"], "weight": 18},
+         refs("8.1.4.1", "5")),
+    rule("ACCT-008", "系统账户禁止登录 shell", "account", "账户与口令", "medium", ALL,
+         "系统内置账户（UID<1000）应使用 nologin/false，避免被用于交互登录或提权。",
+         {"kind": "account_check", "key": "system_shell", "expect": "none",
+          "display": "可登录的系统账户：{value}", "target_display": "系统账户均不可登录"},
+         None,
+         {"good": "none", "bad": ["games,ftp", "daemon"], "weight": 22},
+         refs("8.1.4.1", "5")),
+    rule("ACCT-009", "口令最长有效期", "account", "账户与口令", "medium", ALL,
+         "口令长期不更换会放大泄露后的影响面；业界与云基线通常要求不超过 90 天。",
+         {"kind": "config_value", "key": "/etc/login.defs", "param": "PASS_MAX_DAYS", "expect": "90", "op": "le",
+          "display": "PASS_MAX_DAYS = {value}", "target_display": "PASS_MAX_DAYS ≤ 90"},
+         rem("set_config", "90", "confirm", sep="space",
+             note="修改 /etc/login.defs 只影响新建用户与后续 chage 行为；存量账号请执行 chage -M 90 逐一收紧。"),
+         {"good": "90", "bad": ["99999", "0", "180"], "weight": 42},
+         refs("8.1.4.1", "5")),
+    rule("ACCT-010", "口令最短修改间隔", "account", "账户与口令", "low", ALL,
+         "允许立即反复改口令会绕过口令历史策略。",
+         {"kind": "config_value", "key": "/etc/login.defs", "param": "PASS_MIN_DAYS", "expect": "1", "op": "ge",
+          "display": "PASS_MIN_DAYS = {value}", "target_display": "PASS_MIN_DAYS ≥ 1"},
+         rem("set_config", "1", "confirm", sep="space",
+             note="与口令历史配合使用；存量账号需执行 chage -m 1。"),
+         {"good": "1", "bad": ["0", "-1"], "weight": 26},
+         refs(cis="5")),
+    rule("ACCT-011", "口令最短长度", "account", "账户与口令", "medium", ALL,
+         "过短口令易被暴力破解；等保三级与主流云基线一般要求至少 8 位。",
+         {"kind": "config_value", "key": "/etc/security/pwquality.conf", "param": "minlen", "expect": "8", "op": "ge",
+          "display": "pwquality minlen = {value}", "target_display": "pwquality minlen ≥ 8"},
+         rem("set_config", "8", "confirm", sep="equals",
+             note="需要目标机安装 libpwquality / libpam-pwquality 且 PAM 已引用 pam_pwquality.so；"
+                  "若文件不存在会新建。修改后仅对新设口令生效。"),
+         {"good": "8", "bad": ["5", "6", "missing"], "weight": 38},
+         refs("8.1.4.1", "5")),
+    rule("ACCT-012", "口令复杂度要求", "account", "账户与口令", "medium", ALL,
+         "单一字符类型的口令熵不足，云基线通常要求大写/小写/数字/符号四类中至少三类，等保三级要求更严。",
+         {"kind": "config_value", "key": "/etc/security/pwquality.conf", "param": "minclass", "expect": "4", "op": "ge",
+          "display": "pwquality minclass = {value}", "target_display": "pwquality minclass ≥ 4（或按合同调整为 3）"},
+         rem("set_config", "4", "confirm", sep="equals",
+             note="需要 libpwquality / libpam-pwquality 生效；minclass=4 表示四类字符均需包含，"
+                  "如客户合同允许三类可在蓝图 overrides 调整 expect。"),
+         {"good": "4", "bad": ["2", "3", "0"], "weight": 32},
+         refs("8.1.4.1", "5")),
+    rule("ACCT-013", "root 口令哈希算法", "account", "账户与口令", "medium", ALL,
+         "MD5/SHA-256 已不推荐用于口令存储，应使用 SHA-512（$6$）或 yescrypt（$y$）。",
+         {"kind": "account_check", "key": "root_hash_algo", "expect": "sha512,yescrypt", "op": "in",
+          "display": "root 口令哈希算法：{value}", "target_display": "sha512 或 yescrypt"},
+         None,
+         {"good": "sha512", "bad": ["md5", "sha256", "locked"], "weight": 18},
+         refs("8.1.4.1", "5")),
+]
+
+# ============================================================ SSH
+
+RULES += [
+    rule("SSH-001", "禁止 root 直接登录", "ssh", "SSH 配置", "high", ALL,
+         "root 直接登录放大了口令爆破与密钥泄露的影响面。",
+         {"kind": "sshd_config", "key": "PermitRootLogin", "expect": "no",
+          "display": "PermitRootLogin {value}", "target_display": "PermitRootLogin no"},
+         rem("set_sshd", "no", "confirm",
+             note="变更前备份 sshd_config；写入后先 sshd -t / sshd -T 校验，通过才 reload。"
+                  "请确认存在可用的普通运维账号与 sudo。"),
+         {"good": "no", "bad": ["yes", "prohibit-password"], "weight": 58},
+         refs("8.1.4.2", "5")),
+    rule("SSH-002", "禁用口令认证（仅密钥）", "ssh", "SSH 配置", "high", ALL,
+         "口令认证是暴力破解的主要入口。",
+         {"kind": "sshd_config", "key": "PasswordAuthentication", "expect": "no",
+          "display": "PasswordAuthentication {value}", "target_display": "PasswordAuthentication no"},
+         rem("set_sshd", "no", "confirm",
+             note="高危断连点：执行前必须确认至少一把可用公钥已就位，且存在带外控制台（VNC/串口）。"),
+         {"good": "no", "bad": ["yes"], "weight": 62},
+         refs("8.1.4.1", "5")),
+    rule("SSH-003", "SSH 空闲会话超时", "ssh", "SSH 配置", "medium", ALL,
+         "长期挂起的会话容易被旁人接管；ClientAliveInterval 建议不超过 300 秒。",
+         {"kind": "sshd_config", "key": "ClientAliveInterval", "expect": "300", "op": "le",
+          "display": "ClientAliveInterval {value}", "target_display": "ClientAliveInterval ≤ 300"},
+         rem("set_sshd", "300", "auto", note="仅影响空闲会话回收，不改变认证方式。"),
+         {"good": "300", "bad": ["0", "unset", "600"], "weight": 48},
+         refs(cis="5")),
+    rule("SSH-004", "SSH 最大认证尝试次数", "ssh", "SSH 配置", "medium", ALL,
+         "限制尝试次数可显著降低在线爆破成功率；建议不超过 4 次。",
+         {"kind": "sshd_config", "key": "MaxAuthTries", "expect": "4", "op": "le",
+          "display": "MaxAuthTries {value}", "target_display": "MaxAuthTries ≤ 4"},
+         rem("set_sshd", "4", "auto", note="对正常密钥登录无影响。"),
+         {"good": "4", "bad": ["6", "unset", "10"], "weight": 45},
+         refs("8.1.4.4", "5")),
+    rule("SSH-005", "SSH 会话存活探测次数", "ssh", "SSH 配置", "low", ALL,
+         "ClientAliveCountMax 过大时，失联客户端会长时间占用会话；建议不超过 3 次。",
+         {"kind": "sshd_config", "key": "ClientAliveCountMax", "expect": "3", "op": "le",
+          "display": "ClientAliveCountMax {value}", "target_display": "ClientAliveCountMax ≤ 3"},
+         rem("set_sshd", "3", "auto", note="与 ClientAliveInterval 配合使用。"),
+         {"good": "3", "bad": ["6", "unset", "10"], "weight": 38},
+         refs(cis="5")),
+    rule("SSH-006", "禁止空口令登录", "ssh", "SSH 配置", "high", ALL,
+         "PermitEmptyPasswords yes 允许空口令账户直接登录。",
+         {"kind": "sshd_config", "key": "PermitEmptyPasswords", "expect": "no",
+          "display": "PermitEmptyPasswords {value}", "target_display": "PermitEmptyPasswords no"},
+         rem("set_sshd", "no", "auto", note="云镜像默认应为 no；若被改为 yes 需立即纠正。"),
+         {"good": "no", "bad": ["yes"], "weight": 30},
+         refs("8.1.4.1", "5")),
+    rule("SSH-007", "禁用 SSH X11 转发", "ssh", "SSH 配置", "low", ALL,
+         "X11 转发会扩大攻击面并可能泄露图形会话数据。",
+         {"kind": "sshd_config", "key": "X11Forwarding", "expect": "no",
+          "display": "X11Forwarding {value}", "target_display": "X11Forwarding no"},
+         rem("set_sshd", "no", "auto", note="服务器通常不需要 X11 转发。"),
+         {"good": "no", "bad": ["yes"], "weight": 30},
+         refs(cis="5")),
+    rule("SSH-008", "禁用 TCP 转发", "ssh", "SSH 配置", "medium", ALL,
+         "允许任意 TCP 转发可被用来绕过网络访问控制、做内网穿透。",
+         {"kind": "sshd_config", "key": "AllowTcpForwarding", "expect": "no",
+          "display": "AllowTcpForwarding {value}", "target_display": "AllowTcpForwarding no"},
+         rem("set_sshd", "no", "confirm",
+             note="如运维依赖 SSH 隧道（如跳板、端口转发），请登记豁免或改为 local 限制。"),
+         {"good": "no", "bad": ["yes", "all"], "weight": 34},
+         refs("8.1.4.4", "5")),
+    rule("SSH-009", "忽略 rhosts 信任", "ssh", "SSH 配置", "medium", ALL,
+         "rhosts 基于主机名/IP 信任，可被伪造来源绕过认证。",
+         {"kind": "sshd_config", "key": "IgnoreRhosts", "expect": "yes",
+          "display": "IgnoreRhosts {value}", "target_display": "IgnoreRhosts yes"},
+         rem("set_sshd", "yes", "auto", note="默认为 yes，显式写入避免被覆盖。"),
+         {"good": "yes", "bad": ["no"], "weight": 24},
+         refs(cis="5")),
+    rule("SSH-010", "禁用主机基认证", "ssh", "SSH 配置", "medium", ALL,
+         "HostbasedAuthentication 依赖主机密钥与 rhosts，配置不当易被冒用。",
+         {"kind": "sshd_config", "key": "HostbasedAuthentication", "expect": "no",
+          "display": "HostbasedAuthentication {value}", "target_display": "HostbasedAuthentication no"},
+         rem("set_sshd", "no", "auto", note="与 IgnoreRhosts 配套。"),
+         {"good": "no", "bad": ["yes"], "weight": 24},
+         refs(cis="5")),
+    rule("SSH-011", "SSH 日志级别", "ssh", "SSH 配置", "low", ALL,
+         "LogLevel 过低会丢失登录失败、密钥指纹等审计所需信息。",
+         {"kind": "sshd_config", "key": "LogLevel", "expect": "INFO,VERBOSE", "op": "in",
+          "display": "LogLevel {value}", "target_display": "LogLevel 为 INFO 或 VERBOSE"},
+         rem("set_sshd", "VERBOSE", "auto", note="VERBOSE 会记录密钥指纹，便于审计登录来源。"),
+         {"good": "VERBOSE", "bad": ["QUIET", "ERROR", "FATAL"], "weight": 28},
+         refs("8.1.4.3", "4")),
+]
+
+# ============================================================ 内核网络参数
+
+SYSCTL_RULES = [
+    ("SYSCTL-001", "关闭 IP 转发", "net.ipv4.ip_forward", "0", "eq", "auto",
+     "非路由主机开启转发会被用于横向穿透；容器/路由/NAT 主机需登记豁免。", "8.1.4.4", "3"),
+    ("SYSCTL-002", "忽略所有接口 ICMP 重定向", "net.ipv4.conf.all.accept_redirects", "0", "eq", "auto",
+     "接受重定向可能被利用篡改路由表。", "8.1.4.4", "3"),
+    ("SYSCTL-003", "忽略默认接口 ICMP 重定向", "net.ipv4.conf.default.accept_redirects", "0", "eq", "auto",
+     "新网卡继承默认配置，同样不能接受重定向。", "8.1.4.4", "3"),
+    ("SYSCTL-004", "禁止发送 ICMP 重定向", "net.ipv4.conf.all.send_redirects", "0", "eq", "auto",
+     "主机不应充当路由器发送重定向。", "8.1.4.4", "3"),
+    ("SYSCTL-005", "禁止接受源路由", "net.ipv4.conf.all.accept_source_route", "0", "eq", "auto",
+         "源路由可被用于绕过路径上的访问控制。", "8.1.4.4", "3"),
+    ("SYSCTL-006", "忽略 ICMP 广播请求", "net.ipv4.icmp_echo_ignore_broadcasts", "1", "eq", "auto",
+     "避免主机被用作 Smurf 放大攻击的反射源。", "8.1.4.4", "3"),
+    ("SYSCTL-007", "记录伪造源地址报文", "net.ipv4.conf.all.log_martians", "1", "eq", "auto",
+     "记录源地址不可路由的报文，便于发现地址伪造与扫描。", "8.1.4.3", "3"),
+    ("SYSCTL-008", "启用严格反向路径校验", "net.ipv4.conf.all.rp_filter", "1", "eq", "auto",
+     "丢弃源地址与路由不一致的报文，缓解 IP 伪造。", "8.1.4.4", "3"),
+    ("SYSCTL-009", "启用 SYN Cookie 防护", "net.ipv4.tcp_syncookies", "1", "eq", "auto",
+     "在 SYN 队列耗尽时仍能维持服务，缓解 SYN Flood。", "8.1.4.4", "3"),
+    ("SYSCTL-010", "启用地址空间布局随机化", "kernel.randomize_va_space", "2", "eq", "auto",
+     "ASLR 增加内存破坏类漏洞的利用难度。", "8.1.4.4", "1"),
+    ("SYSCTL-011", "禁用 suid 进程核心转储", "fs.suid_dumpable", "0", "eq", "auto",
+         "特权进程 core dump 可能泄露敏感内存数据。", "8.1.4.4", "1"),
+    ("SYSCTL-012", "限制 dmesg 访问", "kernel.dmesg_restrict", "1", "eq", "auto",
+     "内核日志可能泄露地址与驱动信息，仅允许 root 读取。", "8.1.4.4", "1"),
+    ("SYSCTL-013", "隐藏内核指针", "kernel.kptr_restrict", "1", "ge", "auto",
+     "避免 /proc/kallsyms 向普通用户暴露内核地址。", "8.1.4.4", "1"),
+    ("SYSCTL-014", "限制 ptrace 附加范围", "kernel.yama.ptrace_scope", "1", "ge", "auto",
+         "防止低权限进程附加调试其它进程；部分内核未启用 yama 时读数未知，不判不合规。", "8.1.4.4", "1"),
+]
+for code, name, key, expect, op, mode, why, djbh, cis in SYSCTL_RULES:
+    sign = {"ge": "≥ ", "le": "≤ ", "eq": ""}.get(op, "")
+    RULES.append(rule(
+        code, name, "kernel", "内核参数", "medium" if code not in ("SYSCTL-013", "SYSCTL-014") else "low", ALL,
+        why,
+        {"kind": "sysctl", "key": key, "expect": expect, "op": op,
+         "display": f"{key} = {{value}}", "target_display": f"{key} = {sign}{expect}"},
+        rem("set_sysctl", expect, mode, note="运行时生效并写入 /etc/sysctl.d/99-chsm.conf；回滚同时恢复运行时值与持久化文件。"),
+        {"good": expect, "bad": ["1" if expect == "0" else "0", "unset"], "weight": 36},
+        refs(djbh, cis),
+    ))
+
+# ============================================================ 服务与防火墙
+
+RULES += [
+    rule("SVC-001", "停用明文远程服务 telnet", "service", "系统服务", "high", ALL,
+         "telnet 明文传输凭据；不存在该服务视为满足。",
+         {"kind": "service_state", "key": "telnet.socket", "expect": "disabled",
+          "display": "telnet.socket：{value}", "target_display": "telnet.socket 已停用"},
+         rem("disable_service", "disabled", "auto",
+             note="停用前记录原 enable 状态，回滚可恢复；不会影响 sshd。目标机不存在该 unit 时视为无操作，不计入已变更。"),
+         {"good": "disabled", "bad": ["enabled", "active"], "weight": 28},
+         refs("8.1.4.4", "2")),
+    rule("SVC-002", "停用明文远程服务 rsh", "service", "系统服务", "high", ALL,
+         "rsh/rlogin 明文且基于主机信任，风险极高。",
+         {"kind": "service_state", "key": "rsh.socket", "expect": "disabled",
+          "display": "rsh.socket：{value}", "target_display": "rsh.socket 已停用"},
+         rem("disable_service", "disabled", "auto", note="不存在该 unit 时视为无操作，不触发回滚。"),
+         {"good": "disabled", "bad": ["enabled", "active"], "weight": 22},
+         refs("8.1.4.4", "2")),
+    rule("SVC-003", "停用 TFTP 服务", "service", "系统服务", "medium", ALL,
+         "TFTP 无认证且明文，常被用于内网横向传输载荷。",
+         {"kind": "service_state", "key": "tftp.socket", "expect": "disabled",
+          "display": "tftp.socket：{value}", "target_display": "tftp.socket 已停用"},
+         rem("disable_service", "disabled", "auto", note="不存在该 unit 时视为无操作。"),
+         {"good": "disabled", "bad": ["enabled", "active"], "weight": 22},
+         refs("8.1.4.4", "2")),
+    rule("SVC-004", "停用 avahi 零配置服务", "service", "系统服务", "low", ALL,
+         "avahi-daemon 广播主机信息并暴露 mDNS 端口，服务器通常不需要。",
+         {"kind": "service_state", "key": "avahi-daemon", "expect": "disabled",
+          "display": "avahi-daemon：{value}", "target_display": "avahi-daemon 已停用"},
+         rem("disable_service", "disabled", "confirm", note="若主机依赖 mDNS 发现服务请登记豁免。"),
+         {"good": "disabled", "bad": ["enabled", "active"], "weight": 24},
+         refs(cis="2")),
+    rule("SVC-005", "停用打印服务 cups", "service", "系统服务", "low", ALL,
+         "服务器不应运行打印服务，减少不必要的监听端口与本地提权面。",
+         {"kind": "service_state", "key": "cups", "expect": "disabled",
+          "display": "cups：{value}", "target_display": "cups 已停用"},
+         rem("disable_service", "disabled", "confirm", note="若主机兼作打印服务器请登记豁免。"),
+         {"good": "disabled", "bad": ["enabled", "active"], "weight": 22},
+         refs(cis="2")),
+    rule("FW-001", "主机防火墙启用（firewalld）", "network", "网络安全", "medium", RHEL,
+         "firewalld 是 RHEL 系默认防火墙；Debian/Ubuntu 默认用 ufw，由 FW-002 覆盖。",
+         {"kind": "firewall_state", "key": "firewalld", "expect": "active",
+          "display": "firewalld：{value}", "target_display": "firewalld 运行中"},
+         rem("enable_firewall", "active", "confirm",
+             note="高危断连点：启用前必须确认管理网段与业务端口已在放行列表内，否则会切断 SSH。"),
+         {"good": "active", "bad": ["inactive", "failed"], "weight": 45},
+         refs("8.1.4.4", "3")),
+    rule("FW-002", "主机防火墙启用（ufw/nftables）", "network", "网络安全", "medium", ["debian"],
+         "未启用主机防火墙时，端口暴露完全依赖上游安全组；Debian/Ubuntu 可能使用 ufw 或 nftables，平台只报告不擅自切换。",
+         {"kind": "firewall_state", "key": "ufw", "expect": "active",
+          "display": "ufw：{value}", "target_display": "ufw 运行中"},
+         manual("Debian/Ubuntu 可能使用 ufw 或 nftables；启用哪种由客户决定，避免与现网策略冲突。启用前确认管理网段已放行。"),
+         {"good": "active", "bad": ["inactive", "not-installed"], "weight": 30},
+         refs("8.1.4.4", "3")),
+    rule("FW-003", "SELinux 强制模式", "network", "网络安全", "medium", SELINUX_FAMILY,
+         "SELinux 处于 enforcing 才能提供强制访问控制；permissive/disabled 等于未生效。",
+         {"kind": "config_value", "key": "/etc/selinux/config", "param": "SELINUX", "expect": "enforcing",
+          "display": "SELINUX={value}", "target_display": "SELINUX=enforcing"},
+         manual("修改 /etc/selinux/config 后需重启生效；先确认业务域策略不会阻断，建议在维护窗口切换并准备回退。",
+                rollback="manual", restart=True),
+         {"good": "enforcing", "bad": ["permissive", "disabled"], "weight": 24},
+         refs("8.1.4.2", "1")),
+    rule("FW-004", "AppArmor 启用", "network", "网络安全", "medium", ["debian"],
+         "Ubuntu/Debian 默认使用 AppArmor 做强制访问控制，服务应处于启用状态。",
+         {"kind": "service_state", "key": "apparmor", "expect": "enabled",
+          "display": "apparmor：{value}", "target_display": "apparmor 已启用"},
+         manual("若系统未安装 AppArmor 请先安装 apparmor 并加载 profile；修改后需重启或 reload。",
+                rollback="manual", restart=True),
+         {"good": "enabled", "bad": ["disabled", "inactive", "not-found"], "weight": 22},
+         refs("8.1.4.2", "1")),
+]
+
+# ============================================================ 日志与审计
+
+RULES += [
+    rule("LOG-001", "审计服务 auditd 运行中", "audit", "日志审计", "medium", ALL,
+         "缺少审计服务时无法满足事后追溯要求。",
+         {"kind": "service_state", "key": "auditd", "expect": "enabled",
+          "display": "auditd：{value}", "target_display": "auditd 已启用"},
+         rem("enable_service", "enabled", "confirm",
+             note="启用审计服务会增加磁盘写入，容量规划需确认。"),
+         {"good": "enabled", "bad": ["disabled", "inactive"], "weight": 35},
+         refs("8.1.4.3", "4")),
+    rule("LOG-002", "系统日志服务 rsyslog 启用", "audit", "日志审计", "medium", ALL,
+         "rsyslog 负责把认证、sudo、计划任务等日志落盘；未启用会丢失关键审计信息。",
+         {"kind": "service_state", "key": "rsyslog", "expect": "enabled",
+          "display": "rsyslog：{value}", "target_display": "rsyslog 已启用"},
+         rem("enable_service", "enabled", "auto",
+             note="若目标机未安装 rsyslog，请先安装对应软件包；纯 journald 方案需登记豁免并确保日志持久化。"),
+         {"good": "enabled", "bad": ["disabled", "inactive"], "weight": 30},
+         refs("8.1.4.3", "4")),
+    rule("LOG-003", "auditd 单文件容量上限", "audit", "日志审计", "low", ALL,
+         "audit.log 容量过小会过早轮转覆盖，影响事件追溯；建议单文件不小于 8 MB。",
+         {"kind": "config_value", "key": "/etc/audit/auditd.conf", "param": "max_log_file",
+          "expect": "8", "op": "ge",
+          "display": "max_log_file = {value}", "target_display": "max_log_file ≥ 8（MB）"},
+         rem("set_config", "8", "confirm", sep="equals",
+             note="修改 /etc/audit/auditd.conf 后需 systemctl restart auditd 生效；请同时确认 max_log_file_action 为 rotate。"),
+         {"good": "8", "bad": ["5", "6", "missing"], "weight": 24},
+         refs("8.1.4.3", "4")),
+    rule("LOG-004", "journald 日志持久化", "audit", "日志审计", "low", ALL,
+         "Storage=auto 在部分环境下会退化为内存日志，重启即丢失。",
+         {"kind": "config_value", "key": "/etc/systemd/journald.conf", "param": "Storage",
+          "expect": "persistent",
+          "display": "Storage={value}", "target_display": "Storage=persistent"},
+         manual("设置 Storage=persistent 后执行 mkdir -p /var/log/journal && systemctl restart systemd-journald；"
+                "需预留磁盘空间。", rollback="manual"),
+         {"good": "persistent", "bad": ["auto", "volatile", "missing"], "weight": 20},
+         refs("8.1.4.3", "4")),
+    rule("LOG-005", "/etc/crontab 权限", "audit", "日志审计", "medium", ALL,
+         "计划任务配置可被非特权用户修改会导致持久化提权。",
+         {"kind": "file_permission", "key": "/etc/crontab", "expect": "600", "op": "no_more",
+          "display": "/etc/crontab 权限 {value}", "target_display": "/etc/crontab 权限不宽于 600"},
+         rem("set_file_mode", "600", "confirm", note="只允许 root 读写。"),
+         {"good": "600", "bad": ["644", "666"], "weight": 26},
+         refs("8.1.4.2", "5")),
+    rule("LOG-006", "/etc/cron.d 目录权限", "audit", "日志审计", "medium", ALL,
+         "cron.d 目录可被普通用户写入等同于任意 root 计划任务。",
+         {"kind": "file_permission", "key": "/etc/cron.d", "expect": "700", "op": "no_more",
+          "display": "/etc/cron.d 权限 {value}", "target_display": "/etc/cron.d 权限不宽于 700"},
+         rem("set_file_mode", "700", "confirm", note="只允许 root 访问。"),
+         {"good": "700", "bad": ["755", "777", "missing"], "weight": 24},
+         refs("8.1.4.2", "5")),
+]
+
+# ============================================================ 文件系统与模块
+
+RULES += [
+    rule("MNT-001", "/tmp 挂载加固", "filesystem", "文件系统", "medium", ALL,
+         "可执行位的临时目录常被用于投放提权载荷。",
+         {"kind": "mount_option", "key": "/tmp", "expect": "noexec,nodev,nosuid",
+          "display": "/tmp 挂载选项 {value}", "target_display": "含 noexec,nodev,nosuid"},
+         rem("set_mount_option", "noexec,nodev,nosuid", "manual", rollback="manual", restart=True,
+             note="需改 /etc/fstab 并重新挂载，可能影响依赖 /tmp 执行的程序，必须人工确认维护窗口。"),
+         {"good": "rw,nosuid,nodev,noexec,relatime", "bad": ["rw,relatime", "rw,nosuid,nodev,relatime"], "weight": 48},
+         refs("8.1.4.4", "1")),
+    rule("MNT-002", "/var/tmp 挂载加固", "filesystem", "文件系统", "medium", ALL,
+         "/var/tmp 同样应禁止执行设备文件与 setuid。",
+         {"kind": "mount_option", "key": "/var/tmp", "expect": "noexec,nodev,nosuid",
+          "display": "/var/tmp 挂载选项 {value}", "target_display": "含 noexec,nodev,nosuid"},
+         manual("未单独挂载 /var/tmp 时需改为 bind 挂载到 /tmp 或在 /etc/fstab 配置独立分区，需维护窗口人工处理。",
+                rollback="manual", restart=True),
+         {"good": "rw,nosuid,nodev,noexec,relatime", "bad": ["rw,relatime", "unmounted"], "weight": 34},
+         refs("8.1.4.2", "1")),
+    rule("MNT-003", "/dev/shm 挂载加固", "filesystem", "文件系统", "medium", ALL,
+         "共享内存可被写入并执行恶意载荷，应禁止执行设备文件与 setuid。",
+         {"kind": "mount_option", "key": "/dev/shm", "expect": "noexec,nodev,nosuid",
+          "display": "/dev/shm 挂载选项 {value}", "target_display": "含 noexec,nodev,nosuid"},
+         manual("修改 /etc/fstab 中 /dev/shm 的挂载选项并重新挂载；需维护窗口人工处理。",
+                rollback="manual", restart=True),
+         {"good": "rw,nosuid,nodev,noexec", "bad": ["rw,nosuid,nodev", "rw,relatime"], "weight": 34},
+         refs("8.1.4.2", "1")),
+    rule("MOD-001", "禁用无用文件系统模块", "filesystem", "文件系统", "low", ALL,
+         "cramfs/freevxfs/jffs2/hfs/hfsplus/udf 等模块在服务器上几乎不用，加载面越小越安全。",
+         {"kind": "kernel_module", "key": "cramfs,freevxfs,jffs2,hfs,hfsplus,udf", "expect": "absent",
+          "display": "已加载的无用模块：{value}", "target_display": "均未加载"},
+         rem("disable_module", "disabled", "confirm", rollback="auto",
+             note="写入 /etc/modprobe.d/chsm-disable.conf 禁止加载，并卸载当前已加载模块；"
+                  "若模块仍被挂载点占用会中止并恢复配置。"),
+         {"good": "none", "bad": ["loaded:cramfs", "loaded:udf,hfs", "loaded:jffs2"], "weight": 30},
+         refs("8.1.4.4", "1")),
+]
+
+# ============================================================ 软件与补丁
+
+RULES += [
+    rule("PKG-001", "基础运维工具齐全", "package", "软件管理", "low", ALL,
+         "缺少基础工具会导致后续巡检、排障与回滚验证无法执行。",
+         {"kind": "package_state", "key": "curl,vim,chrony", "expect": "installed",
+          "display": "基础工具：{value}", "target_display": "curl / vim / chrony 已安装"},
+         rem("install_packages", None, "auto", rollback="none",
+             note="只安装指定包，绝不执行全量 upgrade；卸载不做回滚（已装包通常无害）。"),
+         {"good": "installed", "bad": ["missing:vim,chrony", "missing:chrony"], "weight": 36},
+         refs(cis="1")),
+    rule("KERN-001", "内核安全更新", "patch", "系统补丁", "high", ALL,
+         "内核漏洞通常需要重启才能修复；平台不自动升级内核（需要引导回退预案与维护窗口）。",
+         {"kind": "advisory", "key": "kernel", "expect": "up-to-date",
+          "display": "内核安全更新：{value}", "target_display": "内核为最新安全版本"},
+         {"action": None, "mode": "forbidden", "requires_restart": True, "rollback": "none",
+          "note": "平台不提供内核升级的远程自动执行：需要重启、需要引导回退预案，必须独立维护窗口人工处理。"},
+         {"good": "up-to-date", "bad": ["3 个待安装安全更新"], "weight": 62},
+         refs("8.1.4.4", "1")),
+]
+
+# ============================================================ 校验并写出
+
+codes = [r["code"] for r in RULES]
+assert len(codes) == len(set(codes)), "规则编号重复"
+
+STD_CODES = [
+    "SYS-001", "SYS-002",
+    "ACCT-001", "ACCT-002", "ACCT-003", "ACCT-009", "ACCT-011",
+    "SSH-001", "SSH-002", "SSH-003", "SSH-004", "SSH-006", "SSH-007",
+    "SYSCTL-001", "SYSCTL-009", "SYSCTL-010",
+    "SVC-001", "SVC-002", "SVC-003",
+    "FW-001", "FW-002",
+    "LOG-001", "PKG-001", "MNT-001", "KERN-001",
+]
+HARDENED_EXTRA = [c for c in codes if c not in STD_CODES]
+assert all(c in codes for c in STD_CODES)
+
+
+def write_json(path: pathlib.Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def main() -> None:
+    pack = {
+        "pack_version": PACK_VERSION,
+        "schema_version": 1,
+        "released_at": "2026-12-15",
+        "notes": "按主流云厂商主机安全基线检查域（阿里云 ECS / 华为云 HSS / 天翼云 / 腾讯云 CVM）"
+                 "+ 等保2.0三级 + CIS Linux Benchmark 重构的基线规则包；每条规则带 standards 标准映射。",
+        "standards": STANDARDS,
+        "rules": RULES,
+    }
+    write_json(PACK_DIR / "rules.json", pack)
+
+    write_json(BP_DIR / "bp-std-linux.json", {
+        "blueprint_id": "bp-std-linux",
+        "name": "标准交付 · Linux 基础版",
+        "version": "3.0.0",
+        "tier": "standard",
+        "summary": "新机交付默认蓝图：时间同步、账户与口令基础、SSH 基础加固、内核网络参数、服务最小化、防火墙、"
+                   "审计服务、基础工具、/tmp 挂载与内核补丁提示。",
+        "applies_to": ALL,
+        "rules_pack": PACK_VERSION,
+        "aligned_standards": ["djbh-2-l3", "cis-linux"],
+        "check_only": False,
+        "rule_codes": STD_CODES,
+        "overrides": {
+            "MNT-001": {"mode": "manual"},
+            "KERN-001": {"mode": "forbidden"},
+        },
+    })
+    write_json(BP_DIR / "bp-hardened-linux.json", {
+        "blueprint_id": "bp-hardened-linux",
+        "name": "生产加固 · Linux 主机",
+        "version": "3.0.0",
+        "tier": "hardened",
+        "summary": "生产环境推荐：标准交付之上补齐口令生命周期/复杂度/哈希算法、SSH 全量加固、全部内核网络参数、"
+                   "SELinux/AppArmor、日志容量与 cron 权限、临时目录加固与无用模块禁用。",
+        "applies_to": ALL,
+        "rules_pack": PACK_VERSION,
+        "aligned_standards": ["djbh-2-l3", "cis-linux", "aliyun-ecs", "huawei-hss", "ctyun-host", "tencent-cvm"],
+        "extends": "bp-std-linux",
+        "rule_codes": HARDENED_EXTRA,
+        "overrides": {
+            "SSH-002": {"mode": "confirm"},
+            "FW-001": {"mode": "confirm"},
+            "MNT-001": {"mode": "manual"},
+            "KERN-001": {"mode": "forbidden"},
+        },
+    })
+    write_json(BP_DIR / "bp-check-linux.json", {
+        "blueprint_id": "bp-check-linux",
+        "name": "只读体检 · 全量基线检查",
+        "version": "3.0.0",
+        "tier": "check",
+        "summary": "只采集、只判定，不写入任何配置。覆盖全量规则（含人工项与禁止自动项），适用于兼容性未验证的主机、"
+                   "生产变更前评估与出报告。",
+        "applies_to": ALL + ["suse", "other"],
+        "rules_pack": PACK_VERSION,
+        "aligned_standards": ["djbh-2-l3", "cis-linux", "aliyun-ecs", "huawei-hss", "ctyun-host", "tencent-cvm"],
+        "extends": "bp-hardened-linux",
+        "check_only": True,
+        "rule_codes": [],
+    })
+
+    vendor_bp = [
+        ("bp-aliyun-linux", "阿里云 ECS 安全基线 · Linux", "aliyun", "aliyun-ecs",
+         "对齐阿里云云服务器 ECS 安全基线检查域（等保三级增强）：账号口令、SSH 仅密钥、内核网络加固、服务最小化、"
+         "日志审计与补丁治理；在完整加固基线之上启用软件包/服务收敛项。",
+         {"SVC-004": {"mode": "auto"}, "SVC-005": {"mode": "auto"}, "LOG-002": {"mode": "auto"},
+          "MNT-002": {"mode": "manual"}, "MNT-003": {"mode": "manual"}}),
+        ("bp-huawei-linux", "华为云 HSS 主机安全基线 · Linux", "huawei", "huawei-hss",
+         "对齐华为云主机安全服务 HSS 基线检查域：身份鉴别、访问控制、安全审计、入侵防范；SSH 会话控制与内核信息隐藏"
+         "从严执行，口令复杂度与有效期按通用推荐值执行。",
+         {"SSH-005": {"mode": "auto"}, "SSH-011": {"mode": "auto"}, "SYSCTL-013": {"mode": "auto"},
+          "SYSCTL-014": {"mode": "auto"}, "ACCT-010": {"mode": "confirm"}, "LOG-003": {"mode": "confirm"}}),
+        ("bp-ctyun-linux", "天翼云 主机安全基线 · Linux", "ctyun", "ctyun-host",
+         "对齐天翼云主机安全基线检查域：账户与口令策略、SSH 加固、防火墙与强制访问控制、日志审计、文件系统与模块收敛；"
+         "云主机常用场景下启用完整加固规则集。",
+         {"SVC-004": {"mode": "confirm"}, "MOD-001": {"mode": "confirm"}, "LOG-004": {"mode": "manual"},
+          "FW-003": {"mode": "manual"}}),
+        ("bp-tencent-cvm", "腾讯云 CVM 安全基线 · Linux", "tencent", "tencent-cvm",
+         "对齐腾讯云云服务器 CVM 主机加固基线检查域：登录认证、访问控制、安全审计、入侵防范；"
+         "SSH 日志与 TCP 转发策略从严，口令算法与过期策略纳入检查。",
+         {"SSH-008": {"mode": "confirm"}, "SSH-011": {"mode": "auto"}, "ACCT-013": {"mode": "check"},
+          "LOG-002": {"mode": "auto"}}),
+    ]
+    for bp_id, name, provider, std_id, summary, overrides in vendor_bp:
+        write_json(BP_DIR / f"{bp_id}.json", {
+            "blueprint_id": bp_id,
+            "name": name,
+            "version": "3.0.0",
+            "tier": "vendor",
+            "provider": provider,
+            "summary": summary,
+            "applies_to": ALL,
+            "rules_pack": PACK_VERSION,
+            "aligned_standards": ["djbh-2-l3", std_id, "cis-linux"],
+            "extends": "bp-hardened-linux",
+            "rule_codes": [],
+            "overrides": overrides,
+        })
+
+    print(f"已生成规则包 {PACK_VERSION}：{len(RULES)} 条规则，{len(STANDARDS)} 项标准")
+    print(f"  std 蓝图 {len(STD_CODES)} 条；hardened 追加 {len(HARDENED_EXTRA)} 条；vendor 蓝图 4 套")
+
+
+if __name__ == "__main__":
+    main()

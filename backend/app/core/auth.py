@@ -12,6 +12,8 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
+import threading
+import time
 import datetime as dt
 
 from . import config, db
@@ -41,6 +43,38 @@ ROLE_LABEL = {
 }
 
 PBKDF2_ROUNDS = 210_000
+
+# 单 IP 失败限流（进程内）：账号锁定可被恶意用来对 admin 做可用性拒绝，
+# 因此再加一道"同一来源 IP 短时间内失败过多直接 429"的闸门，且不影响其它来源。
+_IP_FAILS: dict[str, list[float]] = {}
+_IP_LOCK = threading.Lock()
+IP_MAX_FAILURES = int(getattr(config, "LOGIN_IP_MAX_FAILURES", 30))
+IP_FAILURE_WINDOW = int(getattr(config, "LOGIN_IP_WINDOW_SECONDS", 300))
+
+
+def _ip_blocked(ip: str | None) -> bool:
+    if not ip:
+        return False
+    now = time.monotonic()
+    with _IP_LOCK:
+        recent = [t for t in _IP_FAILS.get(ip, []) if now - t < IP_FAILURE_WINDOW]
+        if recent:
+            _IP_FAILS[ip] = recent
+        else:
+            _IP_FAILS.pop(ip, None)
+        return len(recent) >= IP_MAX_FAILURES
+
+
+def _record_ip_failure(ip: str | None) -> None:
+    if not ip:
+        return
+    now = time.monotonic()
+    with _IP_LOCK:
+        bucket = [t for t in _IP_FAILS.get(ip, []) if now - t < IP_FAILURE_WINDOW]
+        bucket.append(now)
+        if len(_IP_FAILS) > 5000:
+            _IP_FAILS.clear()
+        _IP_FAILS[ip] = bucket
 
 
 # ------------------------------------------------------------------ 口令
@@ -120,14 +154,19 @@ def _token_hash(token: str) -> str:
 
 def login(username: str, password: str, ip: str | None = None, ua: str | None = None) -> dict:
     username = (username or "").strip()
+    if _ip_blocked(ip):
+        raise ApiError(E_LOGIN, "登录失败次数过多，请稍后再试", 429,
+                       hint="同一来源地址短时间内失败过多已被临时限制")
     row = db.query_one("SELECT * FROM users WHERE username=?", (username,))
     generic = ApiError(E_LOGIN, "账号或口令不正确", 401, hint="请确认账号，连续失败 5 次会锁定 15 分钟")
     if not row or row["disabled"]:
+        _record_ip_failure(ip)
         audit_login_failure(username, ip)
         raise generic
 
     locked_until = row.get("locked_until")
     if locked_until and locked_until > db.utcnow():
+        _record_ip_failure(ip)
         raise ApiError(E_LOGIN, "账号已临时锁定", 423, hint=f"请在 {locked_until} 之后重试，或联系管理员解锁")
 
     if not verify_password(password, row["password_hash"]):
@@ -138,6 +177,7 @@ def login(username: str, password: str, ip: str | None = None, ua: str | None = 
             patch["locked_until"] = until.replace(microsecond=0).isoformat()
             patch["failed_attempts"] = 0
         db.update("users", "id", row["id"], patch)
+        _record_ip_failure(ip)
         audit_login_failure(username, ip)
         raise generic
 

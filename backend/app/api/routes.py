@@ -83,6 +83,18 @@ def users(ctx):
 # ---------------------------------------------------------------- 系统
 
 
+def _int_arg(value, name: str, default: int, lo: int, hi: int) -> int:
+    if value in (None, ""):
+        return default
+    try:
+        num = int(str(value).strip())
+    except (TypeError, ValueError):
+        raise ApiError(E_PARAM, f"参数 {name} 必须是整数", 422)
+    if num < lo or num > hi:
+        raise ApiError(E_PARAM, f"参数 {name} 超出范围（{lo}-{hi}）", 422)
+    return num
+
+
 @route("GET", r"/api/v1/health/version")
 def health(ctx):
     return {"code": 0, "message": "success", "data": system.version_info(), "request_id": ctx["rid"]}
@@ -103,7 +115,7 @@ def dashboard(ctx):
 @route("GET", r"/api/v1/system/audit")
 def audit_list(ctx):
     auth.require(ctx["user"], "audit.read", "查看操作日志")
-    limit = int(ctx["query"].get("limit") or 100)
+    limit = _int_arg(ctx["query"].get("limit"), "limit", 100, 1, 5000)
     return {"code": 0, "message": "success", "data": system.audit_export(limit), "request_id": ctx["rid"]}
 
 
@@ -122,6 +134,7 @@ def reload_rules(ctx):
 def rules(ctx):
     auth.require(ctx["user"], "asset.read", "查看规则库")
     pack = engine.active_pack()
+    catalog = engine.pack_catalog(pack["pack_version"])
     data = []
     for rule in engine.pack_rules(pack["pack_version"]):
         mode = (rule.get("remediate") or {}).get("mode", "check")
@@ -139,9 +152,13 @@ def rules(ctx):
             "rollback": (rule.get("remediate") or {}).get("rollback", "none"),
             "note": (rule.get("remediate") or {}).get("note", ""),
             "rationale": rule.get("rationale", ""),
+            "standards": engine.format_standards(rule.get("standards"), catalog),
+            "standard_refs": rule.get("standards") or [],
         })
     return {"code": 0, "message": "success",
             "data": {"pack": bp_svc.rule_pack_status(), "rules": data,
+                     "standards": [{"id": s["id"], "name": s.get("name"), "short": s.get("short") or s.get("name")}
+                                   for s in catalog.values()],
                      "executor": system.version_info()["executor"]},
             "request_id": ctx["rid"]}
 
@@ -168,7 +185,7 @@ def asset_import(ctx):
     text = ctx["body"].get("csv") or ""
     if not text.strip():
         raise ApiError(E_PARAM, "没有可导入的内容", 422, hint="请上传 CSV 文件或粘贴表格内容")
-    result = assets_svc.import_assets(text, ctx["user"]["username"])
+    result = assets_svc.import_assets(text, ctx["user"])
     for row in db.query("SELECT id FROM assets WHERE deleted_at IS NULL"):
         try:
             assets_svc.init_states(row["id"])
@@ -190,7 +207,8 @@ def asset_template(ctx):
 
 @route("POST", r"/api/v1/assets")
 def asset_create(ctx):
-    data = assets_svc.create_asset(ctx["body"], ctx["user"]["username"])
+    auth.require(ctx["user"], "asset.write", "新增主机")
+    data = assets_svc.create_asset(ctx["body"], ctx["user"])
     assets_svc.init_states(data["id"])
     return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
 
@@ -221,7 +239,13 @@ def asset_test(ctx, asset_id: str):
 
 @route("POST", r"/api/v1/assets/(?P<asset_id>[^/]+)/trust-host")
 def asset_trust(ctx, asset_id: str):
-    return {"code": 0, "message": "success", "data": assets_svc.trust_host(asset_id, ctx["user"]),
+    body = ctx["body"] or {}
+    confirm = bool(body.get("confirm"))
+    fingerprint = body.get("fingerprint")
+    if fingerprint is not None and not isinstance(fingerprint, str):
+        raise ApiError(E_PARAM, "fingerprint 必须是字符串", 422)
+    return {"code": 0, "message": "success",
+            "data": assets_svc.trust_host(asset_id, ctx["user"], confirm=confirm, fingerprint=fingerprint),
             "request_id": ctx["rid"]}
 
 
@@ -284,11 +308,19 @@ def asset_verify(ctx, asset_id: str):
 @route("GET", r"/api/v1/assets/(?P<asset_id>[^/]+)/report")
 def asset_report(ctx, asset_id: str):
     auth.require(ctx["user"], "report.read", "生成报告")
-    row = orders_svc.latest_run(asset_id)
-    if not row:
-        raise ApiError(E_CONFLICT, "请先体检", 409)
+    # 先解析目标运行：显式 run_id 优先校验归属（避免拿别的主机的运行出报告），
+    # 未指定时才回退到该主机最近一次运行。
+    run_id = ctx["query"].get("run_id")
+    if run_id:
+        run = orders_svc.get(run_id)
+        if asset_id not in run.get("asset_ids", []):
+            raise ApiError(E_PARAM, "运行记录与主机不匹配", 422)
+    else:
+        row = orders_svc.latest_run(asset_id)
+        if not row:
+            raise ApiError(E_CONFLICT, "请先体检", 409)
+        run_id = row["id"]
     fmt = (ctx["query"].get("format") or "json").lower()
-    run_id = ctx["query"].get("run_id") or row["id"]
     data = reports.build(run_id, ctx["user"]["username"])
     if fmt == "md":
         return {"__raw__": True, "body": data["markdown"].encode("utf-8"),
@@ -341,7 +373,8 @@ def demo_drift(ctx):
     if not config.DEMO:
         raise ApiError(E_CONFLICT, "演示模式已关闭", 409)
     body = ctx["body"]
-    data = assets_svc.drift(body.get("asset_id"), int(body.get("count") or 3), ctx["user"])
+    count = _int_arg(body.get("count"), "count", 3, 1, 50)
+    data = assets_svc.drift(body.get("asset_id"), count, ctx["user"])
     return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
 
 

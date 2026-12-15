@@ -15,7 +15,7 @@ import json
 
 from ..core import db
 from ..core.auth import require
-from ..core.errors import ApiError, E_CONFLICT, E_NOT_FOUND, E_PRECHECK
+from ..core.errors import ApiError, E_CONFLICT, E_NOT_FOUND, E_PARAM, E_PRECHECK
 from ..executors.base import get_executor
 from ..rules import engine
 from . import assets as assets_svc
@@ -25,6 +25,7 @@ from . import planner
 from . import policy
 
 STATUS_LABEL = {
+    "draft": "准备中",
     "checked": "已体检",
     "executing": "修复中",
     "fixed": "已修复",
@@ -94,7 +95,7 @@ def _brief(asset: dict) -> dict:
 
 def get(order_id: str) -> dict:
     row = db.query_one(
-        "SELECT o.*, (SELECT payload FROM plans p WHERE p.order_id=o.id ORDER BY p.created_at DESC LIMIT 1) AS plan_payload,"
+        "SELECT o.*, (SELECT payload FROM plans p WHERE p.order_id=o.id ORDER BY p.created_at DESC, p.rowid DESC LIMIT 1) AS plan_payload,"
         " (SELECT COUNT(*) FROM order_assets oa WHERE oa.order_id=o.id) AS asset_count"
         " FROM orders o WHERE o.id=? AND o.deleted_at IS NULL",
         (order_id,),
@@ -114,10 +115,14 @@ def get(order_id: str) -> dict:
 
 
 def latest_run(asset_id: str) -> dict | None:
-    """某台主机最近一次体检/修复记录。"""
+    """某台主机最近一次体检/修复记录。
+
+    utcnow() 只精确到秒，同一秒内的两次运行仅按 created_at 排序会取到旧记录；
+    以 rowid 作为次级排序键保证"后写入者更新"。
+    """
     return db.query_one(
         "SELECT o.* FROM orders o JOIN order_assets oa ON oa.order_id=o.id "
-        "WHERE oa.asset_id=? AND o.deleted_at IS NULL ORDER BY o.created_at DESC LIMIT 1",
+        "WHERE oa.asset_id=? AND o.deleted_at IS NULL ORDER BY o.created_at DESC, o.rowid DESC LIMIT 1",
         (asset_id,),
     )
 
@@ -153,8 +158,17 @@ def check(asset_id: str, user: dict, blueprint_id: str | None = None) -> dict:
     db.insert("orders", order)
     db.insert("order_assets", {"order_id": order["id"], "asset_id": asset["id"]})
 
-    planner.precheck(order, user["username"])
-    plan = planner.build_plan(order, user["username"])
+    try:
+        planner.precheck(order, user["username"])
+        plan = planner.build_plan(order, user["username"])
+    except Exception:
+        # 体检/计划中途失败不能留下没有 plan 的 draft 孤儿单：否则 latest_run 会指向它，
+        # 之后所有"最近一次"查询都落到这条空记录上。
+        for table in ("prechecks", "plans"):
+            db.execute(f"DELETE FROM {table} WHERE order_id=?", (order["id"],))
+        db.execute("DELETE FROM order_assets WHERE order_id=?", (order["id"],))
+        db.execute("DELETE FROM orders WHERE id=?", (order["id"],))
+        raise
     db.update("orders", "id", order["id"], {
         "status": "checked", "plan_id": plan["plan_id"], "updated_at": db.utcnow()
     })
@@ -168,7 +182,11 @@ def check(asset_id: str, user: dict, blueprint_id: str | None = None) -> dict:
 def _select_codes(order_id: str, plan: dict, codes: list[str] | None) -> dict:
     """按操作人选定的检查项裁剪计划：未选中的可自动项标为 skipped。codes=None 表示全部可自动项。"""
     if codes is not None:
-        wanted = set(codes)
+        wanted: set[str] = set()
+        for code in codes:
+            if not isinstance(code, str) or not code.strip():
+                raise ApiError(E_PARAM, "codes 的每一项必须是检查项编号字符串", 422)
+            wanted.add(code.strip())
         for host in plan["hosts"]:
             for item in host["items"]:
                 if item["action"] in ("auto", "confirm"):
@@ -204,6 +222,8 @@ def fix(order_id: str, user: dict, codes: list[str] | None = None,
     plan = planner.latest_plan(order_id)
     if not plan:
         raise ApiError(E_PRECHECK, "还没有变更计划，请先体检", 422)
+    if idempotency_key is not None and len(idempotency_key) > 128:
+        raise ApiError(E_PARAM, "Idempotency-Key 过长（最多 128 字符）", 422)
     plan = _select_codes(order_id, plan, codes)
     result = exec_svc.create_task(order, plan, user["username"], {"inject_failure": False}, idempotency_key)
     if not result.get("idempotent_replay"):
@@ -239,20 +259,29 @@ def verify(order_id: str, user: dict) -> dict:
     residual: list[dict] = []
     still_bad: list[dict] = []
     verified_hosts = 0
+    total = 0
+    compliant = 0
     for host_plan in plan["hosts"]:
         if host_plan["status"] == "blocked":
             continue
         row = assets_svc.raw_asset(host_plan["asset_id"])
-        host_rules = [rules[c] for c in {i["code"] for i in host_plan["items"]} if c in rules]
+        # 每台主机只读一次：以前这里为统计达标数又 read_states 了一遍，真机下等于读两遍 SSH
+        host_rules = [rules[c] for c in dict.fromkeys(i["code"] for i in host_plan["items"]) if c in rules]
         read = ex.read_states(row, host_rules)
         findings = []
         for rule in host_rules:
             value = read.values.get(engine.state_key(rule), "unknown")
             item = engine.evaluate(rule, value)
+            if read.errors.get(rule["code"]):
+                item["status"] = "unknown"
+                item["current"] = "读取失败：" + read.errors[rule["code"]]
             plan_item = next((i for i in host_plan["items"] if i["code"] == rule["code"]), None)
             was_executed = (host_plan["asset_id"], rule["code"]) in executed_codes
             item["executed"] = was_executed
-            if item["status"] != "compliant":
+            total += 1
+            if item["status"] == "compliant":
+                compliant += 1
+            else:
                 entry = {
                     "asset_id": host_plan["asset_id"],
                     "hostname": host_plan["hostname"],
@@ -273,18 +302,6 @@ def verify(order_id: str, user: dict) -> dict:
             findings.append(item)
         verified_hosts += 1
         assets_svc.refresh_compliance(row["id"], pack_version, findings, f"VERIFY-{order_id}")
-
-    total = sum(len(h["items"]) for h in plan["hosts"] if h["status"] == "change")
-    compliant = 0
-    for host_plan in plan["hosts"]:
-        if host_plan["status"] != "change":
-            continue
-        row = assets_svc.raw_asset(host_plan["asset_id"])
-        host_rules = [rules[c] for c in {i["code"] for i in host_plan["items"]} if c in rules]
-        read = ex.read_states(row, host_rules)
-        for rule in host_rules:
-            if engine.compare(rule["check"]["kind"], read.values.get(engine.state_key(rule), ""), rule["check"]["expect"]):
-                compliant += 1
 
     if still_bad:
         conclusion = "fail"

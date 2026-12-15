@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import pathlib
 import sys
 
@@ -182,6 +183,218 @@ check("apply 保留其它 sysctl 项", "tcp_syncookies=1" in ex2.files[ssh.SYSCT
 rb2 = ex2.rollback(asset, sysctl_rule, res2.before, res2.rollback_ref)
 check("回滚还原持久化文件原内容", ex2.files[ssh.SYSCTL_PERSIST] == "net.ipv4.tcp_syncookies=1\n" and rb2.ok, str(ex2.files))
 check("回滚后运行时值恢复", ex2.runtime["net.ipv4.ip_forward"] == "1")
+
+
+print("== 比较运算 op ==")
+check("le 数值比较通过", engine.compare("config_value", "90", "90", "le") is True)
+check("le 数值比较失败", engine.compare("config_value", "180", "90", "le") is False)
+check("ge 非数字判不合规", engine.compare("config_value", "missing", "8", "ge") is False)
+check("in 取值集合命中", engine.compare("account_check", "sha512", "sha512,yescrypt", "in") is True)
+check("in 取值集合未命中", engine.compare("account_check", "md5", "sha512,yescrypt", "in") is False)
+check("ne 不等", engine.compare("sysctl", "0", "1", "ne") is True)
+check("file_permission no_more 允许更严格", engine.compare("file_permission", "600", "640", "no_more") is True)
+check("file_permission no_more 拒绝更宽松", engine.compare("file_permission", "644", "640", "no_more") is False)
+check("kernel_module absent=none 合规", engine.compare("kernel_module", "none", "absent") is True)
+check("kernel_module 已加载不合规", engine.compare("kernel_module", "loaded:udf", "absent") is False)
+r_le = rule(kind="config_value", expect="90")
+r_le["check"].update({"param": "PASS_MAX_DAYS", "op": "le", "key": "/etc/login.defs"})
+check("evaluate 按 op 判定", engine.evaluate(r_le, "180")["status"] == "noncompliant"
+      and engine.evaluate(r_le, "60")["status"] == "compliant")
+check("config_value 状态键区分参数",
+      engine.state_key(r_le) != engine.state_key({**r_le, "check": {**r_le["check"], "param": "PASS_MIN_DAYS"}}))
+
+print("== 配置文件改写与解析 ==")
+conf = "# c\nPASS_MAX_DAYS 99999\nPASS_MAX_DAYS 30\n"
+out_conf = ssh.conf_set(conf, "PASS_MAX_DAYS", "90")
+lines = [l for l in out_conf.splitlines() if l.strip()]
+check("conf_set 保留注释并替换首行", lines[1] == "PASS_MAX_DAYS 90" and lines[2].startswith("#"), str(lines))
+check("conf_set 去重后首值生效", ssh.conf_get(out_conf, "PASS_MAX_DAYS") == "90")
+eq = ssh.conf_set("max_log_file = 5\n", "max_log_file", "8", "equals")
+check("conf_set 等号风格", eq.strip() == "max_log_file = 8", eq)
+check("conf_set 新建等号行", ssh.conf_set("", "minlen", "8", "equals").strip() == "minlen = 8")
+check("conf_get 缺失返回 unset", ssh.conf_get("", "minlen") == "unset")
+check("rpm 精确匹配防子串", ssh.parse_rpm_listing("bash-completion;", ["bash"]).startswith("missing"))
+check("rpm 精确命中", ssh.parse_rpm_listing("curl;vim;chrony;", ["curl", "vim"]) == "installed")
+check("哈希算法 sha512", ssh.parse_hash_algo("$6$") == "sha512")
+check("哈希算法 yescrypt", ssh.parse_hash_algo("$y$") == "yescrypt")
+check("哈希算法 md5", ssh.parse_hash_algo("$1$") == "md5")
+check("哈希算法 已锁定", ssh.parse_hash_algo("!") == "locked")
+check("lsmod 解析", ssh.parse_loaded_modules("Module Size Used\nudf 1 0\ncramfs 2 0\n") == {"udf", "cramfs"})
+
+print("== 新规则包与标准映射 ==")
+raw_packs = {p["pack_version"]: p for p in engine.load_pack_files()}
+new_pack = raw_packs.get("rp-2026.12.3")
+check("新规则包存在", new_pack is not None)
+if new_pack:
+    errs = engine.validate_pack(json.loads(json.dumps(new_pack)))
+    check("新规则包通过校验", not errs, "; ".join(errs[:3]))
+    catalog_ids = {s["id"] for s in new_pack["standards"]}
+    check("标准目录覆盖等保/四家云/CIS",
+          {"djbh-2-l3", "aliyun-ecs", "huawei-hss", "ctyun-host", "tencent-cvm", "cis-linux"} <= catalog_ids)
+    rules_new = new_pack["rules"]
+    check("每条规则都带标准映射", all(r.get("standards") for r in rules_new))
+    check("每条规则至少对齐两家云厂商基线",
+          all(sum(1 for x in r["standards"] if x.split("#")[0] in ("aliyun-ecs", "huawei-hss", "ctyun-host", "tencent-cvm")) >= 2
+              for r in rules_new))
+    check("规则数量覆盖完整基线", len(rules_new) >= 50, len(rules_new))
+    check("新检查器 config_value/kernel_module 已出现",
+          any(r["check"]["kind"] == "config_value" for r in rules_new)
+          and any(r["check"]["kind"] == "kernel_module" for r in rules_new))
+
+print("== 蓝图与推荐 ==")
+bps = {b["blueprint_id"]: b for b in (json.loads(p.read_text("utf-8"))
+                                      for p in (ROOT / "rules" / "blueprints").glob("bp-*.json"))}
+check("四家云厂商蓝图齐全", {"bp-aliyun-linux", "bp-huawei-linux", "bp-ctyun-linux", "bp-tencent-cvm"} <= set(bps))
+check("云厂商蓝图均声明对齐标准",
+      all(bps[k].get("aligned_standards") for k in ("bp-aliyun-linux", "bp-huawei-linux", "bp-ctyun-linux", "bp-tencent-cvm")))
+from app.services import blueprints as bp_svc  # noqa: E402
+
+bp_svc.invalidate()
+check("阿里云主机推荐阿里云蓝图",
+      bp_svc.recommend({"compat": "verified", "provider": "aliyun", "environment": "production"}) == "bp-aliyun-linux")
+check("华为云主机推荐华为云蓝图",
+      bp_svc.recommend({"compat": "verified", "provider": "huawei", "environment": "test"}) == "bp-huawei-linux")
+check("天翼云/腾讯云主机推荐各自蓝图",
+      bp_svc.recommend({"compat": "verified", "provider": "ctyun", "environment": "production"}) == "bp-ctyun-linux"
+      and bp_svc.recommend({"compat": "verified", "provider": "tencent", "environment": "production"}) == "bp-tencent-cvm")
+check("云厂商蓝图继承加固基线展开为全量 61 条",
+      all(len(bp_svc.get(k)["rule_codes"]) == len(new_pack["rules"])
+          for k in ("bp-aliyun-linux", "bp-huawei-linux", "bp-ctyun-linux", "bp-tencent-cvm")))
+check("兼容性未验证只推荐只读体检",
+      bp_svc.recommend({"compat": "pending", "provider": "aliyun", "environment": "production"}) == "bp-check-linux")
+
+print("== 校验器拒绝错误包 ==")
+bad_pack = json.loads(json.dumps(new_pack)) if new_pack else None
+if bad_pack:
+    bad_pack["rules"][0]["standards"] = ["unknown-std"]
+    bad_pack["rules"][1]["check"]["op"] = "bogus"
+    be = engine.validate_pack(bad_pack)
+    check("拒绝未声明标准与非法 op", any("未声明的标准" in e for e in be) and any("check.op 非法" in e for e in be), str(be[:3]))
+
+print("== 执行器失败自愈与无操作识别 ==")
+
+
+class FakeSSHD(ssh.SSHExecutor):
+    """模拟远端：文件字典 + 可配置 sshd -T 输出。"""
+
+    def __init__(self, files=None, sshd_out="PermitRootLogin yes\n", has_dropin=False):
+        self.files = dict(files or {})
+        self.sshd_out = sshd_out
+        self.has_dropin = has_dropin
+
+    def _run(self, asset, argv, stdin_text=None, timeout=None):
+        if argv[:2] == ["mkdir", "-p"]:
+            return 0, "", ""
+        if argv[0] == "cat":
+            return (0, self.files[argv[1]], "") if argv[1] in self.files else (1, "", "No such file or directory")
+        if argv[0] == "tee" and stdin_text is not None:
+            self.files[argv[1]] = stdin_text
+            return 0, stdin_text, ""
+        if argv[:2] == ["cp", "-a"]:
+            src, dst = argv[2], argv[3]
+            if src not in self.files:
+                return 1, "", "No such file"
+            self.files[dst] = self.files[src]
+            return 0, "", ""
+        if argv[:2] == ["rm", "-f"]:
+            self.files.pop(argv[2], None)
+            return 0, "", ""
+        if argv[:2] == ["sshd", "-T"]:
+            return 0, self.sshd_out, ""
+        return 127, "", "unsupported in fake"
+
+
+sshd_rule = {
+    "code": "SSH-001", "name": "禁止 root 登录", "check": {"kind": "sshd_config", "key": "PermitRootLogin", "expect": "no"},
+    "remediate": {"action": "set_sshd", "value": "no", "mode": "confirm", "rollback": "auto"},
+}
+# 主配置无 drop-in：写入后回读生效值仍是 yes（被更早设置压过）→ 必须恢复原文件
+orig_main = "PermitRootLogin yes\n"
+exs = FakeSSHD(files={ssh.SSHD_CONFIG: orig_main}, sshd_out="PermitRootLogin yes\n")
+res = exs.apply({"id": "AST-1", "privilege": "none"}, sshd_rule, "yes")
+check("set_sshd 回读不符判失败", res.ok is False and "恢复" in res.detail, res.detail)
+check("set_sshd 失败后不留残留", exs.files[ssh.SSHD_CONFIG] == orig_main, str(exs.files.get(ssh.SSHD_CONFIG)))
+# 写入后回读为 no → 成功
+exs2 = FakeSSHD(files={ssh.SSHD_CONFIG: orig_main}, sshd_out="PermitRootLogin no\n")
+res2 = exs2.apply({"id": "AST-1", "privilege": "none"}, sshd_rule, "yes")
+check("set_sshd 回读一致判成功", res2.ok is True and "PermitRootLogin no" in exs2.files[ssh.SSHD_CONFIG])
+
+
+class FakeServiceSSH(ssh.SSHExecutor):
+    def __init__(self):
+        self.calls = []
+
+    def _unit_exists(self, asset, unit):
+        return False, "not-found"
+
+    def _run(self, asset, argv, stdin_text=None, timeout=None):
+        self.calls.append(argv)
+        return 0, "", ""
+
+
+fs = FakeServiceSSH()
+ds_rule = {"code": "SVC-001", "name": "停用 telnet", "check": {"kind": "service_state", "key": "telnet.socket", "expect": "disabled"},
+           "remediate": {"action": "disable_service", "value": "disabled", "mode": "auto", "rollback": "auto"}}
+dres = fs.apply({"id": "AST-1"}, ds_rule, "disabled")
+check("disable_service 不存在的 unit 记为无操作", dres.ok is True and dres.changed is False, str(dres))
+rb = fs.rollback({"id": "AST-1"}, ds_rule, "not-found", None)
+check("disable_service 无操作回滚不发 systemctl", rb.ok is True and not fs.calls, str(fs.calls))
+
+print("== 报告结果判定 ==")
+from app.services.reports import _item_result  # noqa: E402
+
+auto_item = {"action": "auto", "skipped": False}
+manual_item = {"action": "manual", "skipped": False}
+check("没跑任务写未执行", _item_result({}, auto_item, None) == "未执行")
+check("任务成功才算已执行", _item_result({}, auto_item, {"status": "success"}) == "已执行")
+check("失败且已回滚", _item_result({}, auto_item, {"status": "failed", "rolled_back": True}).startswith("失败（已回滚）"))
+check("人工项不写已执行", _item_result({}, manual_item, {"status": "success"}) == "—")
+
+print("== 两段式主机指纹登记 ==")
+from unittest.mock import patch  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+import tempfile  # noqa: E402
+from app.core import config  # noqa: E402
+
+old_var = config.VAR_DIR
+config.VAR_DIR = pathlib.Path(tempfile.mkdtemp(prefix="chsm-kh-"))
+try:
+    exk = ssh.SSHExecutor()
+    exk._fingerprint = lambda kh: "SHA256:TESTFP"
+    asset_k = {"id": "AST-KH", "management_ip": "10.0.0.9", "ssh_port": 22}
+    with patch.object(ssh.subprocess, "run", return_value=SimpleNamespace(stdout="10.0.0.9 ssh-ed25519 AAAA\n", returncode=0)):
+        r1 = exk.trust_host(asset_k)
+        kh_file = exk._known_hosts(asset_k)
+        check("首次扫描只返回待确认指纹不落盘", r1.get("ok") is True and r1.get("pending") is True
+              and r1.get("fingerprint") == "SHA256:TESTFP" and not kh_file.exists(), str(r1))
+        r2 = exk.trust_host(asset_k, confirm=True, fingerprint="SHA256:WRONG")
+        check("指纹不一致拒绝登记", r2.get("ok") is False and not kh_file.exists(), str(r2))
+        r3 = exk.trust_host(asset_k, confirm=True, fingerprint="SHA256:TESTFP")
+        check("指纹一致才写入 known_hosts", r3.get("ok") is True and r3.get("pending") is False and kh_file.exists(), str(r3))
+finally:
+    config.VAR_DIR = old_var
+
+print("== 报告、幂等键等纯函数 ==")
+from app.services import execution as exec_svc  # noqa: E402
+
+check("幂等键按运行隔离", exec_svc._idem_key("RUN-1", "K") != exec_svc._idem_key("RUN-2", "K"))
+plan2 = {"plan_id": "PL-1", "blueprint_id": "bp", "blueprint_version": "1", "rules_pack_version": "rp",
+         "executor": "simulate", "simulated": True, "hosts": []}
+check("执行通道纳入计划指纹",
+      planner.plan_digest(plan2) != planner.plan_digest({**plan2, "simulated": False}))
+
+print("== Python 3.11 语法兼容 ==")
+import ast  # noqa: E402
+
+bad_files = []
+for p in list(ROOT.rglob("*.py")):
+    if ".git" in p.parts or "__pycache__" in p.parts:
+        continue
+    try:
+        ast.parse(p.read_text(encoding="utf-8"), filename=str(p), feature_version=(3, 11))
+    except SyntaxError as exc:
+        bad_files.append(f"{p.name}:{exc.lineno}")
+check("全部源码兼容 Python 3.11", not bad_files, str(bad_files[:5]))
 
 
 print(f"\n单测结果：{PASS} 通过，{FAIL} 失败")

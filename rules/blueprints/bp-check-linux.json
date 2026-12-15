@@ -1,9 +1,9 @@
 {
   "blueprint_id": "bp-check-linux",
-  "name": "只读体检 · Linux",
-  "version": "2.1.0",
+  "name": "只读体检 · 全量基线检查",
+  "version": "3.0.0",
   "tier": "check",
-  "summary": "只采集、只判定，不写入任何配置。兼容性未验证的系统、生产变更前的评估、以及只想出报告的场合都用这套。",
+  "summary": "只采集、只判定，不写入任何配置。覆盖全量规则（含人工项与禁止自动项），适用于兼容性未验证的主机、生产变更前评估与出报告。",
   "applies_to": [
     "rhel",
     "debian",
@@ -12,14 +12,16 @@
     "suse",
     "other"
   ],
-  "rules_pack": "rp-2026.12.2",
-  "extends": "bp-std-linux",
+  "rules_pack": "rp-2026.12.3",
+  "aligned_standards": [
+    "djbh-2-l3",
+    "cis-linux",
+    "aliyun-ecs",
+    "huawei-hss",
+    "ctyun-host",
+    "tencent-cvm"
+  ],
+  "extends": "bp-hardened-linux",
   "check_only": true,
-  "rule_codes": [
-    "ACCT-003",
-    "SSH-002",
-    "SSH-004",
-    "SYSCTL-002",
-    "LOG-001"
-  ]
+  "rule_codes": []
 }

@@ -42,6 +42,8 @@ PROVIDER_LABEL = {
     "ctyun": "天翼云",
     "idc": "IDC",
     "aliyun": "阿里云",
+    "huawei": "华为云",
+    "tencent": "腾讯云",
     "aws": "AWS",
     "vmware": "VMware",
     "kvm": "KVM",
