@@ -45,6 +45,18 @@ def logout(ctx):
     return {"code": 0, "message": "success", "data": None, "request_id": ctx["rid"], "__cookie__": _cookie(None)}
 
 
+@route("GET", r"/api/v1/auth/demo")
+def demo_accounts(ctx):
+    """演示模式下的账号列表，登录页做一键切换用；非演示模式不返回任何口令。"""
+    if not config.DEMO:
+        return {"enabled": False, "accounts": [], "password": None}
+    accounts = [
+        {"username": u, "display": d, "role": r, "role_label": auth.ROLE_LABEL.get(r, r)}
+        for u, d, r in auth.DEMO_USERS
+    ]
+    return {"enabled": True, "accounts": accounts, "password": config.DEMO_PASSWORD}
+
+
 @route("GET", r"/api/v1/auth/me")
 def me(ctx):
     data = {**auth.public_user(ctx["user"]), "csrf": ctx["session"]["csrf"]}

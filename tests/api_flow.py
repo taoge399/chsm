@@ -122,6 +122,13 @@ def main() -> int:
         st, res = anon.call("GET", "/api/v1/assets")
         check("未登录被拒 401", st == 401, st)
 
+        # 演示账号接口（登录页一键切换用）：仅演示模式返回账号与口令
+        st, res = anon.call("GET", "/api/v1/auth/demo")
+        demo = res.get("data") or {}
+        check("演示账号接口可匿名访问", st == 200 and res.get("code") == 0, res)
+        check("演示账号接口返回 3 个账号与口令",
+              demo.get("enabled") is True and len(demo.get("accounts") or []) == 3 and demo.get("password") == PASSWORD, demo)
+
         # 登录
         ops = Client(base)
         st, res = ops.login("zhangwei")

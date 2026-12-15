@@ -26,9 +26,9 @@ python run.py                     # http://127.0.0.1:8788
 
 ## 界面与主流程
 
-侧边栏 5 项：**首页 / 主机管理 / 体检与修复 / 安全报告 / 设置**。
+侧边栏 5 项：**安全总览 / 主机管理 / 体检与修复 / 安全报告 / 系统设置**。
 
-1. 首页：4 个统计卡 + 5 步工作流程入口 + 风险主机 + 最近操作。
+1. 安全总览：4 个 KPI + 合规环形图与环境分布 + 风险主机 + 5 步工作流程 + 最近操作时间线。
 2. 主机管理：新增、CSV 导入、测试连通、信任主机指纹、删除；可设环境与提权方式（`none`/`sudo`）。
 3. 体检与修复：选一台主机与蓝图 → 一键体检 → 看检查项表 → 每项「修复此项」或「一键修复」→ 复验。
    执行中可急停；任一主机修复失败自动回滚。
@@ -43,7 +43,7 @@ python run.py                     # http://127.0.0.1:8788
 
 ```bash
 python tests/test_units.py        # 38 项纯函数单测（规则比较/文本改写/口令/策略）
-python tests/api_flow.py          # 33 项 HTTP 端到端回归（自起临时服务，跑完整主流程）
+python tests/api_flow.py          # 35 项 HTTP 端到端回归（自起临时服务，跑完整主流程）
 python scripts/chsmctl.py doctor  # 现场自检，每项带处理建议
 python scripts/chsmctl.py backup  # 一致性备份包
 ```
@@ -101,7 +101,7 @@ backend/app/
   services/      assets / blueprints / planner / execution / orders / reports / policy / system
   api/routes.py  全部 REST 路由（只做鉴权与参数校验）
   cli.py         后端运维命令（doctor / rules / user）
-frontend/        免构建原生 JS 单页（5 导航：首页 / 主机管理 / 体检与修复 / 安全报告 / 设置）
+frontend/        免构建原生 JS 单页（5 导航：安全总览 / 主机管理 / 体检与修复 / 安全报告 / 系统设置）
 rules/           packs/（版本化规则包）+ blueprints/（蓝图，只引用规则编号 + overrides）
 deployment/      Dockerfile / docker-compose / nginx
 scripts/         chsmctl.py（现场运维 CLI）、seed_demo.py

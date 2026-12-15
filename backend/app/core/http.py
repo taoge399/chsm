@@ -26,7 +26,7 @@ from .errors import ApiError, E_AUTH, E_FORBIDDEN, E_INTERNAL, E_NOT_FOUND, E_PA
 
 ROUTES: list[tuple[str, re.Pattern, Callable]] = []
 MAX_BODY = 2 * 1024 * 1024
-PUBLIC = {("POST", "/api/v1/auth/login"), ("GET", "/api/v1/health/version")}
+PUBLIC = {("POST", "/api/v1/auth/login"), ("GET", "/api/v1/health/version"), ("GET", "/api/v1/auth/demo")}
 MIME = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",

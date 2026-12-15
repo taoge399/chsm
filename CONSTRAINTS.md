@@ -35,10 +35,10 @@ Last reviewed: 2026-12-15（`slim` 分支：去掉补丁体系与审批后同步
 
 | 指标 | 今天 | 方向 | 判据来源 |
 |---|---|---|---|
-| 可运行断言数 | **71 项**（单测 38 + 端到端 33） | 必须上升，不得下降 | `python tests/test_units.py`、`python tests/api_flow.py` |
+| 可运行断言数 | **73 项**（单测 38 + 端到端 35） | 必须上升，不得下降 | `python tests/test_units.py`、`python tests/api_flow.py` |
 | 现场自检项数 | 10 项 | 不得下降 | `python scripts/chsmctl.py doctor` |
 | 已生效外部门禁数 | 0 / 6 | 不承诺 | — |
-| 前端导航数 | 5（首页 / 主机管理 / 体检与修复 / 安全报告 / 设置） | 保持精简 | `frontend/assets/app.js` |
+| 前端导航数 | 5（安全总览 / 主机管理 / 体检与修复 / 安全报告 / 系统设置） | 保持精简 | `frontend/assets/app.js` |
 
 ## 已知不满足项（写在这里避免被当成"已完成"）
 
