@@ -491,16 +491,27 @@ class SSHExecutor(Executor):
                                 before=current, after=value, rollback_ref=backup)
 
         if action == "set_sysctl":
+            # 持久化文件先备份：回滚时若只还原运行时值，重启后 /etc/sysctl.d/99-chsm.conf
+            # 里的新值会重新生效，等于"回滚了个寂寞"。
+            code, content, _ = self._run(asset, ["cat", SYSCTL_PERSIST], timeout=15)
+            existed = code == 0
+            backup: str | None = None
+            if existed:
+                backup, berr = self._backup_file(asset, SYSCTL_PERSIST, tag)
+                if not backup:
+                    return ActionResult(False, f"备份 {SYSCTL_PERSIST} 失败，已中止变更：{berr}")
             code, _, err = self._run(asset, ["sysctl", "-w", f"{key}={value}"], timeout=20)
             if code != 0:
                 return ActionResult(False, f"运行时参数设置失败：{self._fail_reason(code, err)}")
-            code, content, _ = self._run(asset, ["cat", SYSCTL_PERSIST], timeout=15)
-            persist = sysctl_set_line(content if code == 0 else "", key, value)
+            persist = sysctl_set_line(content if existed else "", key, value)
             code, _, err = self._run(asset, ["tee", SYSCTL_PERSIST], stdin_text=persist, timeout=20)
             if code != 0:
+                # 持久化失败时把运行时值改回去，不把半成品留给主机
+                self._run(asset, ["sysctl", "-w", f"{key}={current}"], timeout=20)
                 return ActionResult(False, f"持久化失败（重启后会丢失）：{self._fail_reason(code, err)}",
-                                    before=current, after=value)
-            return ActionResult(True, f"已设置 {key}={value} 并写入 {SYSCTL_PERSIST}", before=current, after=value)
+                                    before=current, after=value, rollback_ref=backup)
+            return ActionResult(True, f"已设置 {key}={value} 并写入 {SYSCTL_PERSIST}", before=current, after=value,
+                                rollback_ref=backup)
 
         if action == "set_file_mode":
             code, _, err = self._run(asset, ["chmod", value, key], timeout=15)
@@ -607,7 +618,19 @@ class SSHExecutor(Executor):
 
         if action == "set_sysctl":
             code, _, err = self._run(asset, ["sysctl", "-w", f"{key}={before}"], timeout=20)
-            return ActionResult(code == 0, "已恢复原值" if code == 0 else f"回滚失败：{self._fail_reason(code, err)}", after=before)
+            if code != 0:
+                return ActionResult(False, f"回滚运行时参数失败：{self._fail_reason(code, err)}", after=before)
+            if ref:
+                code, _, err = self._run(asset, ["cp", "-a", ref, SYSCTL_PERSIST], timeout=20)
+                if code != 0:
+                    return ActionResult(False, f"运行时已恢复，但 {SYSCTL_PERSIST} 还原失败：{self._fail_reason(code, err)}",
+                                        after=before)
+                return ActionResult(True, f"已恢复原值，并从备份 {ref} 还原 {SYSCTL_PERSIST}", after=before)
+            code, _, err = self._run(asset, ["rm", "-f", SYSCTL_PERSIST], timeout=15)
+            if code != 0:
+                return ActionResult(False, f"运行时已恢复，但删除新建的 {SYSCTL_PERSIST} 失败：{self._fail_reason(code, err)}",
+                                    after=before)
+            return ActionResult(True, f"已恢复原值并删除平台新建的 {SYSCTL_PERSIST}", after=before)
 
         if action == "set_file_mode":
             code, _, err = self._run(asset, ["chmod", before, key], timeout=15)

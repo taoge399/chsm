@@ -6,8 +6,8 @@ Last reviewed: 2026-12-15（`slim` 分支：去掉补丁体系与审批后同步
 > 随补丁体系一并移除；第 1~6 条依赖外部工具链（tsc/mypy/ruff/gitleaks/osv-scanner/semgrep），
 > 本仓库坚持零第三方依赖，未引入，全部未生效。
 >
-> 当前真正可复跑的下限是两套回归：`python tests/test_units.py`（38 项纯函数断言）
-> 与 `python tests/api_flow.py`（33 项端到端断言，自起临时服务跑完整主流程），
+> 当前真正可复跑的下限是两套回归：`python tests/test_units.py`（47 项纯函数断言）
+> 与 `python tests/api_flow.py`（35 项端到端断言，自起临时服务跑完整主流程），
 > 外加 `python scripts/chsmctl.py doctor`（10 项现场自检）。有数字却没有可复跑命令 = 愿望，不是约束。
 
 ## Floor（始终强制，无需额外工具）
@@ -35,7 +35,7 @@ Last reviewed: 2026-12-15（`slim` 分支：去掉补丁体系与审批后同步
 
 | 指标 | 今天 | 方向 | 判据来源 |
 |---|---|---|---|
-| 可运行断言数 | **73 项**（单测 38 + 端到端 35） | 必须上升，不得下降 | `python tests/test_units.py`、`python tests/api_flow.py` |
+| 可运行断言数 | **82 项**（单测 47 + 端到端 35） | 必须上升，不得下降 | `python tests/test_units.py`、`python tests/api_flow.py` |
 | 现场自检项数 | 10 项 | 不得下降 | `python scripts/chsmctl.py doctor` |
 | 已生效外部门禁数 | 0 / 6 | 不承诺 | — |
 | 前端导航数 | 5（安全总览 / 主机管理 / 体检与修复 / 安全报告 / 系统设置） | 保持精简 | `frontend/assets/app.js` |

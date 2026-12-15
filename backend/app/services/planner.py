@@ -38,6 +38,16 @@ def _mode_to_action(mode: str) -> str:
     return mode if mode in ACTION_LABEL else "check"
 
 
+def rules_for_asset(rules: list[dict], os_family: str) -> list[dict]:
+    """只保留适用于该系统族的规则。
+
+    蓝图会把所有规则编号都列出来（例如同时含 firewalld 的 FW-001 与 ufw 的 FW-002），
+    扩展开后必须按资产 os_family 过滤：否则 Ubuntu 上会读到 rhel 专属的 firewalld，
+    并被「一键修复」当成可执行项，最终因未安装 firewalld 而整机回滚。
+    """
+    return [r for r in rules if os_family in r.get("applies_to", [])]
+
+
 def precheck(order: dict, actor: str) -> dict:
     due = _order_assets(order)
     if not due:
@@ -71,12 +81,15 @@ def precheck(order: dict, actor: str) -> dict:
         if row["lifecycle"] == "eol" and row["compat"] != "eol":
             warnings.append(f"{row['os_name']} {row['os_version']} 生命周期已结束")
 
+        # 只对适用于该系统族的规则做检查与判定：Firewalld 只属于 RHEL 系，
+        # 在 Ubuntu 上既读不到也不该去启（否则一键修复会因未安装 firewalld 整机回滚）。
+        host_rules = rules_for_asset(rules, row["os_family"])
         states: dict[str, str] = {}
         findings: list[dict] = []
         if probe.reachable:
-            read = ex.read_states(dict(row), rules)
+            read = ex.read_states(dict(row), host_rules)
             states = read.values
-            for rule in rules:
+            for rule in host_rules:
                 value = read.values.get(engine.state_key(rule), "unknown")
                 item = engine.evaluate(rule, value)
                 if read.errors.get(rule["code"]):

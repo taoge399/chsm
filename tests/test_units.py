@@ -114,5 +114,75 @@ check("指纹稳定", d1 == planner.plan_digest(plan))
 plan["hosts"][0]["items"][0]["skipped"] = True
 check("改动后指纹变化", d1 != planner.plan_digest(plan))
 
+print("== 规则按系统族过滤 ==")
+mixed = [
+    {"code": "FW-001", "applies_to": ["rhel", "openeuler", "kylin"]},
+    {"code": "FW-002", "applies_to": ["debian"]},
+    {"code": "SSH-001", "applies_to": ["rhel", "debian"]},
+]
+codes_ubuntu = sorted(r["code"] for r in planner.rules_for_asset(mixed, "debian"))
+check("Ubuntu 不包含 firewalld 规则", codes_ubuntu == ["FW-002", "SSH-001"], str(codes_ubuntu))
+codes_rhel = sorted(r["code"] for r in planner.rules_for_asset(mixed, "rhel"))
+check("RHEL 不包含 ufw 规则", codes_rhel == ["FW-001", "SSH-001"], str(codes_rhel))
+
+
+print("== sysctl 回滚必须还原持久化文件 ==")
+
+
+class FakeSSH(ssh.SSHExecutor):
+    """用内存字典模拟远端：只实现 set_sysctl 用到的 cat/tee/cp/rm/mkdir/sysctl。"""
+
+    def __init__(self, files=None, runtime=None):
+        self.files = dict(files or {})
+        self.runtime = dict(runtime or {})
+
+    def _run(self, asset, argv, stdin_text=None, timeout=None):
+        if argv[:2] == ["mkdir", "-p"]:
+            return 0, "", ""
+        if argv[0] == "cat":
+            if argv[1] in self.files:
+                return 0, self.files[argv[1]], ""
+            return 1, "", "No such file or directory"
+        if argv[0] == "tee" and stdin_text is not None:
+            self.files[argv[1]] = stdin_text
+            return 0, stdin_text, ""
+        if argv[:2] == ["cp", "-a"]:
+            src, dst = argv[2], argv[3]
+            if src not in self.files:
+                return 1, "", "No such file"
+            self.files[dst] = self.files[src]
+            return 0, "", ""
+        if argv[:2] == ["rm", "-f"]:
+            self.files.pop(argv[2], None)
+            return 0, "", ""
+        if argv[:2] == ["sysctl", "-w"]:
+            k, _, v = argv[2].partition("=")
+            self.runtime[k] = v
+            return 0, f"{k} = {v}", ""
+        return 127, "", "unsupported in fake"
+
+
+sysctl_rule = {
+    "code": "SYSCTL-001", "name": "IP 转发", "check": {"kind": "sysctl", "key": "net.ipv4.ip_forward", "expect": "0"},
+    "remediate": {"action": "set_sysctl", "value": "0", "mode": "auto", "rollback": "auto"},
+}
+asset = {"id": "AST-1", "privilege": "none"}
+# 场景 1：持久化文件原先不存在 → 回滚应删除它，不能留下新值等重启后生效
+ex = FakeSSH(files={}, runtime={"net.ipv4.ip_forward": "1"})
+res = ex.apply(asset, sysctl_rule, "1")
+check("apply 写入运行时与持久化文件", res.ok and ex.files.get(ssh.SYSCTL_PERSIST, "").count("ip_forward=0") == 1, str(ex.files))
+check("新建文件时 rollback_ref 为空", res.rollback_ref is None, str(res.rollback_ref))
+rb = ex.rollback(asset, sysctl_rule, res.before, res.rollback_ref)
+check("回滚恢复运行时值", ex.runtime["net.ipv4.ip_forward"] == "1", str(ex.runtime))
+check("回滚删除新建的持久化文件", ssh.SYSCTL_PERSIST not in ex.files and rb.ok, str(ex.files))
+# 场景 2：持久化文件原先存在 → 回滚应恢复原内容
+ex2 = FakeSSH(files={ssh.SYSCTL_PERSIST: "net.ipv4.tcp_syncookies=1\n"}, runtime={"net.ipv4.ip_forward": "1"})
+res2 = ex2.apply(asset, sysctl_rule, "1")
+check("apply 保留其它 sysctl 项", "tcp_syncookies=1" in ex2.files[ssh.SYSCTL_PERSIST] and "ip_forward=0" in ex2.files[ssh.SYSCTL_PERSIST])
+rb2 = ex2.rollback(asset, sysctl_rule, res2.before, res2.rollback_ref)
+check("回滚还原持久化文件原内容", ex2.files[ssh.SYSCTL_PERSIST] == "net.ipv4.tcp_syncookies=1\n" and rb2.ok, str(ex2.files))
+check("回滚后运行时值恢复", ex2.runtime["net.ipv4.ip_forward"] == "1")
+
+
 print(f"\n单测结果：{PASS} 通过，{FAIL} 失败")
 sys.exit(1 if FAIL else 0)

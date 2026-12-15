@@ -97,3 +97,30 @@ CHSM_EXECUTOR=ssh CHSM_DEMO=1 python run.py 8788
 | 平台主机指纹 | 目标机 `~/.ssh/known_hosts`（平台侧 `var/known_hosts/`） | 平台解除纳管即可 |
 
 主配置 `/etc/ssh/sshd_config` **未被修改**。
+
+## 7. 第二轮复测（2026-12-15，slim 分支）
+
+同一台 Ubuntu 26.04.1 目标机、`CHSM_EXECUTOR=ssh`、普通账号 + `sudo -n`、`bp-std-linux`，按精简后的主流程
+（选主机 → 体检 → 一键修复 → 复验 → 报告）跑通并计时：
+
+| 步骤 | 耗时 | 结果 |
+|---|---|---|
+| 登记主机指纹（ssh-keyscan） | 0.2s | 3 个主机密钥登记成功 |
+| 连通测试（probe） | 0.3s | 识别为 Ubuntu 26.04.1 |
+| 一键体检（12 条适用于 debian 的规则） | 3.4s | 7 合规 / 1 自动 / 1 确认 / 2 人工 / 1 禁止 |
+| 一键修复（确认项 + 自动项，含快照/校验/重载/探测） | 4.2s | 成功，2 项变更 |
+| 复验 | 6.4s | `still_bad=0`，遗留 3 项为人工/禁止项 |
+| 导出报告 JSON / Markdown | 0.15s | 正常 |
+
+复测暴露并已修复的两个缺陷（详见 `CHANGELOG` 2026-12-15 段）：
+
+1. **规则未按系统族过滤**：蓝图展开后 Ubuntu 也带上了 RHEL 专属的 `FW-001`（firewalld），
+   被「一键修复」执行时因未安装 firewalld 失败，整机回滚（首次运行 5.2s 失败并回滚）。
+   修复：`planner.precheck` 按 `os_family` 过滤规则。
+2. **sysctl 回滚不还原持久化文件**：回滚后运行时 `ip_forward` 已恢复为 1，但
+   `/etc/sysctl.d/99-chsm.conf` 仍留着 `ip_forward=0`，重启后会重新生效。
+   修复：应用前备份持久化文件，回滚时还原或删除平台新建的文件（单测用内存假远端覆盖该路径；
+   本轮未在真机上再次触发失败回滚来复验这一条）。
+
+收尾：两次运行对目标机做的变更（`99-chsm.conf`、`00-chsm.conf` 的 `PermitRootLogin` 行、`ip_forward`）
+已按备份恢复为复测前状态，SSH 登录与 `sudo -n` 正常。

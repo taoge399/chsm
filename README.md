@@ -42,7 +42,7 @@ python run.py                     # http://127.0.0.1:8788
 ## 测试与自检
 
 ```bash
-python tests/test_units.py        # 38 项纯函数单测（规则比较/文本改写/口令/策略）
+python tests/test_units.py        # 47 项纯函数单测（规则比较/文本改写/口令/策略/sysctl 回滚）
 python tests/api_flow.py          # 35 项 HTTP 端到端回归（自起临时服务，跑完整主流程）
 python scripts/chsmctl.py doctor  # 现场自检，每项带处理建议
 python scripts/chsmctl.py backup  # 一致性备份包
