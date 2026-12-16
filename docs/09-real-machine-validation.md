@@ -160,3 +160,31 @@ enabled。CentOS 8 首次失败的回滚经核对：基线文件哈希全部与�
 收尾：两台 `/var/backups/chsm*` 已清理，临时验证公钥从 `/root/.ssh/authorized_keys` 移除（口令
 登录仍正常），`/etc/login.defs` 与 `/etc/ssh/sshd_config` 的 md5 与测试前一致，`firewalld` 回到
 inactive，平台侧临时 `known_hosts` 与 `~/.ssh/config` 条目已删除。
+
+## 9. 第四轮复测：Ubuntu 22.04 与 openEuler 22.03（2026-12-16）
+
+两台主机更换系统后复跑同一流程（`CHSM_EXECUTOR=ssh`、root 账号直接登录、`privilege=none`），
+本轮**未暴露新代码缺陷**，一次通过：
+
+| 主机 | 当前系统 | 只读体检 | 一键修复 `bp-std-linux` | 复验 |
+|---|---|---|---|---|
+| `106.227.90.146` | Ubuntu 22.04.5 LTS（systemd 249、OpenSSH 8.9p1，`sshd_config.d` 有 `00-ctims.conf`/`50-cloud-init.conf`） | `bp-hardened-linux` 59 条适用，15.0s：30 合规 / 17 变更（8 确认 + 9 自动）/ 9 人工 / 2 检查 / 1 禁止 | 6 项（ACCT-009/011、SSH-002/004/007、PKG-001），15.3s 成功 | 6.4s，`still_bad=0`，达标 19/24，遗留 5 项均为人工/禁止 |
+| `106.227.89.110` | openEuler 22.03 LTS-SP3（systemd 249、OpenSSH 8.8p1、内核 5.10，`sshd_config.d` 有 `00-ctims.conf`，SELinux Disabled） | `bp-ctyun-linux` 58 条适用，14.1s：41 合规 / 10 变更（5 确认 + 5 自动）/ 5 人工 / 1 检查 / 1 禁止 | 4 项（ACCT-009、SSH-002、SSH-004、FW-001），8.0s 成功 | 5.1s，`still_bad=0`，达标 21/24，遗留 `SSH-001`/`MNT-001` 人工、`KERN-001` 禁止 |
+
+实测生效与细节：
+
+- Ubuntu 22.04：`00-chsm.conf` 字母序在 `00-ctims.conf` 之前，sshd 先出现者生效，`sshd -T`
+  确认 `passwordauthentication no`、`maxauthtries 4`、`x11forwarding no`；`PASS_MAX_DAYS` 改为 90
+  且保留原 Tab 与 CRLF；**`PKG-001` 自动装包首次真机验证**：`apt-get install -y chrony` 成功
+  （同时系统自带的 `systemd-timesyncd` 被 chrony 替代，这是 Ubuntu 包依赖行为，非工具改动）；
+  `/etc/security/pwquality.conf` 原不存在，`set_config` 新建 `minlen = 8`。
+- openEuler 22.03：`sshd -T` 确认 `passwordauthentication no`、`maxauthtries 4`；`PASS_MAX_DAYS 90`
+  保留 Tab；`firewalld` 启用前先手工启动并验证新 SSH 连接仍可登录，再恢复交给平台执行，最终
+  active+enabled，SSH 管理通道正常。
+- openEuler 的 `/etc/shadow`、`/etc/gshadow` 权限为 `000`（比 640 更严），`file_permission` 的
+  `no_more` 数值比较判为合规，读数显示为 `0`。
+- `KERN-001` 两台均为 `unknown`（未安装 kernel 更新检查工具/无数据），按规则禁止自动处理。
+
+收尾：两台均按备份恢复基线（`login.defs`、`sshd_config` md5 与测试前一致，`00-chsm.conf`、
+新建的 `pwquality.conf` 已删，Ubuntu 卸载 chrony 并装回 `systemd-timesyncd`，openEuler `firewalld`
+回到 inactive+disabled），`/var/backups/chsm` 与 `/root/.ssh/authorized_keys` 清理完毕，口令登录复核正常。

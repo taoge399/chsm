@@ -217,8 +217,13 @@
   识别失败、rpm 虚拟提供（`vim` 由 `vim-enhanced` 提供）误报缺失、`pwquality.conf` 全注释
   （`unset`）被判未知、root 账号接入时下发 `PermitRootLogin no` 的防锁死降级、`trust-host`
   多次扫描指纹不一致（ssh-keyscan 多密钥顺序不固定）。详见 `docs/09` §8。
+- **真机复核（Ubuntu 22.04.5 LTS、openEuler 22.03 LTS-SP3，root 账号）**：`bp-hardened-linux`/
+  `bp-ctyun-linux` 只读体检 15.0s / 14.1s；`bp-std-linux` 一键修复 15.3s / 8.0s 成功、复验
+  `still_bad=0`；`install_packages` 的 `apt-get` 路径（安装 `chrony`）与 `firewalld` 启用（openEuler，
+  启用前已手工确认 SSH 可达）首次真机通过；`00-chsm.conf` 与云镜像 `00-ctims.conf` 并存时确认
+  先出现者生效（`sshd -T` 为 `passwordauthentication no`）。详见 `docs/09` §9。
 - **`disable_module`（写 `/etc/modprobe.d/chsm-disable.conf` 并 `modprobe -r`）尚未真机触发**：
-  三台目标机都没有已加载的无用文件系统模块（`MOD-001` 直接合规），目前仍只有单测与仿真覆盖。
+  五台次目标机都没有已加载的无用文件系统模块（`MOD-001` 直接合规），目前仍只有单测与仿真覆盖。
 - 真机未安装 `auditd` / `rsyslog` 时，`LOG-001` / `LOG-002`（`service_state=not-found`）在计划阶段
   降级为人工处理，不会被选入一键修复（避免执行器拒绝后整机回滚）；`/etc/audit/auditd.conf` 这类
   配置与目录都不存在的项标为 `missing-dir`，只提示不自动新建孤立配置。

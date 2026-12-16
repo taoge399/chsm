@@ -4,6 +4,22 @@
 
 版本遵循 SemVer，来源为签名 tag；格式参考 Keep a Changelog。
 
+## [真机复核（Ubuntu 22.04 / openEuler 22.03） 2026-12-16]
+
+同一批主机更换系统后复跑标准流程，未暴露新问题：
+
+### Verified
+
+- **Ubuntu 22.04.5 LTS**（systemd 249、OpenSSH 8.9p1）：`bp-hardened-linux` 59 条 15.0s；
+  `bp-std-linux` 一键修复 6 项 15.3s 成功、复验 `still_bad=0`、达标 19/24。`00-chsm.conf` 在
+  `00-ctims.conf`/`50-cloud-init.conf` 之前按"先出现者生效"正确压掉 `PasswordAuthentication yes`；
+  `PASS_MAX_DAYS` 90 保留 Tab/CRLF；**`install_packages`（apt-get）首次真机验证**（装 `chrony`）；
+  `set_config` 新建 `pwquality.conf`。
+- **openEuler 22.03 LTS-SP3**（systemd 249、OpenSSH 8.8p1、SELinux Disabled）：`bp-ctyun-linux`
+  58 条 14.1s；`bp-std-linux` 一键修复 4 项（ACCT-009、SSH-002/004、FW-001）8.0s 成功、复验
+  `still_bad=0`、达标 21/24；`firewalld` 启用前手工验证过 SSH 可达。
+- 两台测试后均已恢复基线并移除临时验证公钥，口令登录正常。
+
 ## [真机复核与修复（RHEL 系） 2026-12-16]
 
 在 CentOS Linux 8（`106.227.90.146`）与 CTyunOS 4 25.07（`106.227.89.110`）两台真机（SSH 通道，
