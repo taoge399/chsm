@@ -38,6 +38,20 @@ def _mode_to_action(mode: str) -> str:
     return mode if mode in ACTION_LABEL else "check"
 
 
+def _downgrade_unfixable(finding: dict, action: str, rem: dict) -> tuple[str, str]:
+    """把「选了也必然失败」的修复降级为人工处理，返回 (动作, 附加说明)。
+
+    典型场景：目标机没装 auditd / rsyslog（service_state=not-found）却要求启用服务。
+    执行器会明确拒绝（不假装成功），但若一键修复把它算进可自动项，执行失败会触发
+    整机回滚，把其余本来能修的项也一起退回去。这类项应在计划阶段就标成人工处理。
+    """
+    if (action in ("auto", "confirm")
+            and finding.get("value") == "not-found"
+            and rem.get("action") in ("enable_service", "enable_firewall")):
+        return "manual", "目标机未安装该服务，需先安装对应软件包后再启用。"
+    return action, ""
+
+
 def rules_for_asset(rules: list[dict], os_family: str) -> list[dict]:
     """只保留适用于该系统族的规则。
 
@@ -216,6 +230,7 @@ def build_plan(order: dict, actor: str) -> dict:
             rule = rules.get(finding["code"], {})
             rem = rule.get("remediate") or {}
             mode = finding["mode"]
+            note_extra = ""
             if finding["status"] == "compliant":
                 action = "compliant"
                 stats["compliant"] += 1
@@ -235,6 +250,7 @@ def build_plan(order: dict, actor: str) -> dict:
                     stats["check_only"] += 1
             else:
                 action = _mode_to_action(mode)
+                action, note_extra = _downgrade_unfixable(finding, action, rem)
                 if action in ("auto", "confirm"):
                     stats["changes"] += 1
                     stats["automated"] += 1
@@ -264,7 +280,7 @@ def build_plan(order: dict, actor: str) -> dict:
                     "action_label": ACTION_LABEL.get(action, action),
                     "requires_restart": finding["requires_restart"],
                     "rollback": finding["rollback"],
-                    "note": finding["note"],
+                    "note": (finding["note"] + (" " + note_extra if note_extra else "")).strip(),
                     "standards": engine.format_standards(finding.get("standards"), catalog),
                     "rationale": finding.get("rationale") or "",
                     "skipped": False,

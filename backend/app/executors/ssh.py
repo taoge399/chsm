@@ -198,13 +198,23 @@ def conf_set(content: str, param: str, value: str, sep: str = "space") -> str:
     习惯用等号；已有行沿用其原有分隔符，尽量少改动客户文件格式。
     """
     default_sep = " = " if sep == "equals" else " "
+
+    def _rewrite(line: str) -> str:
+        # 沿用原行的缩进与分隔符（login.defs 用 Tab，auditd.conf 用 " = "），只换值
+        raw = line.rstrip("\r")
+        stripped = raw.lstrip()
+        lead = raw[: len(raw) - len(stripped)]
+        m = re.match(r"^([^=\s]+)(\s*=\s*|\s+)", stripped)
+        used_sep = m.group(2) if m else default_sep
+        return f"{lead}{param}{used_sep}{value}"
+
     out: list[str] = []
     replaced = False
     for line in content.splitlines():
-        key, _, used = _conf_parts(line)
+        key, _, _ = _conf_parts(line)
         if key is not None and key.lower() == param.lower():
             if not replaced:
-                out.append(f"{param}{used if '=' in line else default_sep}{value}")
+                out.append(_rewrite(line))
                 replaced = True
             else:
                 out.append(f"# {line}  # chsm: 重复项，首行生效，本行已失效")
@@ -466,7 +476,10 @@ class SSHExecutor(Executor):
         if kind == "file_permission":
             code, out, err = self._run(asset, ["stat", "-c", "%a", key], timeout=15)
             if code != 0:
-                return "missing", self._fail_reason(code, err)
+                if self._is_missing(err):
+                    # 文件不存在是确定状态（如未安装 cron 时的 /etc/crontab），不是读取失败
+                    return "missing", ""
+                return "unknown", self._fail_reason(code, err)
             return out.strip(), ""
 
         if kind == "service_state":
@@ -531,6 +544,12 @@ class SSHExecutor(Executor):
             exists, content, err = self._read_file(asset, key, cache)
             if not exists:
                 if self._is_missing(err):
+                    parent = key.rsplit("/", 1)[0] or "/"
+                    code, _, _ = self._run(asset, ["test", "-d", parent], timeout=10)
+                    if code != 0:
+                        # 目录都不存在（如未装 auditd 时的 /etc/audit/auditd.conf）：
+                        # 新建一个孤立配置文件不能带来任何加固效果，只提示不修复
+                        return "missing-dir", ""
                     return "missing", ""
                 return "unknown", self._fail_reason(1, err)
             return conf_get(content, param), ""
@@ -575,7 +594,10 @@ class SSHExecutor(Executor):
         if kind == "mount_option":
             code, out, err = self._run(asset, ["findmnt", "-no", "OPTIONS", key], timeout=15)
             if code != 0:
-                return "unmounted", self._fail_reason(code, err)
+                if code == 1:
+                    # findmnt 返回 1 = 该挂载点不存在（如未单独挂载的 /var/tmp），是确定状态
+                    return "unmounted", ""
+                return "unknown", self._fail_reason(code, err)
             return out.strip(), ""
 
         if kind == "timezone":

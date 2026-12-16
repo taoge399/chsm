@@ -67,7 +67,18 @@ class SimulateExecutor(Executor):
 
     def apply(self, asset: dict, rule: dict, current: str) -> ActionResult:
         key = engine.state_key(rule)
-        target = str(rule["check"]["expect"])
+        check = rule["check"]
+        op = check.get("op", "eq")
+        target = str(check["expect"])
+        # 修复后的值必须真的满足本规则的判定：`op=in` 的 expect 是候选集合
+        # （如 "INFO,VERBOSE"），直接写入集合字符串反而判为不合规。
+        if not engine.compare(check["kind"], target, check["expect"], op):
+            rem = rule.get("remediate") or {}
+            cand = str(rem.get("value") or "")
+            if cand and engine.compare(check["kind"], cand, check["expect"], op):
+                target = cand
+            elif op in ("in", "not_in"):
+                target = check["expect"].split(",")[0].strip()
         set_state(asset["id"], key, target)
         return ActionResult(
             True,

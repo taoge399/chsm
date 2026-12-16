@@ -381,6 +381,10 @@ def _num(value: str) -> float | None:
 def compare(kind: str, value: str, expect: str, op: str = "eq") -> bool:
     v, e = _norm(value), _norm(expect)
     op = (op or "eq").lower()
+    # 受检文件不存在（如未安装 cron 时的 /etc/crontab）：没有可加固对象，
+    # 按"不适用"视为合规，不能判不合规再去 chmod 一个不存在的文件。
+    if kind == "file_permission" and v == "missing":
+        return True
     if op == "ne":
         return v != e
     if op in ("le", "ge", "lt", "gt"):
@@ -435,7 +439,9 @@ def display_target(rule: dict) -> str:
     return tpl.format(key=check.get("key", ""), value=check.get("expect", ""), expect=check.get("expect", ""))
 
 
-UNKNOWN_VALUES = {"unknown", "unset", ""}
+# missing-dir：配置文件与其所在目录都不存在（如未装 auditd 时的 /etc/audit/auditd.conf），
+# 不能靠新建文件假装"已配置"，按未知处理、只提示不自动修复。
+UNKNOWN_VALUES = {"unknown", "unset", "", "missing-dir"}
 
 
 def evaluate(rule: dict, value: str) -> dict:

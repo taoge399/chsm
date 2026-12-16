@@ -4,10 +4,45 @@
 
 版本遵循 SemVer，来源为签名 tag；格式参考 Keep a Changelog。
 
+## [真机复核与修复 2026-12-16]
+
+在 Ubuntu 26.04.1 真机（SSH 通道，普通账号 + `sudo -n`）上复核 `rp-2026.12.3` 的 61 条规则与全部新增
+检查器/动作，并修复暴露的问题。目标机验证后已恢复原状（文件哈希与测试前一致）。
+
+### Fixed
+
+- **仿真修复在 `op=in` 规则上修完仍不合规**（如 SSH-011 LogLevel）：`simulate.apply` 直接写入
+  `check.expect` 的集合字符串 `"INFO,VERBOSE"`，不满足规则自身判定。改为优先取满足判定的
+  `remediate.value`，没有则取集合首个候选。
+- **未安装的服务被算进一键修复，导致整机失败回滚**（如 Ubuntu 默认未装 `auditd` / `rsyslog` 时的
+  LOG-001 / LOG-002）：计划阶段把 `service_state=not-found` 的 `enable_service` / `enable_firewall`
+  项降级为 `manual` 并附说明；执行器仍保留"未安装则拒绝执行"的兜底。
+- **缺失/未挂载状态被显示成「读取失败」**：`read_states` 不再用 `unknown` 覆盖确定状态——文件不存在
+  返回 `missing`（文件权限类规则按"不适用"视为合规，如未装 cron 的 `/etc/crontab`）；挂载点不存在
+  返回 `unmounted`（如未单独挂载的 `/var/tmp`）；配置文件与所在目录都不存在返回 `missing-dir`
+  （如未装 auditd 的 `/etc/audit/auditd.conf`），按未知处理、只提示不自动新建孤立配置。
+- **`set_config` 改写已有配置行时丢失原分隔符**：`PASS_MAX_DAYS<Tab>99999` 被改成空格；改为沿用
+  原行缩进与分隔符（Tab / ` = `）。
+- **失败任务残留「等待中」步骤、回滚详情缺分隔**：失败后后续 pending 步骤标为 skipped；回滚详情用
+  「；」连接。
+
+### Verified
+
+- 只读体检：`bp-std-linux` 24 条适用规则 7.4s；`bp-hardened-linux` 59 条适用规则 14.9s；
+  `config_value`、`kernel_module` 真机读数正常。
+- `set_config` 真机实测：`/etc/login.defs` `PASS_MAX_DAYS` 99999 → 90（保留 Tab），新建
+  `/etc/security/pwquality.conf` `minlen = 8`。
+- 一键修复（`bp-std-linux` 全部 6 项 auto/confirm 项：ACCT-009/011、SSH-002/004/007、SYSCTL-001）
+  12.4s 成功（含 sshd drop-in 回读、sysctl 持久化、通道探测），复验 5.8s、`still_bad=0`、达标 20/24，
+  遗留 4 项均为人工/禁止项；随后按测试前备份恢复并校验哈希。
+- `disable_module` 未在真机触发（目标机无已加载的无用文件系统模块，MOD-001 直接合规），仍只有
+  单测与仿真覆盖。
+- 单测 119 项（新增 18 项：缺失状态 10、未安装服务降级 4、仿真 op=in 3、Tab 保留 1）+ 端到端 64 项全绿。
+
 ## [基线规范化与护栏加固 2026-12-15]
 
 按「主流云厂商主机安全基线 + 等保 2.0 三级 + CIS Linux Benchmark」重做基线规则与蓝图，并修复
-上一轮审查列出的权限绕过、护栏缺陷、一致性与体验问题。新增测试全部通过：单测 101 项、端到端 64 项。
+上一轮审查列出的权限绕过、护栏缺陷、一致性与体验问题。新增测试全部通过：单测 119 项、端到端 64 项。
 
 ### Added
 

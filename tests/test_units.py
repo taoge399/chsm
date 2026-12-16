@@ -210,6 +210,8 @@ lines = [l for l in out_conf.splitlines() if l.strip()]
 check("conf_set 保留注释并替换首行", lines[1] == "PASS_MAX_DAYS 90" and lines[2].startswith("#"), str(lines))
 check("conf_set 去重后首值生效", ssh.conf_get(out_conf, "PASS_MAX_DAYS") == "90")
 eq = ssh.conf_set("max_log_file = 5\n", "max_log_file", "8", "equals")
+check("conf_set 保留原行 Tab 分隔符", ssh.conf_set("PASS_MAX_DAYS\t99999\n", "PASS_MAX_DAYS", "90").splitlines()[0] == "PASS_MAX_DAYS\t90",
+      repr(ssh.conf_set("PASS_MAX_DAYS\t99999\n", "PASS_MAX_DAYS", "90").splitlines()[0]))
 check("conf_set 等号风格", eq.strip() == "max_log_file = 8", eq)
 check("conf_set 新建等号行", ssh.conf_set("", "minlen", "8", "equals").strip() == "minlen = 8")
 check("conf_get 缺失返回 unset", ssh.conf_get("", "minlen") == "unset")
@@ -339,6 +341,95 @@ dres = fs.apply({"id": "AST-1"}, ds_rule, "disabled")
 check("disable_service 不存在的 unit 记为无操作", dres.ok is True and dres.changed is False, str(dres))
 rb = fs.rollback({"id": "AST-1"}, ds_rule, "not-found", None)
 check("disable_service 无操作回滚不发 systemctl", rb.ok is True and not fs.calls, str(fs.calls))
+
+print("== 状态读取：缺失/未挂载不是读取失败 ==")
+
+
+class FakeReadSSH(ssh.SSHExecutor):
+    def __init__(self, replies):
+        self.replies = replies
+
+    def _run(self, asset, argv, stdin_text=None, timeout=None):
+        for k, res in self.replies.items():
+            if tuple(argv[:len(k)]) == k:
+                return res
+        return 127, "", "unsupported in fake"
+
+
+fp_rule = {"code": "LOG-005", "name": "cron 配置权限", "category": "account", "category_label": "账户",
+           "severity": "medium",
+           "check": {"kind": "file_permission", "key": "/etc/crontab", "expect": "600", "op": "no_more",
+                     "display": "/etc/crontab 权限 {value}", "target_display": "/etc/crontab 权限不宽于 600"},
+           "remediate": {"action": "set_file_mode", "value": "600", "mode": "confirm", "rollback": "auto"}}
+auditd_rule = {"code": "LOG-003", "name": "审计日志上限", "category": "audit", "category_label": "日志",
+               "severity": "low",
+               "check": {"kind": "config_value", "key": "/etc/audit/auditd.conf", "param": "max_log_file",
+                         "expect": "8", "op": "ge",
+                         "display": "max_log_file = {value}", "target_display": "max_log_file ≥ 8"},
+               "remediate": {"action": "set_config", "value": "8", "mode": "confirm", "rollback": "auto"}}
+pwq_rule = {"code": "ACCT-011", "name": "口令复杂度", "category": "account", "category_label": "账户",
+            "severity": "medium",
+            "check": {"kind": "config_value", "key": "/etc/security/pwquality.conf", "param": "minlen",
+                      "expect": "8", "op": "ge",
+                      "display": "pwquality minlen = {value}", "target_display": "pwquality minlen ≥ 8"},
+            "remediate": {"action": "set_config", "value": "8", "mode": "confirm", "rollback": "auto"}}
+mnt_rule = {"code": "MNT-002", "name": "/var/tmp 挂载加固", "category": "filesystem", "category_label": "文件系统",
+            "severity": "medium",
+            "check": {"kind": "mount_option", "key": "/var/tmp", "expect": "noexec,nodev,nosuid",
+                      "display": "/var/tmp 挂载选项 {value}", "target_display": "含 noexec,nodev,nosuid"},
+            "remediate": {"action": None, "mode": "manual", "rollback": "manual"}}
+exr = FakeReadSSH({
+    ("stat", "-c", "%a", "/etc/crontab"): (1, "", "stat: cannot statx '/etc/crontab': No such file or directory"),
+    ("cat", "/etc/audit/auditd.conf"): (1, "", "cat: /etc/audit/auditd.conf: No such file or directory"),
+    ("test", "-d", "/etc/audit"): (1, "", ""),
+    ("cat", "/etc/security/pwquality.conf"): (1, "", "cat: /etc/security/pwquality.conf: No such file or directory"),
+    ("test", "-d", "/etc/security"): (0, "", ""),
+    ("findmnt", "-no", "OPTIONS", "/var/tmp"): (1, "", ""),
+})
+asset_r = {"id": "AST-R", "privilege": "none"}
+read = exr.read_states(asset_r, [fp_rule, auditd_rule, pwq_rule, mnt_rule])
+check("缺文件/未挂载不记为读取错误", read.errors == {}, str(read.errors))
+check("file_permission 缺文件返回 missing", read.values[engine.state_key(fp_rule)] == "missing", str(read.values))
+check("缺文件的权限项按不适用视为合规", engine.evaluate(fp_rule, read.values[engine.state_key(fp_rule)])["status"] == "compliant")
+check("配置目录缺失返回 missing-dir", read.values[engine.state_key(auditd_rule)] == "missing-dir", str(read.values))
+check("missing-dir 按未知处理（不自动新建孤立配置）", engine.evaluate(auditd_rule, "missing-dir")["status"] == "unknown")
+check("目录存在时缺配置返回 missing", read.values[engine.state_key(pwq_rule)] == "missing", str(read.values))
+check("缺配置文件的合法项仍判不合规可修", engine.evaluate(pwq_rule, "missing")["status"] == "noncompliant")
+check("未挂载的挂载点返回 unmounted", read.values[engine.state_key(mnt_rule)] == "unmounted", str(read.values))
+check("unmounted 判不合规（人工项）", engine.evaluate(mnt_rule, "unmounted")["status"] == "noncompliant")
+check("非 1 的 findmnt 错误仍算读取失败",
+      exr._read_one(asset_r, {**mnt_rule, "check": {**mnt_rule["check"], "key": "/nope"}}, {})[0] == "unknown")
+
+print("== 未安装服务的启用项降级为人工 ==")
+act, note = planner._downgrade_unfixable({"value": "not-found"}, "confirm", {"action": "enable_service"})
+check("auditd 未安装 → 降级 manual", act == "manual" and "安装" in note, f"{act} / {note}")
+act2, note2 = planner._downgrade_unfixable({"value": "disabled"}, "confirm", {"action": "enable_service"})
+check("服务存在但未启用 → 仍为 confirm", act2 == "confirm" and note2 == "", f"{act2} / {note2}")
+act3, _ = planner._downgrade_unfixable({"value": "not-found"}, "auto", {"action": "disable_service"})
+check("停用类不受影响", act3 == "auto")
+act4, _ = planner._downgrade_unfixable({"value": "not-found"}, "auto", {"action": "enable_firewall"})
+check("ufw 未安装启用的自动项 → 降级 manual", act4 == "manual")
+
+print("== 仿真修复：op=in 取满足判定的值 ==")
+from app.executors import simulate as sim  # noqa: E402
+
+cap = []
+orig_set = sim.set_state
+sim.set_state = lambda aid, k, v: cap.append((aid, k, v))
+try:
+    in_rule = rule(code="SSH-011", kind="sshd_config", expect="INFO,VERBOSE")
+    in_rule["check"].update({"key": "LogLevel", "op": "in"})
+    in_rule["remediate"] = {"action": "set_sshd", "value": "VERBOSE", "mode": "auto", "rollback": "auto"}
+    r_in = sim.SimulateExecutor().apply({"id": "AST-SIM"}, in_rule, "QUIET")
+    check("仿真写入候选值而非集合字符串", r_in.ok and cap and cap[-1][2] == "VERBOSE", str(cap))
+    check("写入值满足 in 判定", engine.compare("sshd_config", cap[-1][2], "INFO,VERBOSE", "in") is True)
+    no_val = rule(code="SSH-012", kind="sshd_config", expect="200,300")
+    no_val["check"].update({"key": "ClientAliveCountMax", "op": "in"})
+    no_val["remediate"] = {"action": "set_sshd", "value": "", "mode": "auto", "rollback": "auto"}
+    sim.SimulateExecutor().apply({"id": "AST-SIM"}, no_val, "100")
+    check("无修复值时取集合首项", cap[-1][2] == "200", str(cap[-1]))
+finally:
+    sim.set_state = orig_set
 
 print("== 报告结果判定 ==")
 from app.services.reports import _item_result  # noqa: E402

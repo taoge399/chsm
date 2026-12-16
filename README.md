@@ -61,7 +61,7 @@ CIS Linux Benchmark** 重做，每条规则带 `standards` 标准依据，报告
 ## 测试与自检
 
 ```bash
-python tests/test_units.py        # 101 项纯函数单测（比较语义/配置改写/账户与哈希解析/规则包校验/蓝图/回滚）
+python tests/test_units.py        # 119 项纯函数单测（比较语义/配置改写/缺失状态/账户与哈希解析/规则包校验/蓝图/回滚）
 python tests/api_flow.py          # 64 项 HTTP 端到端回归（自起临时服务，跑完整主流程）
 python scripts/chsmctl.py doctor  # 现场自检，每项带处理建议
 python scripts/chsmctl.py backup  # 一致性备份包
@@ -85,10 +85,11 @@ Python 3.11+ 标准库 + 免构建原生 JS。`python run.py` 即可运行，无
 CHSM_EXECUTOR=ssh CHSM_DEMO=0 python run.py
 ```
 
-已在一台 Ubuntu 26.04 / OpenSSH 10.2 主机上完成真机联调（全程含失败与回滚，记录见 `docs/09`）。
-注意：本轮新增的检查器与修复动作（`config_value`、`kernel_module`、`set_config`、
-`disable_module`）目前只在单测与仿真执行器下验证，**尚未真机实测**；真机验证未覆盖的发行版、
-`dnf` 路径、SELinux 场景等边界见 `docs/07` §7 与 `docs/10` §7。
+已在一台 Ubuntu 26.04 / OpenSSH 10.2 主机上完成真机联调（记录见 `docs/09`）；`rp-2026.12.3` 的
+61 条规则也在同一台机器上完成只读复核与修复验证：`config_value`、`kernel_module` 读取与
+`set_config`（改写 `/etc/login.defs`、新建 `pwquality.conf`）已真机实测，`bp-std-linux` 全 6 项
+可自动/确认项一键修复成功、复验 `still_bad=0`。`disable_module` 因目标机无已加载的无用模块
+仍未真机触发，仅有单测与仿真覆盖；`dnf`、SELinux、未覆盖发行版等边界见 `docs/07` §7 与 `docs/10` §7。
 
 ## 部署
 

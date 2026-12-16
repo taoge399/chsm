@@ -315,6 +315,10 @@ def _fail_and_rollback(task_id: str, host: dict, applied: list[dict], ex, messag
     if pending:
         db.execute("UPDATE task_steps SET status='failed', detail=?, created_at=? WHERE id=?",
                    (message, db.utcnow(), pending[0]["id"]))
+        # 后续步骤不会再执行：标成 skipped，避免任务失败后还永远显示"等待中"
+        for step in pending[1:]:
+            db.execute("UPDATE task_steps SET status='skipped', detail=?, created_at=? WHERE id=?",
+                       ("前序步骤失败，未执行", db.utcnow(), step["id"]))
     db.update("task_hosts", "id", hid, {"error": message})
 
     rolled_back = True
@@ -326,7 +330,8 @@ def _fail_and_rollback(task_id: str, host: dict, applied: list[dict], ex, messag
     if applied:
         status = "success" if rolled_back else "failed"
         add_step(hid, 9, "回滚该主机", status,
-                 ("已按快照恢复并复检通过" if rolled_back else "回滚未完全成功，需要人工处置：") + "；".join(details))
+                 ("已按快照恢复并复检通过：" if rolled_back else "回滚未完全成功，需要人工处置：")
+                 + "；".join(details))
     else:
         add_step(hid, 9, "回滚该主机", "skipped", "尚未产生变更，无需回滚")
 

@@ -203,12 +203,16 @@
 ## 7. 验证状态与已知边界
 
 - 规则包解析、61 条规则的**检查器评估与仿真执行**、蓝图展开与推荐、阈值边界由
-  `tests/test_units.py`（101 项）与 `tests/api_flow.py`（64 项）覆盖，全部通过。
-- **本轮新增的检查器与修复动作**——`config_value`（读配置文件参数，`le/ge` 数值比较）、
-  `kernel_module`（`/proc/modules` + `lsmod` 解析）、`set_config`（备份→改写→回读校验）、
-  `disable_module`（写 `/etc/modprobe.d/chsm-disable.conf` 并 `modprobe -r`）——**只在单测与
-  仿真执行器中验证过，尚未在真实主机上实测**。真机验证请在灰度主机上用 `bp-check-linux`
-  先体检，再逐项修复确认回读值。
+  `tests/test_units.py`（119 项）与 `tests/api_flow.py`（64 项）覆盖，全部通过。
+- **真机复核（Ubuntu 26.04.1，SSH 通道，普通账号 + `sudo -n`）**：`config_value`、`kernel_module`
+  读取与 `set_config`（改写 `/etc/login.defs` 并保留原 Tab 分隔符、新建 `/etc/security/pwquality.conf`、
+  回读校验）已实测通过；`bp-std-linux` 全部 6 项可自动/确认项一键修复 12.4s 成功、复验 5.8s
+  `still_bad=0`；`bp-hardened-linux` 59 条适用规则只读体检 14.9s 完成。
+- **`disable_module`（写 `/etc/modprobe.d/chsm-disable.conf` 并 `modprobe -r`）尚未真机触发**：
+  目标机没有已加载的无用文件系统模块（`MOD-001` 直接合规），目前仍只有单测与仿真覆盖。
+- 真机未安装 `auditd` / `rsyslog` 时，`LOG-001` / `LOG-002`（`service_state=not-found`）在计划阶段
+  降级为人工处理，不会被选入一键修复（避免执行器拒绝后整机回滚）；`/etc/audit/auditd.conf` 这类
+  配置与目录都不存在的项标为 `missing-dir`，只提示不自动新建孤立配置。
 - `CIS Linux` 为**章节级**引用，未锁定 Benchmark 版本；`等保 2.0 三级` 为**条款级**人工对照，
   不代表测评机构结论。
 - 云厂商基线未逐字对齐厂商控制台最新检查项（厂商会调整），不承诺与厂商评分一致。
