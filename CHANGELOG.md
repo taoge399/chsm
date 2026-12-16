@@ -4,6 +4,43 @@
 
 版本遵循 SemVer，来源为签名 tag；格式参考 Keep a Changelog。
 
+## [真机复核与修复（RHEL 系） 2026-12-16]
+
+在 CentOS Linux 8（`106.227.90.146`）与 CTyunOS 4 25.07（`106.227.89.110`）两台真机（SSH 通道，
+root 账号）上跑通「体检 → 一键修复 → 复验」，并修复 RHEL 系暴露的问题。两台目标机验证后已恢复原状
+（配置文件哈希与测试前一致，firewalld 回到 inactive，临时公钥已移除、口令登录正常）。
+
+### Fixed
+
+- **`probe` 多行 os-release 解析错误**：CentOS 7/8 的 `/etc/os-release` 把 `PRETTY_NAME` 拆到多行，
+  原解析把 `VERSION="8 ...` 当发行版名、把整段当架构。改为取最后一行作 `uname -m`，其余行找
+  `PRETTY_NAME`（`ssh.py`）。
+- **老 systemd（239）`is-enabled` 对不存在 unit 把错误写 stderr**：`service_state` 读到空输出即判
+  `unknown`，导致 `SVC-001/002/003` 全是「读取失败」。改为识别 `no such file` / `not-found` /
+  `failed to get unit file state` 为 `not-found`（`ssh.py`）。
+- **RHEL 系 `PKG-001` 误报 `vim` 缺失**：`rpm -q vim` 不认被 `vim-enhanced` 提供的情况。`rpm` 路径
+  对缺失包追加 `rpm -q --whatprovides <pkg>` 二次确认（`ssh.py`）。
+- **`pwquality.conf` 参数全被注释（`unset`）被判未知不可修**：`config_value` 的 `unset` 视为确定
+  状态（不合规、可补写），不再落入 `UNKNOWN_VALUES`（`engine.py`）。
+- **root 账号接入时一键修复下发 `PermitRootLogin no` 会锁死管理通道**：`planner` 在
+  `credential_ref == root` 且动作是 `set_sshd` 关闭 root 登录时降级为 `manual` 并说明原因（仅
+  对禁用 root 登录生效，不影响 `PermitRootLogin yes` 等其它动作）。
+- **`trust-host` 两次扫描同一台 RHEL 主机指纹不一致**：`ssh-keyscan` 返回多把主机密钥的顺序不固定，
+  改为去重后排序再计算指纹（`ssh.py`）。
+
+### Verified
+
+- 只读体检：CentOS 8 `bp-hardened-linux` 59 条适用规则 12.1s（34 合规 / 17 变更 / 6 人工 / 1 检查 /
+  1 禁止）；CTyunOS 4 `bp-ctyun-linux` 59 条适用规则 13.3s（41 合规 / 10 变更 / 6 人工 / 1 检查 /
+  1 禁止）。
+- 一键修复 `bp-std-linux`：CentOS 8 首次在 `sshd -t` 步骤遇公网瞬时 `Connection reset`，任务失败并
+  完整回滚（基线哈希全部校验通过），重试 10.5s 成功；CTyunOS 4 8.0s 成功（写入 drop-in
+  `/etc/ssh/sshd_config.d/00-chsm.conf`）。
+- 复验：两台均 `still_bad=0`、达标 21/24，遗留 `SSH-001`（root 防锁死降级人工）、`MNT-001`（人工）、
+  `KERN-001`（禁止）。
+- 单测 134 项（本轮新增 15 项：probe 多行 os-release、老 systemd stderr、rpm `--whatprovides`、
+  `unset` 语义、root 防锁死降级、指纹排序去重等）+ 端到端 64 项全绿。
+
 ## [真机复核与修复 2026-12-16]
 
 在 Ubuntu 26.04.1 真机（SSH 通道，普通账号 + `sudo -n`）上复核 `rp-2026.12.3` 的 61 条规则与全部新增

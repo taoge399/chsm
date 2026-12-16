@@ -350,10 +350,13 @@ class SSHExecutor(Executor):
         code, out, err = self._run(asset, ["bash", "-lc", "cat /etc/os-release; uname -m"], timeout=15)
         if code != 0:
             return Probe(False, self._fail_reason(code, err))
-        os_release, _, arch = out.partition("\n")
-        arch = arch.strip() or "unknown"
+        # 输出 = /etc/os-release 多行 + 最后一行的 uname -m。
+        # 以前用 partition("\n") 把首行当 os-release、其余全部当成架构，
+        # 导致 CentOS 等多行文件识别不出 PRETTY_NAME，详情里还把整个文件拼进架构。
+        lines = out.splitlines()
+        arch = lines[-1].strip() if lines else "unknown"
         name = ""
-        for line in os_release.splitlines():
+        for line in lines[:-1]:
             if line.startswith("PRETTY_NAME="):
                 name = line.split("=", 1)[1].strip().strip('"')
         return Probe(True, f"SSH 连通：{name or 'Linux'} ({arch})", os_hint=name, fingerprint=self._fingerprint(kh))
@@ -387,7 +390,10 @@ class SSHExecutor(Executor):
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             return {"ok": False, "pending": False, "detail": f"无法采集主机公钥：{exc}"}
-        keys = [ln for ln in proc.stdout.splitlines() if ln.strip() and not ln.startswith("#")]
+        # 去重并按算法名排序：sshd 每次握手返回多种主机密钥的顺序不保证固定
+        # （CentOS 8 实测两次扫描顺序不同），不排序会导致两段式确认时同一台主机
+        # 算出不同指纹而被误拒；known_hosts 内容也随写入顺序漂移。
+        keys = sorted({ln.strip() for ln in proc.stdout.splitlines() if ln.strip() and not ln.startswith("#")})
         if not keys:
             return {"ok": False, "pending": False, "detail": "未采集到主机公钥：目标不可达或未开放 SSH"}
         pending = kh.with_suffix(".pending")
@@ -484,7 +490,15 @@ class SSHExecutor(Executor):
 
         if kind == "service_state":
             code, out, err = self._run(asset, ["systemctl", "is-enabled", key], timeout=15)
-            state = out.strip() or "unknown"
+            raw = out.strip()
+            low = (err or "").lower()
+            if not raw and code != 0:
+                # 老版本 systemd（如 CentOS 8 的 239）对不存在的 unit 把
+                # "Failed to get unit file state ... No such file or directory" 写到 stderr，
+                # 不像新版本在 stdout 输出 not-found；不识别会把没装的服务误报成 unknown。
+                if "no such file" in low or "not-found" in low or "failed to get unit file state" in low:
+                    return "not-found", ""
+            state = raw or "unknown"
             if state == "alias":
                 # Ubuntu 26.04 上 `systemctl is-enabled chronyd` 返回 alias，
                 # 真实 unit 是 chrony.service（已启用）。跟着别名走一次，
@@ -577,7 +591,17 @@ class SSHExecutor(Executor):
             code, out, err = self._run(asset, ["rpm", "-q", "--qf", "%{NAME};"] + pkgs, timeout=25)
             if code != 0 and not out.strip():
                 return "unknown", self._fail_reason(code, err)
-            return parse_rpm_listing(out, pkgs), ""
+            result = parse_rpm_listing(out, pkgs)
+            if result.startswith("missing:"):
+                # RHEL 系常见虚拟提供：`vim` 由 `vim-enhanced` 提供，`rpm -q vim` 会报未安装；
+                # 对精确名缺失的包再查一次 provides，避免把已具备能力的包误报缺失。
+                still = []
+                for pkg in result.split(":", 1)[1].split(","):
+                    code2, out2, _ = self._run(asset, ["rpm", "-q", "--whatprovides", pkg], timeout=15)
+                    if not (code2 == 0 and out2.strip()):
+                        still.append(pkg)
+                result = "installed" if not still else "missing:" + ",".join(still)
+            return result, ""
 
         if kind == "firewall_state":
             code, out, err = self._run(asset, ["systemctl", "is-active", key], timeout=15)

@@ -203,13 +203,22 @@
 ## 7. 验证状态与已知边界
 
 - 规则包解析、61 条规则的**检查器评估与仿真执行**、蓝图展开与推荐、阈值边界由
-  `tests/test_units.py`（119 项）与 `tests/api_flow.py`（64 项）覆盖，全部通过。
+  `tests/test_units.py`（134 项）与 `tests/api_flow.py`（64 项）覆盖，全部通过。
 - **真机复核（Ubuntu 26.04.1，SSH 通道，普通账号 + `sudo -n`）**：`config_value`、`kernel_module`
   读取与 `set_config`（改写 `/etc/login.defs` 并保留原 Tab 分隔符、新建 `/etc/security/pwquality.conf`、
   回读校验）已实测通过；`bp-std-linux` 全部 6 项可自动/确认项一键修复 12.4s 成功、复验 5.8s
   `still_bad=0`；`bp-hardened-linux` 59 条适用规则只读体检 14.9s 完成。
+- **真机复核（rhel 族，root 账号，SSH 通道）**：CentOS Linux 8（systemd 239、OpenSSH 8.0，无
+  `/etc/ssh/sshd_config.d`）与 CTyunOS 4 25.07（kernel 6.6，`sshd_config.d` 有云厂商
+  drop-in `00-ctims.conf`/`50-cloud-init.conf`）各 59 条适用规则只读体检完成（`bp-hardened-linux` 12.1s / `bp-ctyun-linux` 13.3s）；
+  `bp-std-linux` 一键修复成功（10.5s / 8.0s，sshd 分别直接改主配置与写 `00-chsm.conf`）、复验
+  `still_bad=0`，达标 21/24，遗留 `SSH-001`/`MNT-001` 人工与 `KERN-001` 禁止。由此暴露并修复：
+  `probe` 多行 os-release 解析、老 systemd `is-enabled` 把错误写到 stderr 导致 `not-found`
+  识别失败、rpm 虚拟提供（`vim` 由 `vim-enhanced` 提供）误报缺失、`pwquality.conf` 全注释
+  （`unset`）被判未知、root 账号接入时下发 `PermitRootLogin no` 的防锁死降级、`trust-host`
+  多次扫描指纹不一致（ssh-keyscan 多密钥顺序不固定）。详见 `docs/09` §8。
 - **`disable_module`（写 `/etc/modprobe.d/chsm-disable.conf` 并 `modprobe -r`）尚未真机触发**：
-  目标机没有已加载的无用文件系统模块（`MOD-001` 直接合规），目前仍只有单测与仿真覆盖。
+  三台目标机都没有已加载的无用文件系统模块（`MOD-001` 直接合规），目前仍只有单测与仿真覆盖。
 - 真机未安装 `auditd` / `rsyslog` 时，`LOG-001` / `LOG-002`（`service_state=not-found`）在计划阶段
   降级为人工处理，不会被选入一键修复（避免执行器拒绝后整机回滚）；`/etc/audit/auditd.conf` 这类
   配置与目录都不存在的项标为 `missing-dir`，只提示不自动新建孤立配置。

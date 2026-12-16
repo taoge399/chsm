@@ -38,17 +38,28 @@ def _mode_to_action(mode: str) -> str:
     return mode if mode in ACTION_LABEL else "check"
 
 
-def _downgrade_unfixable(finding: dict, action: str, rem: dict) -> tuple[str, str]:
-    """把「选了也必然失败」的修复降级为人工处理，返回 (动作, 附加说明)。
+def _downgrade_unfixable(finding: dict, action: str, rem: dict,
+                         rule: dict | None = None, host: dict | None = None) -> tuple[str, str]:
+    """把「选了也必然失败 / 会切断管理通道」的修复降级为人工处理，返回 (动作, 附加说明)。
 
-    典型场景：目标机没装 auditd / rsyslog（service_state=not-found）却要求启用服务。
+    典型场景一：目标机没装 auditd / rsyslog（service_state=not-found）却要求启用服务。
     执行器会明确拒绝（不假装成功），但若一键修复把它算进可自动项，执行失败会触发
     整机回滚，把其余本来能修的项也一起退回去。这类项应在计划阶段就标成人工处理。
+
+    典型场景二：平台本身用 root 账号接入，却要下发 PermitRootLogin no——生效后
+    连回滚用的 SSH 连接都建不起来，机器会被直接锁死，绝不能进入一键修复。
     """
-    if (action in ("auto", "confirm")
-            and finding.get("value") == "not-found"
-            and rem.get("action") in ("enable_service", "enable_firewall")):
-        return "manual", "目标机未安装该服务，需先安装对应软件包后再启用。"
+    if action in ("auto", "confirm"):
+        if (finding.get("value") == "not-found"
+                and rem.get("action") in ("enable_service", "enable_firewall")):
+            return "manual", "目标机未安装该服务，需先安装对应软件包后再启用。"
+        check = (rule or {}).get("check") or {}
+        if (rem.get("action") == "set_sshd"
+                and str(check.get("key", "")).lower() == "permitrootlogin"
+                and str(rem.get("value", "")).strip().lower() == "no"
+                and str((host or {}).get("credential_ref") or "").strip().lower() == "root"):
+            return "manual", ("当前接入账号为 root，下发 PermitRootLogin no 会切断管理通道；"
+                              "请先配置可 sudo 的非 root 账号，再禁用 root 登录。")
     return action, ""
 
 
@@ -128,6 +139,7 @@ def precheck(order: dict, actor: str) -> dict:
                 "management_ip": row["management_ip"],
                 "os": f"{row['os_name']} {row['os_version']} ({row['arch']})",
                 "os_family": row["os_family"],
+                "credential_ref": row["credential_ref"],
                 "environment": row["environment"],
                 "environment_label": policy.ENV_LABEL.get(row["environment"], row["environment"]),
                 "compat": row["compat"],
@@ -250,7 +262,7 @@ def build_plan(order: dict, actor: str) -> dict:
                     stats["check_only"] += 1
             else:
                 action = _mode_to_action(mode)
-                action, note_extra = _downgrade_unfixable(finding, action, rem)
+                action, note_extra = _downgrade_unfixable(finding, action, rem, rule, host)
                 if action in ("auto", "confirm"):
                     stats["changes"] += 1
                     stats["automated"] += 1

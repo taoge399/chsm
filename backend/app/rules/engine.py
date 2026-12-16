@@ -450,7 +450,11 @@ def evaluate(rule: dict, value: str) -> dict:
     op = check.get("op", "eq")
     # 拿不到结论就说"未知"，不要说"不合规"：advisory 型检查（如内核安全更新）
     # 在没有漏洞库/权威数据源时本来就无法判定，报成不合规等于编造结论。
-    inconclusive = kind == "advisory" or (value or "").strip().lower() in UNKNOWN_VALUES
+    raw = (value or "").strip().lower()
+    # config_value 读到 unset：文件存在但参数没配（被注释或缺行），这是确定状态而不是未知
+    # （如 RHEL/CentOS 默认 pwquality.conf 全被注释），应判不合规并允许 set_config 补写。
+    unknown_hit = raw in UNKNOWN_VALUES and not (kind == "config_value" and raw == "unset")
+    inconclusive = kind == "advisory" or unknown_hit
     compliant = False if inconclusive else compare(kind, value, check["expect"], op)
     return {
         "code": rule["code"],

@@ -400,6 +400,86 @@ check("unmounted 判不合规（人工项）", engine.evaluate(mnt_rule, "unmoun
 check("非 1 的 findmnt 错误仍算读取失败",
       exr._read_one(asset_r, {**mnt_rule, "check": {**mnt_rule["check"], "key": "/nope"}}, {})[0] == "unknown")
 
+print("== RHEL 系真机兼容：probe/老 systemd/rpm 虚拟提供 ==")
+
+
+class FakeProbeSSH(ssh.SSHExecutor):
+    def __init__(self, os_out):
+        self.os_out = os_out
+
+    def _known_hosts(self, asset):
+        return pathlib.Path(__file__)
+
+    def _fingerprint(self, kh):
+        return "SHA256:FAKE"
+
+    def _run(self, asset, argv, stdin_text=None, timeout=None):
+        return 0, self.os_out, ""
+
+
+centos_release = (
+    'NAME="CentOS Linux"\nVERSION="8"\nID="centos"\nID_LIKE="rhel fedora"\n'
+    'VERSION_ID="8"\nPRETTY_NAME="CentOS Linux 8"\nANSI_COLOR="0;31"\nx86_64\n'
+)
+pr = FakeProbeSSH(centos_release).probe({"id": "A", "management_ip": "1.1.1.1", "ssh_port": 22})
+check("probe 正确提取 PRETTY_NAME（多行 os-release）",
+      pr.reachable is True and "CentOS Linux 8" in pr.detail and "(x86_64)" in pr.detail, pr.detail)
+check("probe os_hint 为完整 PRETTY_NAME", pr.os_hint == "CentOS Linux 8", str(pr.os_hint))
+
+
+class FakeCompatSSH(ssh.SSHExecutor):
+    def __init__(self, replies):
+        self.replies = replies
+
+    def _run(self, asset, argv, stdin_text=None, timeout=None):
+        for k, res in self.replies.items():
+            if tuple(argv[:len(k)]) == k:
+                return res
+        return 127, "", "unsupported in fake"
+
+
+svc_rule = {"code": "SVC-001", "name": "停用 telnet", "category": "service", "category_label": "服务",
+            "severity": "high",
+            "check": {"kind": "service_state", "key": "telnet.socket", "expect": "disabled",
+                      "display": "telnet.socket：{value}", "target_display": "已停用"},
+            "remediate": {"action": "disable_service", "value": "disabled", "mode": "auto", "rollback": "auto"}}
+ex_old_systemd = FakeCompatSSH({
+    ("systemctl", "is-enabled", "telnet.socket"):
+        (1, "", "Failed to get unit file state for telnet.socket: No such file or directory\n"),
+})
+v_old, e_old = ex_old_systemd._read_one({"id": "A", "privilege": "none"}, svc_rule, {})
+check("老 systemd 的 No such file 判为 not-found", v_old == "not-found" and e_old == "", f"{v_old} / {e_old}")
+check("not-found 满足停用要求", engine.evaluate(svc_rule, v_old)["status"] == "compliant")
+
+pkg_rule = {"code": "PKG-001", "name": "基础工具", "category": "pkg", "category_label": "系统软件",
+            "severity": "low",
+            "check": {"kind": "package_state", "key": "curl,vim,chrony", "expect": "installed",
+                      "display": "基础工具：{value}", "target_display": "已安装"},
+            "remediate": {"action": "install_packages", "value": None, "mode": "auto", "rollback": "none"}}
+ex_rpm = FakeCompatSSH({
+    ("rpm", "-q", "--qf", "%{NAME};"): (1, "curl;chrony;", "package vim is not installed\n"),
+    ("rpm", "-q", "--whatprovides", "vim"): (0, "vim-enhanced-8.0.1763-19.el8.4.x86_64\n", ""),
+})
+v_pkg, e_pkg = ex_rpm._read_one({"id": "A", "os_family": "rhel"}, pkg_rule, {})
+check("rpm 虚拟提供：vim 由 vim-enhanced 提供视为已安装", v_pkg == "installed" and e_pkg == "", f"{v_pkg} / {e_pkg}")
+ex_rpm2 = FakeCompatSSH({
+    ("rpm", "-q", "--qf", "%{NAME};"): (1, "curl;chrony;", "package vim is not installed\n"),
+    ("rpm", "-q", "--whatprovides", "vim"): (1, "", "no package provides vim\n"),
+})
+v_pkg2, _ = ex_rpm2._read_one({"id": "A", "os_family": "rhel"}, pkg_rule, {})
+check("确实没有任何包提供时仍报缺失", v_pkg2 == "missing:vim", v_pkg2)
+
+print("== config_value 的 unset 是确定状态 ==")
+cv_unset = {"code": "ACCT-011", "name": "口令最小长度", "category": "account", "category_label": "账户",
+            "severity": "medium",
+            "check": {"kind": "config_value", "key": "/etc/security/pwquality.conf", "param": "minlen",
+                      "expect": "8", "op": "ge", "display": "pwquality minlen = {value}",
+                      "target_display": "pwquality minlen ≥ 8"},
+            "remediate": {"action": "set_config", "value": "8", "mode": "confirm", "rollback": "auto"}}
+check("config_value 未配置参数判不合规（可补写）", engine.evaluate(cv_unset, "unset")["status"] == "noncompliant")
+check("sshd_config unset 仍按未知处理", engine.evaluate(rule(kind="sshd_config"), "unset")["status"] == "unknown")
+check("config_value unknown 仍按未知处理", engine.evaluate(cv_unset, "unknown")["status"] == "unknown")
+
 print("== 未安装服务的启用项降级为人工 ==")
 act, note = planner._downgrade_unfixable({"value": "not-found"}, "confirm", {"action": "enable_service"})
 check("auditd 未安装 → 降级 manual", act == "manual" and "安装" in note, f"{act} / {note}")
@@ -409,6 +489,15 @@ act3, _ = planner._downgrade_unfixable({"value": "not-found"}, "auto", {"action"
 check("停用类不受影响", act3 == "auto")
 act4, _ = planner._downgrade_unfixable({"value": "not-found"}, "auto", {"action": "enable_firewall"})
 check("ufw 未安装启用的自动项 → 降级 manual", act4 == "manual")
+root_rule = {"check": {"kind": "sshd_config", "key": "PermitRootLogin", "expect": "no"}}
+set_root = {"action": "set_sshd", "value": "no", "mode": "confirm", "rollback": "auto"}
+act5, note5 = planner._downgrade_unfixable({"value": "yes"}, "confirm", set_root, root_rule, {"credential_ref": "root"})
+check("root 接入时禁止 root 登录 → 降级 manual（防锁死）", act5 == "manual" and "root" in note5, f"{act5} / {note5}")
+act6, _ = planner._downgrade_unfixable({"value": "yes"}, "confirm", set_root, root_rule, {"credential_ref": "ops"})
+check("非 root 接入时禁止 root 登录仍为 confirm", act6 == "confirm")
+act7, _ = planner._downgrade_unfixable({"value": "yes"}, "auto", {"action": "set_sshd", "value": "no", "mode": "auto"},
+                                       {"check": {"kind": "sshd_config", "key": "PasswordAuthentication"}}, {"credential_ref": "root"})
+check("禁用口令登录不受 root 接入影响", act7 == "auto")
 
 print("== 仿真修复：op=in 取满足判定的值 ==")
 from app.executors import simulate as sim  # noqa: E402
@@ -464,6 +553,33 @@ try:
         check("指纹一致才写入 known_hosts", r3.get("ok") is True and r3.get("pending") is False and kh_file.exists(), str(r3))
 finally:
     config.VAR_DIR = old_var
+
+print("== 指纹扫描顺序无关 ==")
+from unittest.mock import patch  # noqa: E402
+
+exo = ssh.SSHExecutor()
+exo._fingerprint = lambda kh: __import__("hashlib").sha256(kh.read_bytes()).hexdigest()[:16]
+with tempfile.TemporaryDirectory() as td:
+    old_var2 = config.VAR_DIR
+    try:
+        config.VAR_DIR = pathlib.Path(td)
+        k_ecdsa = "10.0.0.8 ecdsa-sha2-nistp256 AAAAE2VjZHNh"
+        k_ed = "10.0.0.8 ssh-ed25519 AAAAC3NzaC1lZDI"
+        k_rsa = "10.0.0.8 ssh-rsa AAAAB3NzaC1yc2E"
+        a8 = {"id": "AST-ORD", "management_ip": "10.0.0.8", "ssh_port": 22}
+        outs = [k_rsa + "\n" + k_ecdsa + "\n" + k_ed + "\n", k_ed + "\n" + k_rsa + "\n" + k_ecdsa + "\n"]
+        fps = []
+        for out in outs:
+            with patch.object(ssh.subprocess, "run", return_value=SimpleNamespace(stdout=out, returncode=0, stderr="")):
+                fps.append(exo.trust_host(a8).get("fingerprint"))
+        check("两次扫描顺序不同但指纹一致", fps[0] == fps[1] and fps[0] is not None, str(fps))
+        with patch.object(ssh.subprocess, "run", return_value=SimpleNamespace(stdout=outs[1], returncode=0, stderr="")):
+            rr = exo.trust_host(a8, confirm=True, fingerprint=fps[0])
+        check("按第一次扫描指纹确认可登记", rr.get("ok") is True and rr.get("pending") is False, str(rr))
+        kh_text = exo._known_hosts(a8).read_text(encoding="utf-8")
+        check("known_hosts 按键排序去重", kh_text.strip().splitlines() == sorted([k_ecdsa, k_ed, k_rsa]), kh_text)
+    finally:
+        config.VAR_DIR = old_var2
 
 print("== 报告、幂等键等纯函数 ==")
 from app.services import execution as exec_svc  # noqa: E402

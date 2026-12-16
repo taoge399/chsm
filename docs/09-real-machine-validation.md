@@ -124,3 +124,39 @@ CHSM_EXECUTOR=ssh CHSM_DEMO=1 python run.py 8788
 
 收尾：两次运行对目标机做的变更（`99-chsm.conf`、`00-chsm.conf` 的 `PermitRootLogin` 行、`ip_forward`）
 已按备份恢复为复测前状态，SSH 登录与 `sudo -n` 正常。
+
+## 8. 第三轮复测：RHEL 系两台真机（2026-12-16）
+
+为覆盖非 Debian 系统族，新增两台公网主机，均为 `CHSM_EXECUTOR=ssh`、root 账号直接登录
+（`privilege=none`，不依赖 sudo）：
+
+| 主机 | 系统 | 关键差异 | 推荐蓝图 |
+|---|---|---|---|
+| `106.227.90.146` | CentOS Linux 8（hostname `ecm-7109-0001`，kernel 4.18） | systemd 239；无 `/etc/ssh/sshd_config.d`；无 `vim` 虚拟包；`pwquality.conf` 参数全注释 | `bp-hardened-linux`（`provider=idc` 按环境选择） |
+| `106.227.89.110` | CTyunOS 4 25.07（hostname `ecm-7109`，kernel 6.6，`ID=ctyunos`） | `sshd_config.d` 已有云厂商 `00-ctims.conf`/`50-cloud-init.conf` | `bp-ctyun-linux`（`provider=ctyun`） |
+
+两台均登记资产：`os_family=rhel`、`compat=verified`、`credential_ref=root`、`privilege=none`
+（CentOS 8 生命周期标 `eol`，CTyunOS 4 为 `supported`）。体检前先手工确认 `firewalld` 启动后
+新连接仍可 SSH，再恢复原状交给平台执行。
+
+| 步骤 | CentOS 8 | CTyunOS 4 |
+|---|---|---|
+| 信任主机指纹（两段式） | 成功（修复了多密钥顺序导致的指纹不一致） | 成功 |
+| 只读体检 | `bp-hardened-linux` 12.1s：59 条适用，34 合规 / 17 变更（9 确认 + 8 自动）/ 6 人工 / 1 检查 / 1 禁止 | `bp-ctyun-linux` 13.3s：59 条适用，41 合规 / 10 变更（5 确认 + 5 自动）/ 6 人工 / 1 检查 / 1 禁止 |
+| 一键修复 `bp-std-linux` | 首次在 `sshd -t` 步骤遇 `Connection reset`，任务失败并**完整回滚**；重试 10.5s 成功 | 8.0s 成功 |
+| 复验 | 4.5s，`still_bad=0`，达标 21/24 | 5.2s，`still_bad=0`，达标 21/24 |
+| 遗留 | `SSH-001`（人工）、`MNT-001`（人工）、`KERN-001`（禁止） | 同左 |
+
+实测生效内容：`/etc/login.defs` `PASS_MAX_DAYS 90`（保留 Tab）；`pwquality.conf minlen = 8`；
+sshd 生效 `passwordauthentication no`、`maxauthtries 4`、`x11forwarding no`（CentOS 8 无 drop-in
+目录，直接改主配置；CTyunOS 4 写入 `/etc/ssh/sshd_config.d/00-chsm.conf`）；`firewalld` active +
+enabled。CentOS 8 首次失败的回滚经核对：基线文件哈希全部与测试前一致；判断为公网瞬时连接重置，
+非代码缺陷。
+
+本轮暴露并修复的 6 个问题（`probe` 多行 os-release、systemd 239 `is-enabled` stderr、rpm 虚拟
+提供、配置 `unset` 语义、root 账号 `PermitRootLogin no` 防锁死降级、`trust-host` 指纹排序）
+见 `CHANGELOG` 与 `docs/10` §7。
+
+收尾：两台 `/var/backups/chsm*` 已清理，临时验证公钥从 `/root/.ssh/authorized_keys` 移除（口令
+登录仍正常），`/etc/login.defs` 与 `/etc/ssh/sshd_config` 的 md5 与测试前一致，`firewalld` 回到
+inactive，平台侧临时 `known_hosts` 与 `~/.ssh/config` 条目已删除。
