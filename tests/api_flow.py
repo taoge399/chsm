@@ -372,6 +372,127 @@ def main() -> int:
                   (st, t2, t1, res.get("message")))
             wait_task(ops, t2)
 
+        # 批量体检：多选主机一次提交，逐台生成运行记录，单台失败互不影响
+        want = [a["id"] for a in assets[:3]]
+        st, res = ops.call("POST", "/api/v1/checks", {"asset_ids": want})
+        bdata = res.get("data") or {}
+        check("批量体检返回每台结果", st == 200 and len(bdata.get("results") or []) == 3
+              and bdata.get("summary", {}).get("ok") == 3, bdata.get("summary"))
+        check("批量体检每台都有运行编号与统计",
+              all(r.get("ok") and str(r.get("run_id", "")).startswith("RUN")
+                  and (r.get("summary") or {}).get("total", 0) > 0 for r in bdata.get("results") or []),
+              bdata.get("results"))
+        st, res = ops.call("POST", "/api/v1/checks", {"asset_ids": [want[0], "AST-NOPE"]})
+        b2 = res.get("data") or {}
+        bmap = {r["asset_id"]: r for r in b2.get("results") or []}
+        check("批量体检单台失败被隔离",
+              st == 200 and bmap.get(want[0], {}).get("ok") is True
+              and bmap.get("AST-NOPE", {}).get("ok") is False and b2.get("summary", {}).get("failed") == 1,
+              b2.get("summary"))
+        st, res = ops.call("POST", "/api/v1/checks", {"asset_ids": []})
+        check("批量体检空主机列表 422", st == 422, st)
+        st, res = viewer.call("POST", "/api/v1/checks", {"asset_ids": want})
+        check("viewer 不可批量体检 403", st == 403, st)
+
+        # 自定义脚本：内置模板、内容/路径两种来源、执行与输出、权限
+        st, res = ops.call("GET", "/api/v1/scripts")
+        scr = res.get("data") or []
+        check("内置脚本模板已就绪", st == 200 and len(scr) >= 2
+              and any("fail2ban" in (s.get("name") or "").lower() for s in scr), [s.get("name") for s in scr])
+        st, res = ops.call("POST", "/api/v1/scripts", {
+            "name": "自定义巡检", "description": "输出主机名", "source": "content",
+            "content": "#!/bin/sh\nhostname\n", "shell": "sh", "timeout": 30})
+        new_script = res.get("data") or {}
+        check("新增脚本（内容来源）", st == 200 and str(new_script.get("id", "")).startswith("SCR")
+              and new_script.get("source") == "content", res.get("message"))
+        st, res = ops.call("POST", "/api/v1/scripts", {"name": "缺内容", "source": "content"})
+        check("内容来源缺内容被拒 422", st == 422, (st, res.get("message")))
+        st, res = ops.call("POST", "/api/v1/scripts", {"name": "坏路径", "source": "path", "path": "relative/path.sh"})
+        check("脚本路径必须绝对路径 422", st == 422, (st, res.get("message")))
+        script_dir = Path(tempfile.mkdtemp(prefix="chsm-script-"))
+        tmp_script = script_dir / "deploy.sh"
+        tmp_script.write_text("#!/bin/sh\necho deploy-ok\n", encoding="utf-8")
+        st, res = ops.call("POST", "/api/v1/scripts", {
+            "name": "路径脚本", "source": "path", "path": str(tmp_script), "shell": "bash", "timeout": 20})
+        path_script = res.get("data") or {}
+        check("新增脚本（路径来源）", st == 200 and path_script.get("source") == "path"
+              and path_script.get("path") == str(tmp_script), res.get("message"))
+        sid = new_script.get("id")
+        st, res = ops.call("POST", f"/api/v1/scripts/{sid}/run", {"asset_ids": [want[0], want[1]], "args": "hello"})
+        srun = res.get("data") or {}
+        check("脚本执行下发成功", st == 200 and srun.get("status") == "running"
+              and len(srun.get("hosts") or []) == 2, res.get("message"))
+        srun_id = srun.get("id")
+        detail = {}
+        for _ in range(100):
+            st, res = ops.call("GET", f"/api/v1/script-runs/{srun_id}")
+            detail = res.get("data") or {}
+            if detail.get("status") != "running":
+                break
+            time.sleep(0.1)
+        check("脚本执行完成且两台成功",
+              detail.get("status") == "success"
+              and all(h["status"] == "success" and h.get("exit_code") == 0 for h in detail.get("hosts") or []),
+              detail)
+        check("脚本执行记录含输出",
+              all("仿真" in (h.get("output") or "") for h in detail.get("hosts") or []), detail.get("hosts"))
+        st, res = ops.call("POST", f"/api/v1/scripts/{path_script.get('id')}/run", {"asset_ids": [want[0]]})
+        prun = res.get("data") or {}
+        pdetail = {}
+        for _ in range(50):
+            st, res = ops.call("GET", f"/api/v1/script-runs/{prun.get('id')}")
+            pdetail = res.get("data") or {}
+            if pdetail.get("status") != "running":
+                break
+            time.sleep(0.1)
+        check("路径来源脚本可执行", pdetail.get("status") == "success", pdetail)
+        tmp_script.unlink()
+        st, res = ops.call("POST", f"/api/v1/scripts/{path_script.get('id')}/run", {"asset_ids": [want[0]]})
+        check("路径脚本文件缺失时执行被拒 422", st == 422, (st, res.get("message")))
+        st, res = ops.call("POST", f"/api/v1/scripts/{sid}/run", {"asset_ids": [], "args": ""})
+        check("脚本执行空主机列表 422", st == 422, st)
+        st, res = ops.call("POST", f"/api/v1/scripts/{sid}", {"name": "自定义巡检（改）"})
+        check("修改脚本名称", st == 200 and (res.get("data") or {}).get("name") == "自定义巡检（改）",
+              res.get("message"))
+        st, res = ops.call("DELETE", f"/api/v1/scripts/{scr[0]['id']}")
+        check("内置模板不可删除 409", st == 409, st)
+        st, res = ops.call("DELETE", f"/api/v1/scripts/{sid}")
+        check("删除自建脚本", st == 200, res.get("message"))
+        st, res = viewer.call("POST", "/api/v1/scripts", {"name": "x", "source": "content", "content": "echo hi"})
+        check("viewer 不可新增脚本 403", st == 403, st)
+        st, res = viewer.call("POST", f"/api/v1/scripts/{path_script.get('id')}/run", {"asset_ids": [want[0]]})
+        check("viewer 不可执行脚本 403", st == 403, st)
+        ops.call("DELETE", f"/api/v1/scripts/{path_script.get('id')}")
+        shutil.rmtree(script_dir, ignore_errors=True)
+
+        # 漏洞扫描：特征库、扫描结果、单台失败隔离、权限
+        st, res = ops.call("GET", "/api/v1/vuln/db")
+        vdb = res.get("data") or {}
+        check("漏洞特征库可读取", st == 200 and vdb.get("cve_count", 0) >= 5 and vdb.get("port_count", 0) >= 8,
+              vdb.get("version"))
+        st, res = ops.call("POST", "/api/v1/vuln/scan", {"asset_ids": [a["id"] for a in assets[:4]]})
+        scan = res.get("data") or {}
+        check("漏洞扫描返回主机结果", st == 200 and scan.get("summary", {}).get("hosts") == 4
+              and len(scan.get("hosts") or []) == 4, res.get("message"))
+        check("漏洞扫描命中样例特征", scan.get("summary", {}).get("findings", 0) > 0
+              and all("findings" in h for h in scan.get("hosts") or []), scan.get("summary"))
+        check("命中项带修复建议与可信度",
+              all(f.get("advice") and f.get("confidence") and f.get("severity") in ("critical", "high", "medium", "low")
+                  for h in scan.get("hosts") or [] for f in h.get("findings") or []))
+        st, res = ops.call("GET", f"/api/v1/vuln/scans/{scan.get('id')}")
+        check("漏洞扫描结果可按编号取回", st == 200 and (res.get("data") or {}).get("id") == scan.get("id"))
+        st, res = ops.call("GET", "/api/v1/vuln/scans?limit=5")
+        check("漏洞扫描历史列表", st == 200 and len(res.get("data") or []) >= 1)
+        st, res = ops.call("POST", "/api/v1/vuln/scan", {"asset_ids": [want[0], "AST-NOPE"]})
+        sv = {h["asset_id"]: h for h in (res.get("data") or {}).get("hosts") or []}
+        check("漏洞扫描单台失败被隔离", st == 200 and sv.get(want[0], {}).get("ok") is True
+              and sv.get("AST-NOPE", {}).get("ok") is False,
+              sv.get("AST-NOPE"))
+        st, res = ops.call("POST", "/api/v1/vuln/scan", {"asset_ids": "notalist"})
+        check("漏洞扫描非法参数 422", st == 422, st)
+        st, res = viewer.call("POST", "/api/v1/vuln/scan", {"asset_ids": [want[0]]})
+        check("viewer 不可发起漏洞扫描 403", st == 403, st)
+
         # 权限：ops 不能重载规则包，admin 可以
         st, res = ops.call("POST", "/api/v1/system/reload-rules", {})
         check("ops 不能重载规则包 403", st == 403, st)

@@ -336,6 +336,73 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
             "ALTER TABLE assets ADD COLUMN privilege TEXT NOT NULL DEFAULT 'none'",
         ],
     ),
+    (
+        5,
+        [
+            # 自定义脚本库：source=content 时脚本内容存库；source=path 时只记平台
+            # 所在服务器上的绝对路径，每次执行时读取文件内容（改文件即生效）。
+            """
+            CREATE TABLE scripts (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT,
+                category TEXT NOT NULL DEFAULT 'deploy',
+                source TEXT NOT NULL DEFAULT 'content',
+                path TEXT,
+                content TEXT,
+                shell TEXT NOT NULL DEFAULT 'bash',
+                default_args TEXT,
+                timeout INTEGER NOT NULL DEFAULT 300,
+                builtin INTEGER NOT NULL DEFAULT 0,
+                created_by TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                deleted_at TEXT
+            )
+            """,
+            """
+            CREATE TABLE script_runs (
+                id TEXT PRIMARY KEY,
+                script_id TEXT,
+                script_name TEXT NOT NULL,
+                args TEXT,
+                status TEXT NOT NULL,
+                stop_requested INTEGER NOT NULL DEFAULT 0,
+                created_by TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                finished_at TEXT,
+                summary TEXT
+            )
+            """,
+            "CREATE INDEX idx_script_runs_created ON script_runs(created_at DESC)",
+            """
+            CREATE TABLE script_run_hosts (
+                id TEXT PRIMARY KEY,
+                run_id TEXT NOT NULL REFERENCES script_runs(id),
+                asset_id TEXT NOT NULL,
+                hostname TEXT NOT NULL,
+                status TEXT NOT NULL,
+                exit_code INTEGER,
+                duration_ms INTEGER,
+                output TEXT,
+                error TEXT,
+                started_at TEXT,
+                finished_at TEXT,
+                seq INTEGER NOT NULL DEFAULT 0
+            )
+            """,
+            "CREATE INDEX idx_script_run_hosts_run ON script_run_hosts(run_id, seq)",
+            """
+            CREATE TABLE vuln_scans (
+                id TEXT PRIMARY KEY,
+                created_by TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                payload TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX idx_vuln_scans_created ON vuln_scans(created_at DESC)",
+        ],
+    ),
 ]
 
 

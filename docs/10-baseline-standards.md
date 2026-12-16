@@ -203,7 +203,7 @@
 ## 7. 验证状态与已知边界
 
 - 规则包解析、61 条规则的**检查器评估与仿真执行**、蓝图展开与推荐、阈值边界由
-  `tests/test_units.py`（150 项）与 `tests/api_flow.py`（64 项）覆盖，全部通过。
+  `tests/test_units.py`（164 项）与 `tests/api_flow.py`（94 项）覆盖，全部通过。
 - **真机复核（Ubuntu 26.04.1，SSH 通道，普通账号 + `sudo -n`）**：`config_value`、`kernel_module`
   读取与 `set_config`（改写 `/etc/login.defs` 并保留原 Tab 分隔符、新建 `/etc/security/pwquality.conf`、
   回读校验）已实测通过；`bp-std-linux` 全部 6 项可自动/确认项一键修复 12.4s 成功、复验 5.8s

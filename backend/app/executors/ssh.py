@@ -17,13 +17,14 @@ from __future__ import annotations
 
 import pathlib
 import re
+import secrets
 import shlex
 import subprocess
 import time
 
 from ..core import config, db
 from ..rules import engine
-from .base import ActionResult, Executor, Probe, StateRead
+from .base import ActionResult, Executor, Probe, ScriptResult, StateRead, truncate_output
 
 BACKUP_DIR = "/var/backups/chsm"
 SSHD_CONFIG = "/etc/ssh/sshd_config"
@@ -256,6 +257,62 @@ def parse_hash_prefix(output: str) -> str:
     return (output or "").strip().splitlines()[0].strip() if (output or "").strip() else ""
 
 
+def is_exposed_addr(host: str) -> bool:
+    """监听地址是否对外可达：通配地址或任何非回环地址都算暴露。"""
+    h = (host or "").strip().lower()
+    if h in ("", "*", "0.0.0.0", "::", "0:0:0:0:0:0:0:0"):
+        return True
+    if h.startswith("127.") or h in ("::1", "localhost"):
+        return False
+    return True
+
+
+def parse_listening_ports(output: str) -> list[dict]:
+    """解析 `ss -lntu` / `netstat -lntu` 输出为 [{"proto","addr","port","exposed"}]。
+
+    ss 有 State 列（6 列，本地地址在下标 4），netstat 没有（5 列，下标 3）；
+    表头行、非 tcp/udp 行一律跳过。
+    """
+    out: list[dict] = []
+    seen: set[tuple[str, str, int]] = set()
+    for line in (output or "").splitlines():
+        tokens = line.split()
+        if not tokens:
+            continue
+        proto = tokens[0].lower()
+        if proto not in ("tcp", "tcp6", "udp", "udp6"):
+            continue
+        if len(tokens) >= 6 and tokens[1].upper() in ("LISTEN", "UNCONN"):
+            local = tokens[4]
+        elif len(tokens) >= 4:
+            local = tokens[3]
+        else:
+            continue
+        m = re.match(r"^(.*):(\d+)$", local)
+        if not m:
+            continue
+        port = int(m.group(2))
+        if not 1 <= port <= 65535:
+            continue
+        host = m.group(1).strip("[]")
+        key = ("tcp" if proto.startswith("tcp") else "udp", host, port)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"proto": key[0], "addr": host, "port": port, "exposed": is_exposed_addr(host)})
+    return out
+
+
+def parse_package_versions(output: str) -> dict[str, str]:
+    """解析 `dpkg-query`/`rpm` 的 "名称 版本" 行文本。"""
+    pkgs: dict[str, str] = {}
+    for line in (output or "").splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2 and parts[0] and parts[1]:
+            pkgs[parts[0]] = parts[1].strip()
+    return pkgs
+
+
 # ------------------------------------------------------------------ 执行器
 
 class SSHExecutor(Executor):
@@ -476,6 +533,64 @@ class SSHExecutor(Executor):
         pending.unlink(missing_ok=True)
         return {"ok": True, "pending": False, "fingerprint": scanned, "keys": len(keys),
                 "detail": "指纹已核对并登记"}
+
+    # ---------- 自定义脚本 / 漏洞扫描采集 ----------
+
+    def run_script(self, asset: dict, *, content: str, shell: str, args: list[str],
+                   timeout: int) -> ScriptResult:
+        """把脚本内容经 stdin 上传到目标机 /tmp 后执行，结束即删除临时文件。
+
+        上传与执行都走 _run（argv + shlex.quote），脚本内容不进入命令行参数，
+        也避免超长命令行被内核截断。
+        """
+        started = time.time()
+        ext = "py" if shell == "python3" else "sh"
+        remote_path = f"/tmp/chsm-script-{secrets.token_hex(4)}.{ext}"
+        code, _, err = self._run(asset, ["tee", remote_path], stdin_text=content, timeout=30)
+        if code != 0:
+            return ScriptResult(False, code, "", f"上传脚本失败：{self._fail_reason(code, err)}",
+                                int((time.time() - started) * 1000))
+        try:
+            interp = "python3" if shell == "python3" else ("sh" if shell == "sh" else "bash")
+            try:
+                code, out, err = self._run(asset, [interp, remote_path, *args], timeout=timeout)
+            except ValueError as exc:
+                return ScriptResult(False, None, "", f"脚本参数非法：{exc}",
+                                    int((time.time() - started) * 1000))
+            combined = (out or "") + (("\n" + err) if err and err.strip() else "")
+            if code == 0:
+                detail = "执行成功"
+            elif code in (255, 127):
+                detail = self._fail_reason(code, err)
+            else:
+                detail = f"脚本返回码 {code}"
+            return ScriptResult(code == 0, code, truncate_output(combined.strip()), detail,
+                                int((time.time() - started) * 1000))
+        finally:
+            try:
+                self._run(asset, ["rm", "-f", remote_path], timeout=15)
+            except Exception:  # noqa: BLE001 - 清理失败不改变执行结果
+                pass
+
+    def collect_scan_facts(self, asset: dict) -> dict:
+        """采集漏洞扫描事实：已安装包版本、内核版本、监听端口。全部只读。"""
+        pkg_cmd = ("if command -v dpkg-query >/dev/null 2>&1; then "
+                   "dpkg-query -W -f='${Package} ${Version}\\n' 2>/dev/null; "
+                   "elif command -v rpm >/dev/null 2>&1; then "
+                   "rpm -qa --qf '%{NAME} %{VERSION}-%{RELEASE}\\n' 2>/dev/null; fi")
+        code, out, err = self._run(asset, ["sh", "-c", pkg_cmd], timeout=45)
+        if code != 0 and not out.strip():
+            return {"error": f"采集软件包列表失败：{self._fail_reason(code, err)}"}
+        packages = parse_package_versions(out)
+        if not packages:
+            return {"error": "未采集到已安装软件包列表（目标机缺少 dpkg-query / rpm）"}
+        code, out, _ = self._run(asset, ["uname", "-r"], timeout=10)
+        kernel = out.strip() if code == 0 else ""
+        port_cmd = ("if command -v ss >/dev/null 2>&1; then ss -lntu 2>/dev/null; "
+                    "elif command -v netstat >/dev/null 2>&1; then netstat -lntu 2>/dev/null; fi")
+        code, out, _ = self._run(asset, ["sh", "-c", port_cmd], timeout=20)
+        ports = parse_listening_ports(out) if code == 0 else []
+        return {"packages": packages, "kernel": kernel, "ports": ports}
 
     # ---------- 读状态 ----------
 

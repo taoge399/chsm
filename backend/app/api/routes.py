@@ -14,6 +14,8 @@ from ..services import blueprints as bp_svc
 from ..services import execution as exec_svc
 from ..services import orders as orders_svc
 from ..services import reports, system
+from ..services import scripts as scripts_svc
+from ..services import vulnscan as vuln_svc
 
 # ---------------------------------------------------------------- 认证
 
@@ -363,6 +365,109 @@ def task_stop(ctx, task_id: str):
     auth.require(ctx["user"], "task.stop", "急停任务")
     return {"code": 0, "message": "success", "data": exec_svc.stop_task(task_id, ctx["user"]["username"]),
             "request_id": ctx["rid"]}
+
+
+# ---------------------------------------------------------------- 批量体检
+
+
+@route("POST", r"/api/v1/checks")
+def batch_check(ctx):
+    """一次体检多台主机（每台各自生成一次运行记录，单台失败互不影响）。"""
+    body = ctx["body"] or {}
+    bp_id = body.get("blueprint_id")
+    if bp_id is not None and not isinstance(bp_id, str):
+        raise ApiError(E_PARAM, "blueprint_id 必须是字符串", 422)
+    data = orders_svc.batch_check(body.get("asset_ids"), ctx["user"], (bp_id or "").strip() or None)
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
+# ---------------------------------------------------------------- 脚本部署
+
+
+@route("GET", r"/api/v1/scripts")
+def script_list(ctx):
+    auth.require(ctx["user"], "asset.read", "查看脚本")
+    return {"code": 0, "message": "success", "data": scripts_svc.list_scripts(), "request_id": ctx["rid"]}
+
+
+@route("POST", r"/api/v1/scripts")
+def script_create(ctx):
+    data = scripts_svc.create_script(ctx["body"] or {}, ctx["user"])
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
+@route("GET", r"/api/v1/scripts/(?P<script_id>[^/]+)")
+def script_detail(ctx, script_id: str):
+    auth.require(ctx["user"], "asset.read", "查看脚本")
+    return {"code": 0, "message": "success", "data": scripts_svc.get_script(script_id),
+            "request_id": ctx["rid"]}
+
+
+@route("POST", r"/api/v1/scripts/(?P<script_id>[^/]+)")
+def script_update(ctx, script_id: str):
+    data = scripts_svc.update_script(script_id, ctx["body"] or {}, ctx["user"])
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
+@route("DELETE", r"/api/v1/scripts/(?P<script_id>[^/]+)")
+def script_delete(ctx, script_id: str):
+    scripts_svc.delete_script(script_id, ctx["user"])
+    return {"code": 0, "message": "success", "data": None, "request_id": ctx["rid"]}
+
+
+@route("POST", r"/api/v1/scripts/(?P<script_id>[^/]+)/run")
+def script_run(ctx, script_id: str):
+    body = ctx["body"] or {}
+    data = scripts_svc.run_script(script_id, body.get("asset_ids"), body.get("args", ""), ctx["user"])
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
+@route("GET", r"/api/v1/script-runs")
+def script_runs(ctx):
+    auth.require(ctx["user"], "asset.read", "查看脚本执行记录")
+    limit = _int_arg(ctx["query"].get("limit"), "limit", 20, 1, 100)
+    return {"code": 0, "message": "success", "data": scripts_svc.list_runs(limit), "request_id": ctx["rid"]}
+
+
+@route("GET", r"/api/v1/script-runs/(?P<run_id>[^/]+)")
+def script_run_detail(ctx, run_id: str):
+    auth.require(ctx["user"], "asset.read", "查看脚本执行记录")
+    return {"code": 0, "message": "success", "data": scripts_svc.get_run(run_id), "request_id": ctx["rid"]}
+
+
+@route("POST", r"/api/v1/script-runs/(?P<run_id>[^/]+)/stop")
+def script_run_stop(ctx, run_id: str):
+    return {"code": 0, "message": "success", "data": scripts_svc.stop_run(run_id, ctx["user"]),
+            "request_id": ctx["rid"]}
+
+
+# ---------------------------------------------------------------- 漏洞扫描
+
+
+@route("GET", r"/api/v1/vuln/db")
+def vuln_db(ctx):
+    auth.require(ctx["user"], "asset.read", "查看漏洞特征库")
+    return {"code": 0, "message": "success", "data": vuln_svc.db_info(), "request_id": ctx["rid"]}
+
+
+@route("POST", r"/api/v1/vuln/scan")
+def vuln_scan(ctx):
+    body = ctx["body"] or {}
+    data = vuln_svc.scan(body.get("asset_ids"), ctx["user"])
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
+@route("GET", r"/api/v1/vuln/scans")
+def vuln_scans(ctx):
+    auth.require(ctx["user"], "asset.read", "查看漏洞扫描记录")
+    limit = _int_arg(ctx["query"].get("limit"), "limit", 20, 1, 100)
+    return {"code": 0, "message": "success", "data": vuln_svc.list_scans(limit), "request_id": ctx["rid"]}
+
+
+@route("GET", r"/api/v1/vuln/scans/(?P<scan_id>[^/]+)")
+def vuln_scan_detail(ctx, scan_id: str):
+    auth.require(ctx["user"], "asset.read", "查看漏洞扫描结果")
+    return {"code": 0, "message": "success", "data": vuln_svc.get_scan(scan_id), "request_id": ctx["rid"]}
 
 
 # ---------------------------------------------------------------- 演示

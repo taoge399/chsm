@@ -179,6 +179,84 @@ def check(asset_id: str, user: dict, blueprint_id: str | None = None) -> dict:
     return get(order["id"])
 
 
+def batch_check(asset_ids, user: dict, blueprint_id: str | None = None) -> dict:
+    """批量体检：对选中的每台主机各执行一次只读体检（各自生成一条运行记录）。
+
+    逐台隔离：某台失败只体现在它自己的结果里，不影响其它主机。
+    返回精简汇总（不内嵌每台的完整计划，前端点击「查看详情」再取单机状态）。
+    """
+    require(user, "order.write", "体检")
+    if not isinstance(asset_ids, list) or not asset_ids:
+        raise ApiError(E_PARAM, "请至少选择一台主机", 422)
+    clean: list[str] = []
+    for item in asset_ids:
+        if not isinstance(item, str) or not item.strip():
+            raise ApiError(E_PARAM, "主机编号必须是非空字符串数组", 422)
+        aid = item.strip()
+        if aid not in clean:
+            clean.append(aid)
+    if len(clean) > 50:
+        raise ApiError(E_PARAM, "一次最多体检 50 台主机", 422)
+
+    results: list[dict] = []
+    for aid in clean:
+        try:
+            run = check(aid, user, blueprint_id)
+        except ApiError as exc:
+            results.append({"asset_id": aid, "ok": False, "error": exc.message, "hint": exc.hint})
+            continue
+        except Exception as exc:  # noqa: BLE001 - 单台异常隔离
+            results.append({"asset_id": aid, "ok": False, "error": f"体检失败：{exc}"})
+            continue
+        plan = run.get("plan") or {}
+        host = (plan.get("hosts") or [{}])[0]
+        stats = plan.get("stats") or {}
+        items = host.get("items") or []
+        total = len(items)
+        compliant = stats.get("compliant", sum(1 for i in items if i.get("action") == "compliant"))
+        results.append({
+            "asset_id": aid,
+            "hostname": host.get("hostname") or run.get("name"),
+            "ok": True,
+            "run_id": run["id"],
+            "status": run["status"],
+            "status_label": run.get("status_label"),
+            "host_status": host.get("status") or "change",
+            "reason": host.get("reason") or "",
+            "blueprint_id": run["blueprint_id"],
+            "blueprint_name": run["blueprint_name"],
+            "summary": {
+                "total": total,
+                "compliant": compliant,
+                "fixable": stats.get("changes", 0),
+                "manual": stats.get("manual", 0),
+                "forbidden": stats.get("forbidden", 0),
+                "check_only": stats.get("check_only", 0),
+            },
+            "rate": round(compliant * 100 / total) if total else None,
+            "created_at": run["created_at"],
+        })
+
+    from ..core import audit
+
+    audit.audit(user["username"], "run.batch_checked", None, detail={
+        "hosts": len(clean),
+        "ok": sum(1 for r in results if r["ok"]),
+        "failed": sum(1 for r in results if not r["ok"]),
+    })
+    return {
+        "checked_at": db.utcnow(),
+        "blueprint_id": blueprint_id or "",
+        "results": results,
+        "summary": {
+            "total": len(results),
+            "ok": sum(1 for r in results if r["ok"]),
+            "failed": sum(1 for r in results if not r["ok"]),
+            "with_fixable": sum(1 for r in results if r["ok"] and (r.get("summary") or {}).get("fixable")),
+        },
+    }
+
+
 def _select_codes(order_id: str, plan: dict, codes: list[str] | None) -> dict:
     """按操作人选定的检查项裁剪计划：未选中的可自动项标为 skipped。codes=None 表示全部可自动项。"""
     if codes is not None:

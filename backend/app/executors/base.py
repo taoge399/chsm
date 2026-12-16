@@ -43,6 +43,27 @@ class ActionResult:
     changed: bool = True
 
 
+@dataclass
+class ScriptResult:
+    """自定义脚本在单台主机上的执行结果。"""
+    ok: bool
+    exit_code: int | None = None
+    output: str = ""
+    detail: str = ""
+    duration_ms: int = 0
+
+
+# 脚本输出保留上限：安装类脚本日志很长，落库前截断，避免把 SQLite 撑爆。
+SCRIPT_OUTPUT_LIMIT = 16000
+
+
+def truncate_output(text: str, limit: int = SCRIPT_OUTPUT_LIMIT) -> str:
+    text = text or ""
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"\n…（输出过长，已截断，共 {len(text)} 字符）"
+
+
 class Executor:
     name = "base"
     simulated = True
@@ -63,6 +84,18 @@ class Executor:
         raise NotImplementedError
 
     def snapshot(self, asset: dict) -> dict:  # pragma: no cover
+        raise NotImplementedError
+
+    def run_script(self, asset: dict, *, content: str, shell: str, args: list[str],
+                   timeout: int) -> ScriptResult:  # pragma: no cover - 接口定义
+        raise NotImplementedError
+
+    def collect_scan_facts(self, asset: dict) -> dict:  # pragma: no cover - 接口定义
+        """采集漏洞扫描所需的主机事实：已安装包版本、内核、监听端口。
+
+        失败时返回 {"error": "..."}，成功时返回
+        {"packages": {name: version}, "kernel": "...", "ports": [...]}。
+        """
         raise NotImplementedError
 
 

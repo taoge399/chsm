@@ -26,18 +26,31 @@ python run.py                     # http://127.0.0.1:8788
 
 ## 界面与主流程
 
-侧边栏 5 项：**安全总览 / 主机管理 / 体检与修复 / 安全报告 / 系统设置**。
+侧边栏 7 项：**安全总览 / 主机管理 / 体检与修复 / 漏洞扫描 / 脚本部署 / 安全报告 / 系统设置**。
 
 1. 安全总览：4 个 KPI + 合规环形图与环境分布 + 风险主机 + 5 步工作流程 + 最近操作时间线。
 2. 主机管理：新增、CSV 导入、测试连通、信任主机指纹、删除；可设环境与提权方式（`none`/`sudo`）。
-3. 体检与修复：选一台主机与蓝图 → 一键体检 → 看检查项表 → 每项「修复此项」或「一键修复」→ 复验。
-   执行中可急停；任一主机修复失败自动回滚。
-4. 安全报告：按最近一次运行生成报告，支持 JSON / Markdown / HTML 预览与下载。
-5. 设置：改口令、平台信息、规则包重载、自检、用户列表、操作日志。
+3. 体检与修复：主机卡片可单选或多选（全选/清空）。单选一台 → 选蓝图 → 一键体检 → 看检查项表 →
+   每项「修复此项」或「一键修复」→ 复验；多选后「批量体检」逐台只读体检并各自生成记录，
+   单台失败隔离，结果可按台点「查看详情」进入单机修复/复验。执行中可急停；任一主机修复失败自动回滚。
+4. 漏洞扫描：基于离线特征库（`rules/vulnerability/vuln-db.json`，6 条 CVE 版本区间特征 + 12 条高危监听端口规则）
+   只读采集主机已安装软件包版本（dpkg/rpm）、内核与监听端口，命中的风险项带严重级别、置信度、组件版本、
+   修复建议与参考链接；支持多选主机、历史扫描回看。**离线匹配为「疑似」语义**，发行版回移植补丁可能导致误报，
+   处置前需人工复核。
+5. 脚本部署：执行自定义脚本部署应用（如 AnyLink、fail2ban），内置 2 个示例模板（AnyLink 为骨架模板，
+   不含真实下载地址，需自行补全）。脚本支持「内容存库」或「路径引用」（平台服务器绝对路径，执行时重新读取，
+   不接受 URL）；解释器 bash/sh/python3，可设超时与默认参数；逐台记录退出码、耗时与截断输出（16000 字符），
+   支持急停（当前主机执行结束后生效）。**脚本副作用不会自动回滚**，界面有明确警示。
+6. 安全报告：按最近一次运行生成报告，支持 JSON / Markdown / HTML 预览与下载。
+7. 设置：改口令、平台信息、规则包重载、自检、用户列表、操作日志。
 
 对应接口：`GET /api/v1/assets/{id}/state`、`POST /api/v1/assets/{id}/check`、
+`POST /api/v1/checks`（批量体检 `{asset_ids, blueprint_id?}`）、
 `POST /api/v1/assets/{id}/fix`（可带 `codes` 只修指定项；支持 `run_id` 与 `Idempotency-Key`）、
-`POST /api/v1/assets/{id}/verify`、`GET /api/v1/assets/{id}/report?format=json|md|html`。
+`POST /api/v1/assets/{id}/verify`、`GET /api/v1/assets/{id}/report?format=json|md|html`、
+`GET|POST /api/v1/scripts`、`GET|POST|DELETE /api/v1/scripts/{id}`、`POST /api/v1/scripts/{id}/run`、
+`GET /api/v1/script-runs`、`GET /api/v1/script-runs/{id}`、`POST /api/v1/script-runs/{id}/stop`、
+`GET /api/v1/vuln/db`、`POST /api/v1/vuln/scan`、`GET /api/v1/vuln/scans`、`GET /api/v1/vuln/scans/{id}`。
 
 ## 基线标准
 
@@ -61,8 +74,8 @@ CIS Linux Benchmark** 重做，每条规则带 `standards` 标准依据，报告
 ## 测试与自检
 
 ```bash
-python tests/test_units.py        # 150 项纯函数单测（比较语义/配置改写/缺失状态/账户与哈希解析/rpm 提供关系/指纹去重/SysV 与 openSUSE 兼容/规则包校验/蓝图/回滚）
-python tests/api_flow.py          # 64 项 HTTP 端到端回归（自起临时服务，跑完整主流程）
+python tests/test_units.py        # 164 项纯函数单测（比较语义/配置改写/缺失状态/账户与哈希解析/rpm 提供关系/指纹去重/SysV 与 openSUSE 兼容/规则包校验/蓝图/回滚/漏洞特征匹配/监听端口解析/脚本字段校验）
+python tests/api_flow.py          # 94 项 HTTP 端到端回归（自起临时服务，跑完整主流程）
 python scripts/chsmctl.py doctor  # 现场自检，每项带处理建议
 python scripts/chsmctl.py backup  # 一致性备份包
 python scripts/build_baseline_pack.py  # 重新生成基线规则包 rp-2026.12.3 与 7 套蓝图

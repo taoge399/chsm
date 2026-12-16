@@ -767,6 +767,70 @@ plan2 = {"plan_id": "PL-1", "blueprint_id": "bp", "blueprint_version": "1", "rul
 check("执行通道纳入计划指纹",
       planner.plan_digest(plan2) != planner.plan_digest({**plan2, "simulated": False}))
 
+print("== 漏洞特征匹配与监听端口解析 ==")
+from app.services import vulnscan  # noqa: E402
+
+check("版本解析：epoch 与 p 修订号", vulnscan.parse_version("1:8.9p1-3ubuntu0.10") == (8, 9, 0, 1),
+      str(vulnscan.parse_version("1:8.9p1-3ubuntu0.10")))
+check("版本解析：短版本补零", vulnscan.parse_version("0.120") == (0, 120, 0, 0))
+check("版本解析：非法输入返回 None", vulnscan.parse_version("abc") is None)
+entry = {"id": "CVE-T", "packages": ["openssh-server"], "gte": "8.5p1", "lt": "9.8p1"}
+check("特征命中：区间内版本",
+      vulnscan.match_entry(entry, {"openssh-server": "1:8.9p1-3ubuntu0.10"}) ==
+      {"package": "openssh-server", "version": "1:8.9p1-3ubuntu0.10"})
+check("特征不命中：已到修复版本", vulnscan.match_entry(entry, {"openssh-server": "1:9.8p1-1"}) is None)
+check("特征不命中：低于受影响下界", vulnscan.match_entry(entry, {"openssh": "8.0p1"}) is None)
+vdemo = {"entries": [{"id": "CVE-X", "title": "示例", "severity": "high", "packages": ["sudo"],
+                      "lt": "1.9.5p2", "fixed": "1.9.5p2", "advice": "升级", "confidence": "中"}],
+         "risky_ports": [{"port": 6379, "proto": "tcp", "service": "Redis", "severity": "high", "advice": "限制来源"}]}
+fs = vulnscan.evaluate_facts({
+    "packages": {"sudo": "1.8.23-10.el7"},
+    "ports": [
+        {"proto": "tcp", "addr": "0.0.0.0", "port": 6379, "exposed": True},
+        {"proto": "tcp", "addr": "127.0.0.1", "port": 6379, "exposed": False},
+        {"proto": "tcp", "addr": "0.0.0.0", "port": 22, "exposed": True},
+    ]}, vdemo)
+check("事实评估：CVE 与暴露端口各命中一项，回环监听不报",
+      sorted(f["kind"] for f in fs) == ["cve", "exposure"] and len(fs) == 2, str(fs))
+check("事实评估：命中项带严重级别与可信度", all(f.get("severity") == "high" and f.get("confidence") for f in fs))
+ports = ssh.parse_listening_ports(
+    "Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port\n"
+    "tcp   LISTEN 0      128    0.0.0.0:22         0.0.0.0:*\n"
+    "tcp   LISTEN 0      128    127.0.0.1:6379     0.0.0.0:*\n"
+    "tcp6  LISTEN 0      128    [::]:9200          [::]:*\n"
+    "udp   UNCONN 0      0      10.0.0.5:68        0.0.0.0:*\n")
+check("ss 端口解析：区分对外与回环、IPv6 去括号",
+      [(p["addr"], p["port"], p["exposed"]) for p in ports] ==
+      [("0.0.0.0", 22, True), ("127.0.0.1", 6379, False), ("::", 9200, True), ("10.0.0.5", 68, True)],
+      str(ports))
+ns = ssh.parse_listening_ports(
+    "Active Internet connections (only servers)\n"
+    "Proto Recv-Q Send-Q Local Address           Foreign Address         State\n"
+    "tcp        0      0 0.0.0.0:23              0.0.0.0:*               LISTEN\n")
+check("netstat 端口解析", [(p["addr"], p["port"], p["exposed"]) for p in ns] == [("0.0.0.0", 23, True)],
+      str(ns))
+pk = ssh.parse_package_versions("curl 7.61.1-34.el8\nopenssh 8.0p1-24.el8\n\nbadline\n")
+check("包版本解析", pk == {"curl": "7.61.1-34.el8", "openssh": "8.0p1-24.el8"}, str(pk))
+
+print("== 脚本字段校验 ==")
+from app.services import scripts as scripts_svc  # noqa: E402
+
+p1 = scripts_svc.validate_script_payload({"name": " 巡检 ", "source": "content", "content": "echo hi",
+                                          "shell": "bash", "timeout": 60})
+check("脚本字段归一化", p1.get("name") == "巡检" and p1.get("timeout") == 60 and p1.get("shell") == "bash")
+bad = False
+try:
+    scripts_svc.validate_script_payload({"name": "x", "source": "content", "timeout": 1})
+except ApiError as exc:
+    bad = exc.status == 422
+check("脚本超时越界 422", bad)
+bad2 = False
+try:
+    scripts_svc.validate_script_payload({"name": "x", "source": "content", "path": "rel.sh"})
+except ApiError as exc:
+    bad2 = exc.status == 422
+check("相对脚本路径 422", bad2)
+
 print("== Python 3.11 语法兼容 ==")
 import ast  # noqa: E402
 
