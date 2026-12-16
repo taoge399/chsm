@@ -46,7 +46,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "时间不一致会导致日志无法对齐、证书校验失败、审计追溯失真。",
       "check": {
@@ -90,7 +91,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "chronyd 未启用时，主机重启后时间会漂移，影响证书校验与日志对齐。",
       "check": {
@@ -134,7 +136,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "除 root 外的 UID 0 账户等价于超级用户，通常是后门或误配。",
       "check": {
@@ -172,7 +175,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "空口令账户可被直接登录，属于最高风险项。",
       "check": {
@@ -210,7 +214,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "/etc/passwd 权限过宽会让普通用户篡改账户信息。",
       "check": {
@@ -257,7 +262,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "/etc/shadow 保存口令哈希，权限不得向其他用户或组开放（标准为 640 root:shadow 或更严格）。",
       "check": {
@@ -304,7 +310,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "/etc/group 权限过宽可被篡改，用于把账号加入特权组。",
       "check": {
@@ -350,7 +357,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "/etc/gshadow 保存组口令与管理信息，权限不得宽于 640。",
       "check": {
@@ -396,7 +404,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "除 root 外拥有 GID 0 的账户同样属于特权组，应清理。",
       "check": {
@@ -434,7 +443,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "系统内置账户（UID<1000）应使用 nologin/false，避免被用于交互登录或提权。",
       "check": {
@@ -472,7 +482,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "口令长期不更换会放大泄露后的影响面；业界与云基线通常要求不超过 90 天。",
       "check": {
@@ -521,7 +532,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "允许立即反复改口令会绕过口令历史策略。",
       "check": {
@@ -568,7 +580,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "过短口令易被暴力破解；等保三级与主流云基线一般要求至少 8 位。",
       "check": {
@@ -617,7 +630,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "单一字符类型的口令熵不足，云基线通常要求大写/小写/数字/符号四类中至少三类，等保三级要求更严。",
       "check": {
@@ -666,7 +680,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "MD5/SHA-256 已不推荐用于口令存储，应使用 SHA-512（$6$）或 yescrypt（$y$）。",
       "check": {
@@ -706,7 +721,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "root 直接登录放大了口令爆破与密钥泄露的影响面。",
       "check": {
@@ -751,7 +767,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "口令认证是暴力破解的主要入口。",
       "check": {
@@ -795,7 +812,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "长期挂起的会话容易被旁人接管；ClientAliveInterval 建议不超过 300 秒。",
       "check": {
@@ -841,7 +859,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "限制尝试次数可显著降低在线爆破成功率；建议不超过 4 次。",
       "check": {
@@ -888,7 +907,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "ClientAliveCountMax 过大时，失联客户端会长时间占用会话；建议不超过 3 次。",
       "check": {
@@ -934,7 +954,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "PermitEmptyPasswords yes 允许空口令账户直接登录。",
       "check": {
@@ -978,7 +999,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "X11 转发会扩大攻击面并可能泄露图形会话数据。",
       "check": {
@@ -1021,7 +1043,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "允许任意 TCP 转发可被用来绕过网络访问控制、做内网穿透。",
       "check": {
@@ -1066,7 +1089,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "rhosts 基于主机名/IP 信任，可被伪造来源绕过认证。",
       "check": {
@@ -1109,7 +1133,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "HostbasedAuthentication 依赖主机密钥与 rhosts，配置不当易被冒用。",
       "check": {
@@ -1152,7 +1177,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "LogLevel 过低会丢失登录失败、密钥指纹等审计所需信息。",
       "check": {
@@ -1199,7 +1225,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "非路由主机开启转发会被用于横向穿透；容器/路由/NAT 主机需登记豁免。",
       "check": {
@@ -1245,7 +1272,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "接受重定向可能被利用篡改路由表。",
       "check": {
@@ -1291,7 +1319,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "新网卡继承默认配置，同样不能接受重定向。",
       "check": {
@@ -1337,7 +1366,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "主机不应充当路由器发送重定向。",
       "check": {
@@ -1383,7 +1413,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "源路由可被用于绕过路径上的访问控制。",
       "check": {
@@ -1429,7 +1460,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "避免主机被用作 Smurf 放大攻击的反射源。",
       "check": {
@@ -1475,7 +1507,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "记录源地址不可路由的报文，便于发现地址伪造与扫描。",
       "check": {
@@ -1521,7 +1554,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "丢弃源地址与路由不一致的报文，缓解 IP 伪造。",
       "check": {
@@ -1567,7 +1601,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "在 SYN 队列耗尽时仍能维持服务，缓解 SYN Flood。",
       "check": {
@@ -1613,7 +1648,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "ASLR 增加内存破坏类漏洞的利用难度。",
       "check": {
@@ -1659,7 +1695,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "特权进程 core dump 可能泄露敏感内存数据。",
       "check": {
@@ -1705,7 +1742,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "内核日志可能泄露地址与驱动信息，仅允许 root 读取。",
       "check": {
@@ -1751,7 +1789,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "避免 /proc/kallsyms 向普通用户暴露内核地址。",
       "check": {
@@ -1797,7 +1836,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "防止低权限进程附加调试其它进程；部分内核未启用 yama 时读数未知，不判不合规。",
       "check": {
@@ -1843,7 +1883,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "telnet 明文传输凭据；不存在该服务视为满足。",
       "check": {
@@ -1888,7 +1929,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "rsh/rlogin 明文且基于主机信任，风险极高。",
       "check": {
@@ -1933,7 +1975,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "TFTP 无认证且明文，常被用于内网横向传输载荷。",
       "check": {
@@ -1978,7 +2021,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "avahi-daemon 广播主机信息并暴露 mDNS 端口，服务器通常不需要。",
       "check": {
@@ -2022,7 +2066,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "服务器不应运行打印服务，减少不必要的监听端口与本地提权面。",
       "check": {
@@ -2065,9 +2110,10 @@
       "applies_to": [
         "rhel",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
-      "rationale": "firewalld 是 RHEL 系默认防火墙；Debian/Ubuntu 默认用 ufw，由 FW-002 覆盖。",
+      "rationale": "firewalld 是 RHEL/openSUSE 系默认防火墙；Debian/Ubuntu 默认用 ufw，由 FW-002 覆盖。",
       "check": {
         "kind": "firewall_state",
         "key": "firewalld",
@@ -2191,9 +2237,10 @@
       "category_label": "网络安全",
       "severity": "medium",
       "applies_to": [
-        "debian"
+        "debian",
+        "suse"
       ],
-      "rationale": "Ubuntu/Debian 默认使用 AppArmor 做强制访问控制，服务应处于启用状态。",
+      "rationale": "Ubuntu/Debian/openSUSE 默认使用 AppArmor 做强制访问控制，服务应处于启用状态。",
       "check": {
         "kind": "service_state",
         "key": "apparmor",
@@ -2236,7 +2283,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "缺少审计服务时无法满足事后追溯要求。",
       "check": {
@@ -2281,7 +2329,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "rsyslog 负责把认证、sudo、计划任务等日志落盘；未启用会丢失关键审计信息。",
       "check": {
@@ -2326,7 +2375,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "audit.log 容量过小会过早轮转覆盖，影响事件追溯；建议单文件不小于 8 MB。",
       "check": {
@@ -2375,7 +2425,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "Storage=auto 在部分环境下会退化为内存日志，重启即丢失。",
       "check": {
@@ -2421,7 +2472,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "计划任务配置可被非特权用户修改会导致持久化提权。",
       "check": {
@@ -2467,7 +2519,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "cron.d 目录可被普通用户写入等同于任意 root 计划任务。",
       "check": {
@@ -2514,7 +2567,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "可执行位的临时目录常被用于投放提权载荷。",
       "check": {
@@ -2559,7 +2613,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "/var/tmp 同样应禁止执行设备文件与 setuid。",
       "check": {
@@ -2603,7 +2658,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "共享内存可被写入并执行恶意载荷，应禁止执行设备文件与 setuid。",
       "check": {
@@ -2647,7 +2703,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "cramfs/freevxfs/jffs2/hfs/hfsplus/udf 等模块在服务器上几乎不用，加载面越小越安全。",
       "check": {
@@ -2693,7 +2750,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "缺少基础工具会导致后续巡检、排障与回滚验证无法执行。",
       "check": {
@@ -2737,7 +2795,8 @@
         "rhel",
         "debian",
         "openeuler",
-        "kylin"
+        "kylin",
+        "suse"
       ],
       "rationale": "内核漏洞通常需要重启才能修复；平台不自动升级内核（需要引导回退预案与维护窗口）。",
       "check": {

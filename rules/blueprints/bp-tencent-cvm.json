@@ -9,7 +9,8 @@
     "rhel",
     "debian",
     "openeuler",
-    "kylin"
+    "kylin",
+    "suse"
   ],
   "rules_pack": "rp-2026.12.3",
   "aligned_standards": [

@@ -26,8 +26,9 @@ PACK_VERSION = "rp-2026.12.3"
 PACK_DIR = ROOT / "rules" / "packs" / PACK_VERSION
 BP_DIR = ROOT / "rules" / "blueprints"
 
-ALL = ["rhel", "debian", "openeuler", "kylin"]
+ALL = ["rhel", "debian", "openeuler", "kylin", "suse"]
 RHEL = ["rhel", "openeuler", "kylin"]  # 注：openEuler / 麒麟默认不一定启用 SELinux，FW-003 只放 rhel+kylin
+FIREWALLD = RHEL + ["suse"]  # RHEL 系与 openSUSE 默认用 firewalld；Debian 系走 FW-002
 SELINUX_FAMILY = ["rhel", "kylin"]
 
 STANDARDS = [
@@ -372,8 +373,8 @@ RULES += [
          rem("disable_service", "disabled", "confirm", note="若主机兼作打印服务器请登记豁免。"),
          {"good": "disabled", "bad": ["enabled", "active"], "weight": 22},
          refs(cis="2")),
-    rule("FW-001", "主机防火墙启用（firewalld）", "network", "网络安全", "medium", RHEL,
-         "firewalld 是 RHEL 系默认防火墙；Debian/Ubuntu 默认用 ufw，由 FW-002 覆盖。",
+    rule("FW-001", "主机防火墙启用（firewalld）", "network", "网络安全", "medium", FIREWALLD,
+         "firewalld 是 RHEL/openSUSE 系默认防火墙；Debian/Ubuntu 默认用 ufw，由 FW-002 覆盖。",
          {"kind": "firewall_state", "key": "firewalld", "expect": "active",
           "display": "firewalld：{value}", "target_display": "firewalld 运行中"},
          rem("enable_firewall", "active", "confirm",
@@ -395,8 +396,8 @@ RULES += [
                 rollback="manual", restart=True),
          {"good": "enforcing", "bad": ["permissive", "disabled"], "weight": 24},
          refs("8.1.4.2", "1")),
-    rule("FW-004", "AppArmor 启用", "network", "网络安全", "medium", ["debian"],
-         "Ubuntu/Debian 默认使用 AppArmor 做强制访问控制，服务应处于启用状态。",
+    rule("FW-004", "AppArmor 启用", "network", "网络安全", "medium", ["debian", "suse"],
+         "Ubuntu/Debian/openSUSE 默认使用 AppArmor 做强制访问控制，服务应处于启用状态。",
          {"kind": "service_state", "key": "apparmor", "expect": "enabled",
           "display": "apparmor：{value}", "target_display": "apparmor 已启用"},
          manual("若系统未安装 AppArmor 请先安装 apparmor 并加载 profile；修改后需重启或 reload。",
@@ -595,7 +596,7 @@ def main() -> None:
         "tier": "check",
         "summary": "只采集、只判定，不写入任何配置。覆盖全量规则（含人工项与禁止自动项），适用于兼容性未验证的主机、"
                    "生产变更前评估与出报告。",
-        "applies_to": ALL + ["suse", "other"],
+        "applies_to": ALL + ["other"],
         "rules_pack": PACK_VERSION,
         "aligned_standards": ["djbh-2-l3", "cis-linux", "aliyun-ecs", "huawei-hss", "ctyun-host", "tencent-cvm"],
         "extends": "bp-hardened-linux",

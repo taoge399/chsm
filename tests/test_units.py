@@ -444,6 +444,7 @@ svc_rule = {"code": "SVC-001", "name": "停用 telnet", "category": "service", "
                       "display": "telnet.socket：{value}", "target_display": "已停用"},
             "remediate": {"action": "disable_service", "value": "disabled", "mode": "auto", "rollback": "auto"}}
 ex_old_systemd = FakeCompatSSH({
+    ("sh", "-c", "command -v systemctl"): (0, "/usr/bin/systemctl\n", ""),
     ("systemctl", "is-enabled", "telnet.socket"):
         (1, "", "Failed to get unit file state for telnet.socket: No such file or directory\n"),
 })
@@ -489,6 +490,8 @@ act3, _ = planner._downgrade_unfixable({"value": "not-found"}, "auto", {"action"
 check("停用类不受影响", act3 == "auto")
 act4, _ = planner._downgrade_unfixable({"value": "not-found"}, "auto", {"action": "enable_firewall"})
 check("ufw 未安装启用的自动项 → 降级 manual", act4 == "manual")
+act4b, note4b = planner._downgrade_unfixable({"value": "not-installed"}, "confirm", {"action": "enable_firewall"})
+check("firewalld not-installed 的启用项 → 降级 manual", act4b == "manual" and "安装" in note4b, f"{act4b}/{note4b}")
 root_rule = {"check": {"kind": "sshd_config", "key": "PermitRootLogin", "expect": "no"}}
 set_root = {"action": "set_sshd", "value": "no", "mode": "confirm", "rollback": "auto"}
 act5, note5 = planner._downgrade_unfixable({"value": "yes"}, "confirm", set_root, root_rule, {"credential_ref": "root"})
@@ -498,6 +501,180 @@ check("非 root 接入时禁止 root 登录仍为 confirm", act6 == "confirm")
 act7, _ = planner._downgrade_unfixable({"value": "yes"}, "auto", {"action": "set_sshd", "value": "no", "mode": "auto"},
                                        {"check": {"kind": "sshd_config", "key": "PasswordAuthentication"}}, {"credential_ref": "root"})
 check("禁用口令登录不受 root 接入影响", act7 == "auto")
+
+print("== 老系统兼容：OpenSSH 5.3 / SysV / openSUSE 16 ==")
+
+
+class LegacySSH(ssh.SSHExecutor):
+    def __init__(self, replies):
+        self.replies = replies
+        self.calls = []
+
+    def _known_hosts(self, asset):
+        return pathlib.Path("kh_test")
+
+    def _run(self, asset, argv, stdin_text=None, timeout=None):
+        self.calls.append(list(argv))
+        for k, res in self.replies.items():
+            if tuple(argv[:len(k)]) == k:
+                return res
+        return 127, "", "bash: command not found"
+
+
+argv = ssh.SSHExecutor()._ssh_argv({"id": "A", "management_ip": "1.2.3.4", "credential_ref": "root", "ssh_port": 22})
+j = " ".join(argv)
+check("SSH 参数保留主机指纹强校验", "StrictHostKeyChecking=yes" in j and "BatchMode=yes" in j, j)
+check("SSH 参数允许老服务器 ssh-rsa 主机密钥/用户签名",
+      "HostKeyAlgorithms=+ssh-rsa" in j and "PubkeyAcceptedAlgorithms=+ssh-rsa" in j, j)
+
+pr6 = FakeProbeSSH("CentOS release 6.8 (Final)\nx86_64\n").probe({"id": "A", "management_ip": "1.1.1.1", "ssh_port": 22})
+check("无 /etc/os-release 时 probe 用 redhat-release 兜底",
+      pr6.reachable is True and "CentOS release 6.8 (Final)" in pr6.detail and "(x86_64)" in pr6.detail, pr6.detail)
+
+sysv_no = {("sh", "-c", "command -v systemctl"): (1, "", "")}
+ex_sysv = LegacySSH({
+    **sysv_no,
+    ("chkconfig", "--list", "auditd"): (0, "auditd         \t0:off\t1:off\t2:on\t3:on\t4:on\t5:on\t6:off\n", ""),
+    ("chkconfig", "--list", "telnet.socket"): (1, "", "error reading information on service telnet.socket: No such file or directory\n"),
+})
+auditd_svc = {"code": "LOG-001", "check": {"kind": "service_state", "key": "auditd", "expect": "enabled"},
+              "remediate": {"action": "enable_service", "value": "enabled", "mode": "confirm"}}
+telnet_svc = {**svc_rule, "check": {**svc_rule["check"], "key": "telnet.socket"}}
+v_aud, e_aud = ex_sysv._read_one({"id": "A", "privilege": "none"}, auditd_svc, {})
+v_tel, e_tel = ex_sysv._read_one({"id": "A", "privilege": "none"}, telnet_svc, {})
+check("SysV chkconfig 读服务自启：auditd → enabled", v_aud == "enabled" and e_aud == "", f"{v_aud}/{e_aud}")
+check("SysV chkconfig 未知服务 → not-found（停用项合规）", v_tel == "not-found" and e_tel == "", f"{v_tel}/{e_tel}")
+
+ex_sysv_tz = LegacySSH({
+    **sysv_no,
+    ("cat", "/etc/sysconfig/clock"): (0, 'ZONE="Asia/Shanghai"\nUTC=false\n', ""),
+})
+tz_rule = {"code": "SYS-001", "check": {"kind": "timezone", "key": "timezone", "expect": "Asia/Shanghai"},
+           "remediate": {"action": "set_timezone", "value": "Asia/Shanghai", "mode": "auto"}}
+v_tz, e_tz = ex_sysv_tz._read_one({"id": "A", "privilege": "none"}, tz_rule, {})
+check("SysV 无 timedatectl 时从 /etc/sysconfig/clock 读时区", v_tz == "Asia/Shanghai" and e_tz == "", f"{v_tz}/{e_tz}")
+
+ex_sysv_fw = LegacySSH({**sysv_no, ("rpm", "-q", "firewalld"): (1, "", "package firewalld is not installed\n")})
+fw_rule = {"code": "FW-001", "check": {"kind": "firewall_state", "key": "firewalld", "expect": "active"},
+           "remediate": {"action": "enable_firewall", "value": "active", "mode": "confirm"}}
+v_fw, e_fw = ex_sysv_fw._read_one({"id": "A", "privilege": "none", "os_family": "rhel"}, fw_rule, {})
+check("无 systemd 且未装 firewalld → not-installed（降级人工，不拖垮一键修复）",
+      v_fw == "not-installed" and e_fw == "", f"{v_fw}/{e_fw}")
+
+ex_os_logindefs = LegacySSH({
+    ("cat", "/etc/login.defs"): (1, "", "cat: /etc/login.defs: No such file or directory"),
+    ("cat", "/usr/etc/login.defs"): (0, "PASS_MAX_DAYS\t99999\nPASS_MIN_DAYS\t0\n", ""),
+})
+ld_rule = {"code": "ACCT-009", "check": {"kind": "config_value", "key": "/etc/login.defs", "param": "PASS_MAX_DAYS",
+                                         "expect": "90", "op": "le"},
+           "remediate": {"action": "set_config", "value": "90", "mode": "confirm"}}
+v_ld, e_ld = ex_os_logindefs._read_one({"id": "A", "privilege": "none"}, ld_rule, {})
+check("openSUSE vendor 路径 /usr/etc/login.defs 兜底读取", v_ld == "99999" and e_ld == "", f"{v_ld}/{e_ld}")
+
+ex_pwq_usr = LegacySSH({
+    ("cat", "/etc/security/pwquality.conf"): (1, "", "cat: /etc/security/pwquality.conf: No such file or directory"),
+    ("test", "-d", "/etc/security"): (1, "", ""),
+    ("test", "-d", "/usr/etc/security"): (0, "", ""),
+})
+v_pwq, _ = ex_pwq_usr._read_one({"id": "A", "privilege": "none"}, pwq_rule, {})
+check("/etc 目录缺失但 /usr/etc 同名目录存在 → 按缺配置可补写", v_pwq == "missing", v_pwq)
+
+# set_config：从 vendor 文件拷贝完整底稿写入 /etc，避免新建单行 login.defs 冲掉其它默认值
+class FakeWriteSSH(LegacySSH):
+    def __init__(self):
+        super().__init__({})
+        self.files = {"/usr/etc/login.defs": "PASS_MAX_DAYS\t99999\nUID_MIN\t1000\n"}
+        self.stdin = ""
+
+    def _run(self, asset, argv, stdin_text=None, timeout=None):
+        self.calls.append(list(argv))
+        if argv[:2] == ["cat", "/usr/etc/login.defs"]:
+            return 0, self.files["/usr/etc/login.defs"], ""
+        if argv[:2] == ["cat", "/etc/login.defs"]:
+            if "/etc/login.defs" in self.files:
+                return 0, self.files["/etc/login.defs"], ""
+            return 1, "", "cat: /etc/login.defs: No such file or directory"
+        if argv and argv[0] == "tee" and stdin_text is not None:
+            self.files[argv[1]] = stdin_text
+            return 0, "", ""
+        if argv[:2] == ["cat", "/etc/login.defs"]:
+            return 0, self.files["/etc/login.defs"], ""
+        if argv[:2] == ["test", "-d"]:
+            return 0, "", ""
+        return 0, "", ""
+
+
+ex_w = FakeWriteSSH()
+res_w = ex_w.apply({"id": "A", "privilege": "none"}, ld_rule, "99999")
+written = ex_w.files.get("/etc/login.defs", "")
+check("set_config 写入 /etc/login.defs 时以 vendor 文件为底稿",
+      res_w.ok is True and "PASS_MAX_DAYS\t90" in written and "UID_MIN\t1000" in written, written)
+
+# install_packages：无 dnf 回退 yum；suse 用 zypper
+class FakePkgSSH(LegacySSH):
+    pass
+
+
+ex_pkg = FakePkgSSH({
+    ("dnf", "install", "-y", "chrony"): (127, "", "bash: dnf: command not found\n"),
+    ("yum", "install", "-y", "chrony"): (0, "Complete!", ""),
+})
+pkg_rule_full = {**pkg_rule, "check": {**pkg_rule["check"], "key": "chrony"}}
+res_pkg = ex_pkg.apply({"id": "A", "os_family": "rhel", "privilege": "none"}, pkg_rule_full, "missing:chrony")
+check("install_packages 无 dnf 时回退 yum", res_pkg.ok is True and ["yum", "install", "-y", "chrony"] in ex_pkg.calls,
+      str(ex_pkg.calls))
+ex_zypper = FakePkgSSH({("zypper", "--non-interactive", "install", "-y", "chrony"): (0, "done", "")})
+res_z = ex_zypper.apply({"id": "A", "os_family": "suse", "privilege": "none"}, pkg_rule_full, "missing:chrony")
+check("install_packages 在 suse 上用 zypper", res_z.ok is True, str(ex_zypper.calls))
+
+# reload_service：SysV 无 systemctl 时用 service sshd reload
+ex_rl = LegacySSH({**sysv_no, ("service", "sshd", "reload"): (0, "Reloading sshd: [  OK  ]", "")})
+rl = ex_rl.reload_service({"id": "A", "privilege": "none"}, sshd_rule)
+check("SysV reload_service 回退 service sshd reload", rl.ok is True, rl.detail)
+
+# enable_service：SysV 用 chkconfig + service
+ex_en = LegacySSH({**sysv_no, ("chkconfig", "--list", "chronyd"): (0, "chronyd\t0:off\t2:on\t3:on\t5:on\n", ""),
+                   ("chkconfig", "chronyd", "on"): (0, "", ""),
+                   ("service", "chronyd", "start"): (0, "Starting chronyd: [  OK  ]", "")})
+en_rule = {"code": "SYS-002", "check": {"kind": "service_state", "key": "chronyd", "expect": "enabled"},
+           "remediate": {"action": "enable_service", "value": "enabled", "mode": "auto"}}
+res_en = ex_en.apply({"id": "A", "privilege": "none"}, en_rule, "disabled")
+check("SysV enable_service 用 chkconfig on + service start",
+      res_en.ok is True and ["chkconfig", "chronyd", "on"] in ex_en.calls and ["service", "chronyd", "start"] in ex_en.calls,
+      str(ex_en.calls))
+
+
+# 远端写文件必须发原始 LF 字节：Windows 文本模式会把 \n 翻成 \r\n，
+# openSUSE 的 shadow 解析 login.defs 时会因 \r 报 cannot parse（真机踩到过）
+class _RunCaptureSSH(ssh.SSHExecutor):
+    def _ssh_argv(self, asset):
+        return ["ssh"]
+
+
+_orig_run = ssh.subprocess.run
+_captured = {}
+
+
+class _Proc:
+    returncode = 0
+    stdout = b"ok\n"
+    stderr = b""
+
+
+def _fake_run(cmd, **kwargs):
+    _captured.update(kwargs)
+    return _Proc()
+
+
+try:
+    ssh.subprocess.run = _fake_run
+    rc, out, err = _RunCaptureSSH()._run({"id": "A", "privilege": "none"}, ["tee", "/etc/login.defs"],
+                                         stdin_text="PASS_MAX_DAYS\t90\nPASS_MIN_DAYS\t0\n")
+finally:
+    ssh.subprocess.run = _orig_run
+check("_run 传 stdin 时按 UTF-8 原始字节发送（保持 LF）",
+      rc == 0 and out == "ok\n" and _captured.get("input") == b"PASS_MAX_DAYS\t90\nPASS_MIN_DAYS\t0\n"
+      and not _captured.get("text"), str(_captured.get("input"))[:80])
 
 print("== 仿真修复：op=in 取满足判定的值 ==")
 from app.executors import simulate as sim  # noqa: E402

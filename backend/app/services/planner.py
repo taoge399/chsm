@@ -50,7 +50,7 @@ def _downgrade_unfixable(finding: dict, action: str, rem: dict,
     连回滚用的 SSH 连接都建不起来，机器会被直接锁死，绝不能进入一键修复。
     """
     if action in ("auto", "confirm"):
-        if (finding.get("value") == "not-found"
+        if (finding.get("value") in ("not-found", "not-installed")
                 and rem.get("action") in ("enable_service", "enable_firewall")):
             return "manual", "目标机未安装该服务，需先安装对应软件包后再启用。"
         check = (rule or {}).get("check") or {}

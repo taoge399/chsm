@@ -151,12 +151,13 @@ python scripts/chsmctl.py doctor      # 每项含结论 + 处理建议
 
 ## 7. 已知边界（如实声明）
 
-1. **SSH 执行器已做真机联调（Ubuntu 26.04 / OpenSSH 10.2，2026-12-14）**，验证通过的是：
-   指纹登记 → 只读体检（18 条规则全部读到真实值）→ 计划 → 真实下发（写 drop-in + `sshd -T` 确认生效）
-   → 复验（`still_bad=0`）→ 真实失败（目标机缺 auditd）→ **自动回滚把配置还原**。
-   联调中修掉的实现缺陷见 `CHANGELOG` 的 `fix(executor)` 条目。
-   仍未验证：麒麟 V10 / openEuler / CentOS 7 实机；`dnf` 装包路径；SELinux 开启场景；
-   非 systemd 的老系统。这些发行版首次进场仍需照 `docs/08` §4 逐项核对 `task_steps`。
+1. **SSH 执行器已做真机联调**（2026-12-14 起，累计 7 台次：Ubuntu 26.04 / 22.04、CentOS 8 / 6.8、
+   CTyunOS 4、openEuler 22.03、openSUSE Leap 16.0，详见 `docs/09`），验证通过的是：
+   指纹登记 → 只读体检 → 计划 → 真实下发（写 drop-in/主配置 + `sshd -T` 确认生效）→ 复验
+   （`still_bad=0`）→ 真实失败与自动回滚。老系统兼容（OpenSSH 5.3 的 `ssh-rsa`、无 systemd 的
+   SysV `chkconfig`/`service`）已在 CentOS 6.8 实机验证。
+   仍未验证：麒麟 V10 / CentOS 7 实机；`dnf` / `zypper` 装包路径；SELinux 开启场景。这些发行版
+   首次进场仍需照 `docs/08` §4 逐项核对 `task_steps`。
 2. **仿真与真实的差别**：仿真执行器不连主机，它的"修复"是写 `host_states`。因此仿真环境下的结论
    只能证明流程通、不能证明主机达标——报告里对此有强制声明。
 3. **单机 SQLite**：适合单实例部署（并发写入量小）。不做多副本。取舍与迁移路径见 `docs/adr/0003`。

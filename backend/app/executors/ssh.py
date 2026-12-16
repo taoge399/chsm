@@ -30,6 +30,10 @@ SSHD_CONFIG = "/etc/ssh/sshd_config"
 SSHD_DROPIN = "/etc/ssh/sshd_config.d/00-chsm.conf"
 SYSCTL_PERSIST = "/etc/sysctl.d/99-chsm.conf"
 MODPROBE_FILE = "/etc/modprobe.d/chsm-disable.conf"
+# openSUSE Leap 16 等把包自带的 login.defs 放在 /usr/etc，/etc/login.defs 不存在时
+# shadow 会回退读取 vendor 文件（strace 实测：/usr/etc/login.defs + /etc/login.defs.d）。
+# 读取时按实际生效文件取值；写入时从 vendor 文件拷贝一份再改，避免只写一行把其它默认值冲掉。
+CONFIG_VENDOR_FALLBACK = {"/etc/login.defs": "/usr/etc/login.defs"}
 
 
 # ------------------------------------------------------------------ 纯函数（可单测）
@@ -281,6 +285,13 @@ class SSHExecutor(Executor):
             "ServerAliveInterval=10",
             "-o",
             "ServerAliveCountMax=2",
+            # 老系统（CentOS 6 / OpenSSH 5.3 等）只提供 ssh-rsa 主机密钥与 ssh-rsa 用户签名，
+            # OpenSSH 8.8 起客户端默认禁用。`+` 只是追加到默认列表末尾：新服务器仍优先
+            # rsa-sha2/ed25519，主机身份仍由按资产隔离并已人工核对的 known_hosts 固定。
+            "-o",
+            "HostKeyAlgorithms=+ssh-rsa",
+            "-o",
+            "PubkeyAcceptedAlgorithms=+ssh-rsa",
             "-p",
             str(asset.get("ssh_port") or 22),
             "--",
@@ -296,23 +307,59 @@ class SSHExecutor(Executor):
     def _run(self, asset: dict, argv: list[str], stdin_text: str | None = None,
              timeout: int | None = None) -> tuple[int, str, str]:
         cmd = self._ssh_argv(asset) + [self._remote(wrap_privilege(asset.get("privilege"), argv))]
+        timeout = timeout or (config.SSH_CONNECT_TIMEOUT + config.SSH_COMMAND_TIMEOUT)
         try:
-            proc = subprocess.run(
-                cmd,
-                input=stdin_text,
-                capture_output=True,
-                text=True,
-                timeout=timeout or (config.SSH_CONNECT_TIMEOUT + config.SSH_COMMAND_TIMEOUT),
-                check=False,
-            )
+            if stdin_text is not None:
+                # 不能用文本模式传 stdin：Windows 上 subprocess 会把 \n 翻译成 \r\n，
+                # 远端写出的配置就全带 CRLF。openSUSE 的 shadow 解析 login.defs 时
+                # 遇到 \r 直接报 "cannot parse PASS_WARN_AGE value"（真机踩到过）。
+                # 这里显式按 UTF-8 字节发送，保证远端收到的是 LF。
+                proc = subprocess.run(cmd, input=stdin_text.encode("utf-8"), capture_output=True,
+                                      timeout=timeout, check=False)
+                return (proc.returncode,
+                        proc.stdout.decode("utf-8", "replace"),
+                        proc.stderr.decode("utf-8", "replace"))
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
         except subprocess.TimeoutExpired:
-            return 124, "", f"命令超时（>{timeout or config.SSH_CONNECT_TIMEOUT + config.SSH_COMMAND_TIMEOUT}s）"
+            return 124, "", f"命令超时（>{timeout}s）"
         except FileNotFoundError:
             return 127, "", f"未找到 ssh 客户端：{config.SSH_BIN}"
         return proc.returncode, proc.stdout, proc.stderr
 
+    def _has_systemd(self, asset: dict, cache: dict | None = None) -> bool:
+        """目标机是否由 systemd 管理（CentOS 6 等 SysV 主机没有 systemctl）。"""
+        if cache is not None and "has_systemd" in cache:
+            return cache["has_systemd"]
+        code, out, _ = self._run(asset, ["sh", "-c", "command -v systemctl"], timeout=10)
+        ok = code == 0 and bool(out.strip())
+        if cache is not None:
+            cache["has_systemd"] = ok
+        return ok
+
+    def _sysv_service_state(self, asset: dict, key: str) -> tuple[str, str]:
+        code, out, err = self._run(asset, ["chkconfig", "--list", key], timeout=15)
+        if code != 0:
+            low = (err or "").lower()
+            if any(x in low for x in ("unknown service", "no such file", "error reading", "not found")):
+                return "not-found", ""
+            return "unknown", self._fail_reason(code, err)
+        for line in out.splitlines():
+            parts = line.split()
+            if not parts or parts[0] != key:
+                continue
+            states = re.findall(r"\d+:(\w+)", line)
+            if states:
+                return ("enabled" if "on" in states else "disabled"), ""
+        # xinetd 托管服务（如 telnet / tftp）在 chkconfig 里只有 on/off
+        if re.search(r"^\s*" + re.escape(key) + r"\s+(on|off)\s*$", out, re.M):
+            return ("enabled" if re.search(r"\bon\b", out) else "disabled"), ""
+        return "not-found", ""
+
     def _unit_exists(self, asset: dict, unit: str) -> tuple[bool, str]:
         """systemd unit 是否真的存在。不存在时 systemctl 会说 "Unit ... not found"。"""
+        if not self._has_systemd(asset):
+            code, out, _ = self._run(asset, ["chkconfig", "--list", unit], timeout=15)
+            return (True, "sysv") if (code == 0 and out.strip()) else (False, "not-found")
         code, out, err = self._run(asset, ["systemctl", "show", "-p", "LoadState", "--value", unit], timeout=15)
         state = out.strip()
         if code == 0 and state and state != "not-found":
@@ -322,13 +369,17 @@ class SSHExecutor(Executor):
     def _fail_reason(self, code: int, err: str) -> str:
         err = (err or "").strip().splitlines()[-1] if err.strip() else ""
         if code == 255:
-            if "Permission denied" in err:
+            low = (err or "").lower()
+            if "permission denied" in low:
                 return "SSH 认证失败：公钥未被目标主机接受"
-            if "Host key verification failed" in err:
+            if "host key verification failed" in low:
                 return "主机指纹校验未通过（可能是首次接入或主机被替换）"
-            if "Connection timed out" in err or "timed out" in err:
-                return "SSH 连接超时：管理网络不可达"
-            return f"SSH 连接失败：{err or '未知原因'}"
+            if any(x in low for x in ("connection timed out", "timed out", "connection reset", "connection refused",
+                                      "connection closed", "no route to host", "could not resolve", "kex_exchange")):
+                return f"SSH 连接失败：{err or '未知原因'}"
+            # 远程命令自身也可能以 255 退出（如 sysctl 报错），不能一律说成 SSH 连不上
+            tail = err.strip().splitlines()[-1] if err.strip() else "未知原因"
+            return f"命令返回码 255：{tail}"
         if code == 5:
             return "权限不足：请使用具备 sudo 的账号或提权方式"
         if code == 127:
@@ -347,10 +398,15 @@ class SSHExecutor(Executor):
         kh = self._known_hosts(asset)
         if not kh.exists() or kh.stat().st_size == 0:
             return Probe(False, "主机指纹未登记：请先在主机详情确认指纹，平台拒绝盲连", fingerprint=None)
-        code, out, err = self._run(asset, ["bash", "-lc", "cat /etc/os-release; uname -m"], timeout=15)
+        # /etc/os-release 是 systemd 时代才有的（CentOS 6 没有），回退读 redhat-release。
+        code, out, err = self._run(
+            asset,
+            ["bash", "-lc", "cat /etc/os-release 2>/dev/null || cat /etc/redhat-release 2>/dev/null || true; uname -m"],
+            timeout=15,
+        )
         if code != 0:
             return Probe(False, self._fail_reason(code, err))
-        # 输出 = /etc/os-release 多行 + 最后一行的 uname -m。
+        # 输出 = os-release（或 redhat-release 单行）多行 + 最后一行的 uname -m。
         # 以前用 partition("\n") 把首行当 os-release、其余全部当成架构，
         # 导致 CentOS 等多行文件识别不出 PRETTY_NAME，详情里还把整个文件拼进架构。
         lines = out.splitlines()
@@ -359,6 +415,10 @@ class SSHExecutor(Executor):
         for line in lines[:-1]:
             if line.startswith("PRETTY_NAME="):
                 name = line.split("=", 1)[1].strip().strip('"')
+        if not name:
+            plain = [ln.strip() for ln in lines[:-1] if ln.strip() and "=" not in ln]
+            if plain:
+                name = plain[0]
         return Probe(True, f"SSH 连通：{name or 'Linux'} ({arch})", os_hint=name, fingerprint=self._fingerprint(kh))
 
     def _fingerprint(self, kh: pathlib.Path) -> str | None:
@@ -476,6 +536,10 @@ class SSHExecutor(Executor):
         if kind == "sysctl":
             code, out, err = self._run(asset, ["sysctl", "-n", key], timeout=15)
             if code != 0:
+                low = (err or "").lower()
+                if any(x in low for x in ("unknown key", "no such file", "not supported", "cannot stat")):
+                    # 老内核（CentOS 6 / 2.6.32 没有 Yama）没有这个参数：是确定的不支持，不是读取故障
+                    return "unknown", ""
                 return "unknown", self._fail_reason(code, err)
             return out.strip() or "unset", ""
 
@@ -489,6 +553,8 @@ class SSHExecutor(Executor):
             return out.strip(), ""
 
         if kind == "service_state":
+            if not self._has_systemd(asset, cache):
+                return self._sysv_service_state(asset, key)
             code, out, err = self._run(asset, ["systemctl", "is-enabled", key], timeout=15)
             raw = out.strip()
             low = (err or "").lower()
@@ -558,9 +624,21 @@ class SSHExecutor(Executor):
             exists, content, err = self._read_file(asset, key, cache)
             if not exists:
                 if self._is_missing(err):
+                    vendor = CONFIG_VENDOR_FALLBACK.get(key)
+                    if vendor:
+                        vexists, vcontent, _ = self._read_file(asset, vendor, cache)
+                        if vexists:
+                            return conf_get(vcontent, param), ""
                     parent = key.rsplit("/", 1)[0] or "/"
                     code, _, _ = self._run(asset, ["test", "-d", parent], timeout=10)
                     if code != 0:
+                        # openSUSE 16 等把 /etc/security 移到了 /usr/etc/security，此时
+                        # /etc/<x> 不存在不代表配置无处安放，仍按"缺配置"可补写；
+                        # 而 /etc/audit 这类两处都没有的（未装 auditd）才判 missing-dir。
+                        if parent.startswith("/etc"):
+                            code2, _, _ = self._run(asset, ["test", "-d", "/usr" + parent], timeout=10)
+                            if code2 == 0:
+                                return "missing", ""
                         # 目录都不存在（如未装 auditd 时的 /etc/audit/auditd.conf）：
                         # 新建一个孤立配置文件不能带来任何加固效果，只提示不修复
                         return "missing-dir", ""
@@ -604,6 +682,12 @@ class SSHExecutor(Executor):
             return result, ""
 
         if kind == "firewall_state":
+            if not self._has_systemd(asset, cache):
+                pkg_cmd = ["dpkg-query", "-W", key] if asset.get("os_family") == "debian" else ["rpm", "-q", key]
+                code, _, _ = self._run(asset, pkg_cmd, timeout=15)
+                if code != 0:
+                    return "not-installed", ""
+                return "unknown", "目标机未运行 systemd，无法读取防火墙运行状态"
             code, out, err = self._run(asset, ["systemctl", "is-active", key], timeout=15)
             state = out.strip() or "inactive"
             if state != "active":
@@ -625,6 +709,17 @@ class SSHExecutor(Executor):
             return out.strip(), ""
 
         if kind == "timezone":
+            if not self._has_systemd(asset, cache):
+                code, out, _ = self._run(asset, ["cat", "/etc/sysconfig/clock"], timeout=10)
+                if code == 0:
+                    m = re.search(r'ZONE="?([^"\s]+)"?', out)
+                    if m:
+                        return m.group(1), ""
+                code, out, _ = self._run(asset, ["readlink", "-f", "/etc/localtime"], timeout=10)
+                m = re.search(r"/zoneinfo/(.+)$", out.strip()) if code == 0 else None
+                if m:
+                    return m.group(1).strip(), ""
+                return "unknown", "目标机没有 timedatectl，无法读取时区"
             code, out, err = self._run(asset, ["timedatectl", "show", "-p", "Timezone", "--value"], timeout=15)
             if code != 0:
                 return "unknown", self._fail_reason(code, err)
@@ -749,10 +844,17 @@ class SSHExecutor(Executor):
             if not ok:
                 return ActionResult(True, f"目标机没有 {key}（{why}），无需停用", before=current, after="not-found",
                                     changed=False)
-            code, _, err = self._run(asset, ["systemctl", "disable", "--now", key], timeout=30)
+            if self._has_systemd(asset):
+                code, _, err = self._run(asset, ["systemctl", "disable", "--now", key], timeout=30)
+                if code != 0:
+                    return ActionResult(False, f"停用服务失败：{self._fail_reason(code, err)}")
+                return ActionResult(True, f"已停用并取消开机自启：{key}", before=current, after="disabled")
+            code, _, err = self._run(asset, ["chkconfig", key, "off"], timeout=20)
             if code != 0:
                 return ActionResult(False, f"停用服务失败：{self._fail_reason(code, err)}")
-            return ActionResult(True, f"已停用并取消开机自启：{key}", before=current, after="disabled")
+            sc, _, serr = self._run(asset, ["service", key, "stop"], timeout=30)
+            tail = "" if sc == 0 else f"（停止进程未成功：{self._fail_reason(sc, serr)}）"
+            return ActionResult(True, f"已取消开机自启：{key}（SysV chkconfig）{tail}", before=current, after="disabled")
 
         if action == "enable_service":
             ok, why = self._unit_exists(asset, key)
@@ -761,19 +863,33 @@ class SSHExecutor(Executor):
                 # 更糟的是有人把它当成"已修复"。
                 return ActionResult(False, f"目标机未安装 {key}（{why}）：请先安装对应软件包，"
                                            f"或用 install_packages 确认包名后重试")
-            code, _, err = self._run(asset, ["systemctl", "enable", "--now", key], timeout=30)
+            if self._has_systemd(asset):
+                code, _, err = self._run(asset, ["systemctl", "enable", "--now", key], timeout=30)
+            else:
+                code, _, err = self._run(asset, ["chkconfig", key, "on"], timeout=20)
+                if code == 0:
+                    code, _, err = self._run(asset, ["service", key, "start"], timeout=30)
             if code != 0:
                 return ActionResult(False, f"启用服务失败：{self._fail_reason(code, err)}")
             return ActionResult(True, f"已启用并设为开机自启：{key}", before=current, after="enabled")
 
         if action == "install_packages":
             pkgs = [p.strip() for p in key.split(",") if p.strip()]
-            if asset["os_family"] == "debian":
+            family = asset.get("os_family")
+            if family == "debian":
                 # noninteractive 避免 dpkg 在无 TTY 时卡在 debconf 提问
                 argv = ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y"] + pkgs
+                code, out, err = self._run(asset, argv, timeout=180)
+            elif family == "suse":
+                argv = ["zypper", "--non-interactive", "install", "-y"] + pkgs
+                code, out, err = self._run(asset, argv, timeout=240)
             else:
                 argv = ["dnf", "install", "-y"] + pkgs
-            code, out, err = self._run(asset, argv, timeout=180)
+                code, out, err = self._run(asset, argv, timeout=240)
+                # CentOS 6 等只有 yum 没有 dnf
+                if code == 127 or "command not found" in (err or "").lower():
+                    argv = ["yum", "install", "-y"] + pkgs
+                    code, out, err = self._run(asset, argv, timeout=240)
             if code != 0:
                 return ActionResult(False, f"安装失败（不做全量升级）：{self._fail_reason(code, err)}")
             return ActionResult(True, f"已安装：{', '.join(pkgs)}", before=current, after="installed")
@@ -781,15 +897,40 @@ class SSHExecutor(Executor):
         if action == "enable_firewall":
             ok, why = self._unit_exists(asset, key)
             if not ok:
+                # 服务未安装时不要假装执行：systemctl 会失败并让整台主机回滚，
                 return ActionResult(False, f"目标机未安装 {key}（{why}）：Debian/Ubuntu 默认用 ufw 或 "
                                            f"nftables，平台不擅自切换防火墙方案，请人工处理后复验")
-            code, _, err = self._run(asset, ["systemctl", "enable", "--now", key], timeout=30)
+            if self._has_systemd(asset):
+                code, _, err = self._run(asset, ["systemctl", "enable", "--now", key], timeout=30)
+            else:
+                code, _, err = self._run(asset, ["chkconfig", key, "on"], timeout=20)
+                if code == 0:
+                    code, _, err = self._run(asset, ["service", key, "start"], timeout=30)
             if code != 0:
                 return ActionResult(False, f"启用失败：{self._fail_reason(code, err)}")
             return ActionResult(True, f"已启用 {key}", before=current, after="active")
 
         if action == "set_timezone":
-            code, _, err = self._run(asset, ["timedatectl", "set-timezone", value], timeout=20)
+            if self._has_systemd(asset):
+                code, _, err = self._run(asset, ["timedatectl", "set-timezone", value], timeout=20)
+            else:
+                code, _, err = self._run(
+                    asset, ["ln", "-sf", f"/usr/share/zoneinfo/{value}", "/etc/localtime"], timeout=15
+                )
+                if code == 0:
+                    rc, cc, _ = self._run(asset, ["cat", "/etc/sysconfig/clock"], timeout=10)
+                    if rc == 0:
+                        lines, replaced = [], False
+                        for ln in cc.splitlines():
+                            if ln.strip().startswith("ZONE="):
+                                lines.append(f'ZONE="{value}"')
+                                replaced = True
+                            else:
+                                lines.append(ln)
+                        if not replaced:
+                            lines.append(f'ZONE="{value}"')
+                        self._run(asset, ["tee", "/etc/sysconfig/clock"], timeout=15,
+                                  stdin_text="\n".join(lines) + "\n")
             if code != 0:
                 return ActionResult(False, f"时区设置失败：{self._fail_reason(code, err)}")
             return ActionResult(True, f"时区已设为 {value}", before=current, after=value)
@@ -802,12 +943,27 @@ class SSHExecutor(Executor):
             exists = code == 0
             if not exists and not self._is_missing(err or ""):
                 return ActionResult(False, f"读取 {key} 失败，已中止变更：{self._fail_reason(code, err)}")
+            base = content if exists else ""
+            if not exists:
+                vendor = CONFIG_VENDOR_FALLBACK.get(key)
+                if vendor:
+                    vc, vcontent, _ = self._run(asset, ["cat", vendor], timeout=15)
+                    if vc == 0:
+                        # 以发行版 vendor 文件为底稿写 /etc 副本，避免新建文件只剩一行参数、
+                        # 把 shadow 的其它默认值全部冲掉（openSUSE Leap 16 的 /usr/etc/login.defs）。
+                        base = vcontent
+                parent = key.rsplit("/", 1)[0] or "/"
+                rc, _, _ = self._run(asset, ["test", "-d", parent], timeout=10)
+                if rc != 0:
+                    mc, _, merr = self._run(asset, ["mkdir", "-p", parent], timeout=15)
+                    if mc != 0:
+                        return ActionResult(False, f"创建配置目录 {parent} 失败：{self._fail_reason(mc, merr)}")
             backup: str | None = None
             if exists:
                 backup, berr = self._backup_file(asset, key, tag)
                 if not backup:
                     return ActionResult(False, f"备份 {key} 失败，已中止变更：{berr}")
-            new_content = conf_set(content if exists else "", param, value, rem.get("sep") or "space")
+            new_content = conf_set(base, param, value, rem.get("sep") or "space")
             code, _, err = self._run(asset, ["tee", key], stdin_text=new_content, timeout=20)
             if code != 0:
                 self._restore_file(asset, key, backup, exists)
@@ -864,8 +1020,14 @@ class SSHExecutor(Executor):
     def reload_service(self, asset: dict, rule: dict) -> ActionResult:
         if rule["check"]["kind"] != "sshd_config":
             return ActionResult(True, "无需 reload")
+        if self._has_systemd(asset):
+            for unit in ("sshd", "ssh"):
+                code, _, err = self._run(asset, ["systemctl", "reload", unit], timeout=20)
+                if code == 0:
+                    return ActionResult(True, f"已 reload {unit}，新配置生效")
+        # CentOS 6 等 SysV 主机没有 systemctl
         for unit in ("sshd", "ssh"):
-            code, _, err = self._run(asset, ["systemctl", "reload", unit], timeout=20)
+            code, _, err = self._run(asset, ["service", unit, "reload"], timeout=20)
             if code == 0:
                 return ActionResult(True, f"已 reload {unit}，新配置生效")
         return ActionResult(False, "配置已写入但 reload 失败：请人工确认新会话是否可用")
@@ -922,7 +1084,12 @@ class SSHExecutor(Executor):
         if action == "disable_service":
             if before in ("not-found", "masked"):
                 return ActionResult(True, "原本不存在或已屏蔽该服务，无需恢复", after=before)
-            code, _, err = self._run(asset, ["systemctl", "enable", "--now", key], timeout=30)
+            if self._has_systemd(asset):
+                code, _, err = self._run(asset, ["systemctl", "enable", "--now", key], timeout=30)
+            else:
+                code, _, err = self._run(asset, ["chkconfig", key, "on"], timeout=20)
+                if code == 0:
+                    code, _, err = self._run(asset, ["service", key, "start"], timeout=30)
             return ActionResult(code == 0, "已恢复服务" if code == 0 else f"回滚失败：{self._fail_reason(code, err)}", after=before)
 
         if action in ("set_config", "disable_module"):
@@ -938,17 +1105,32 @@ class SSHExecutor(Executor):
         if action == "enable_service":
             if before in ("enabled", "static"):
                 return ActionResult(True, "原本即为启用状态，无需回滚")
-            code, _, err = self._run(asset, ["systemctl", "disable", "--now", key], timeout=30)
+            if self._has_systemd(asset):
+                code, _, err = self._run(asset, ["systemctl", "disable", "--now", key], timeout=30)
+            else:
+                code, _, err = self._run(asset, ["chkconfig", key, "off"], timeout=20)
+                if code == 0:
+                    self._run(asset, ["service", key, "stop"], timeout=30)
             return ActionResult(code == 0, "已恢复原状态" if code == 0 else f"回滚失败：{self._fail_reason(code, err)}", after=before)
 
         if action == "enable_firewall":
             if before == "active":
                 return ActionResult(True, "原本即已启用，无需回滚")
-            code, _, err = self._run(asset, ["systemctl", "disable", "--now", key], timeout=30)
+            if self._has_systemd(asset):
+                code, _, err = self._run(asset, ["systemctl", "disable", "--now", key], timeout=30)
+            else:
+                code, _, err = self._run(asset, ["chkconfig", key, "off"], timeout=20)
+                if code == 0:
+                    self._run(asset, ["service", key, "stop"], timeout=30)
             return ActionResult(code == 0, "已恢复原状态" if code == 0 else f"回滚失败：{self._fail_reason(code, err)}", after=before)
 
         if action == "set_timezone":
-            code, _, err = self._run(asset, ["timedatectl", "set-timezone", before], timeout=20)
+            if self._has_systemd(asset):
+                code, _, err = self._run(asset, ["timedatectl", "set-timezone", before], timeout=20)
+            else:
+                code, _, err = self._run(
+                    asset, ["ln", "-sf", f"/usr/share/zoneinfo/{before}", "/etc/localtime"], timeout=15
+                )
             return ActionResult(code == 0, "已恢复原时区" if code == 0 else f"回滚失败：{self._fail_reason(code, err)}", after=before)
 
         return ActionResult(False, "该操作按设计不支持自动回滚，需要人工处置")

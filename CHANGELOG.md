@@ -4,6 +4,61 @@
 
 版本遵循 SemVer，来源为签名 tag；格式参考 Keep a Changelog。
 
+## [真机复核（openSUSE Leap 16 / CentOS 6.8） 2026-12-16]
+
+两台主机再次重装后复跑（openSUSE Leap 16.0 与 CentOS 6.8），暴露并修复 7 个兼容性问题，测试后两台均恢复基线。
+
+### Added
+
+- **支持 `suse` 系统族**：`suse` 纳入 57 条通用规则及 `FW-001`（firewalld）、`FW-004`（AppArmor）的
+  `applies_to`，各蓝图同步；规则包仍为 61 条（`scripts/build_baseline_pack.py` 重新生成）。
+- **无 systemd 的 SysV 主机兼容（CentOS 6）**：`service_state` 走 `chkconfig --list`、
+  `reload_service` 走 `service sshd reload`、启停服务用 `chkconfig on/off` + `service start/stop`，
+  `firewall_state` 在无 systemd 时按包是否安装返回 `not-installed`，时区读 `/etc/sysconfig/clock`、
+  设置用 `ln -sf /etc/localtime` 并同步该文件。
+- **`probe` 无 `/etc/os-release` 时回退读 `/etc/redhat-release`**（CentOS 6 显示为
+  `CentOS release 6.8 (Final) (x86_64)`）。
+- **装包动作补全**：RHEL 系无 `dnf` 时回退 `yum`；`suse` 族用 `zypper --non-interactive install -y`。
+
+### Fixed
+
+- **Windows 平台上远端配置文件被写成 CRLF**：`_run` 以文本模式传 `stdin` 时，Windows 的
+  `subprocess` 会把 `\n` 翻成 `\r\n`，导致 `tee` 写出的 `login.defs`、`pwquality.conf`、`sshd_config`、
+  `sysctl.d` 等全部带 CRLF（此前 Ubuntu/CentOS 真机上也存在，只是被 sshd 等宽容解析掩盖）。
+  openSUSE 的 shadow 直接报 `configuration error - cannot parse PASS_WARN_AGE value`。改为显式按
+  UTF-8 原始字节发送 `stdin`，重跑后目标文件 `\r` 计数为 0。
+- **连不上 OpenSSH 5.3 老服务器**：现代客户端默认禁用 `ssh-rsa` 主机密钥/用户签名，握手失败
+  `no matching host key type found`。`_ssh_argv` 追加 `HostKeyAlgorithms=+ssh-rsa` 与
+  `PubkeyAcceptedAlgorithms=+ssh-rsa`（只追加到默认列表末尾，新服务器仍优先 rsa-sha2/ed25519，
+  主机指纹仍由按资产隔离的 known_hosts 强校验）。
+- **openSUSE Leap 16 配置路径**：`/etc/login.defs` 默认不存在，shadow 读取 `/usr/etc/login.defs`
+  （`strace` 实测），且 `/etc/security` 整个目录不存在（安全配置在 `/usr/etc/security`）。
+  `config_value` 对缺少的 `login.defs` 回退读 vendor 文件；`/etc/<dir>` 缺失但 `/usr/etc/<dir>`
+  存在时按 `missing`（可补写）而非 `missing-dir`；`set_config` 写入 `/etc/login.defs` 时先拷贝
+  325 行 vendor 文件作底稿再改参数（避免新建单行文件冲掉其它默认值），缺目录时 `mkdir -p`。
+- **`not-installed` 的防火墙项未降级**：CentOS 6 没装 firewalld 时 `FW-001` 仍为 `confirm`，一键
+  修复会失败并触发整机回滚；`planner._downgrade_unfixable` 把 `not-installed` 与 `not-found`
+  同等降级为 `manual`。
+- **远程 exit 255 被误报为 SSH 连接失败**：CentOS 6 上读 `kernel.yama.ptrace_scope`（2.6.32 内核
+  无 Yama）时 sysctl 自身以 255 退出，`_fail_reason` 一律判为连不上。现在只有 stderr 命中连接类
+  错误才报 SSH 失败，其余按命令错误返回；sysctl 的 `unknown key` / `not supported` 记为未知
+  状态（只检查、不自动修）。
+
+### Verified
+
+- **openSUSE Leap 16.0**（`suse`、OpenSSH 10.0p2、systemd 249）：`bp-hardened-linux` 59 条 18.0s
+  （38 合规 / 13 变更 / 6 人工 / 1 检查 / 1 禁止）；`bp-std-linux` 一键修复 5 项 12.2s 成功，复验
+  6.1s、`still_bad=0`、达标 21/24。`chage -l` 确认 `PASS_MAX_DAYS 90` 对新建用户生效；
+  `sshd -T` 为 `passwordauthentication no`/`maxauthtries 4`；`firewalld` 启用前已手工验证 SSH 可达。
+- **CentOS 6.8**（`rhel`、OpenSSH 5.3p1、kernel 2.6.32、SysV init）：`bp-hardened-linux` 59 条 11.3s
+  （31 合规 / 18 变更 / 6 人工 / 3 检查 / 1 禁止）；`bp-std-linux` 一键修复 5 项 8.4s 成功（`set_config`
+  改 `login.defs` 保留 Tab、新建 `pwquality.conf`、`set_sshd` 改主配置并经 `service sshd reload`），
+  复验 4.1s、`still_bad=0`、达标 20/24。`FW-001` 因未装 firewalld 显示 `not-installed` 归人工；
+  `SYSCTL-014` 因老内核无 Yama 显示未知（仅检查）。
+- 单测 150 项（新增 16 项：ssh-rsa 参数、无 os-release probe、SysV 服务/时区/防火墙/启停、reload、
+  vendor login.defs、`/usr/etc/security`、login.defs 底稿、yum/zypper 回退、stdin 字节发送等）
+  + 端到端 64 项全绿。测试后两台已恢复基线、移除临时公钥，口令登录复核正常。
+
 ## [真机复核（Ubuntu 22.04 / openEuler 22.03） 2026-12-16]
 
 同一批主机更换系统后复跑标准流程，未暴露新问题：

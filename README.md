@@ -61,7 +61,7 @@ CIS Linux Benchmark** 重做，每条规则带 `standards` 标准依据，报告
 ## 测试与自检
 
 ```bash
-python tests/test_units.py        # 134 项纯函数单测（比较语义/配置改写/缺失状态/账户与哈希解析/rpm 提供关系/指纹去重/规则包校验/蓝图/回滚）
+python tests/test_units.py        # 150 项纯函数单测（比较语义/配置改写/缺失状态/账户与哈希解析/rpm 提供关系/指纹去重/SysV 与 openSUSE 兼容/规则包校验/蓝图/回滚）
 python tests/api_flow.py          # 64 项 HTTP 端到端回归（自起临时服务，跑完整主流程）
 python scripts/chsmctl.py doctor  # 现场自检，每项带处理建议
 python scripts/chsmctl.py backup  # 一致性备份包
@@ -85,14 +85,15 @@ Python 3.11+ 标准库 + 免构建原生 JS。`python run.py` 即可运行，无
 CHSM_EXECUTOR=ssh CHSM_DEMO=0 python run.py
 ```
 
-真机联调覆盖三个系统族、五台次主机（记录见 `docs/09`）：Ubuntu 26.04.1 / 22.04.5（debian 族，普通
-账号 + `sudo -n` 与 root 账号）、CentOS Linux 8 与 CTyunOS 4 25.07（rhel 族，root 账号）、openEuler 22.03
-LTS-SP3（openeuler 族，root 账号）。`rp-2026.12.3` 的 61 条规则已完成只读复核与修复验证：
-`config_value`、`kernel_module` 读取与 `set_config`（改写 `/etc/login.defs`、新建 `pwquality.conf`）
-已真机实测，`install_packages` 的 `apt-get` 路径已真机验证（`chrony`），`bp-std-linux` 全部可自动/
-确认项一键修复成功、复验 `still_bad=0`；`bp-hardened-linux`、`bp-ctyun-linux` 只读体检完成。
-`disable_module` 因目标机均无已加载的无用模块仍未真机触发，仅有单测与仿真覆盖；`dnf` 装包、
-SELinux 开启场景、麒麟 V10 / CentOS 7 等边界见 `docs/07` §7 与 `docs/10` §7。
+真机联调覆盖四个系统族、七台次主机（记录见 `docs/09`）：Ubuntu 26.04.1 / 22.04.5（debian 族）、
+CentOS Linux 8 / CentOS 6.8（rhel 族，后者为无 systemd 的 SysV 老系统、OpenSSH 5.3）、CTyunOS 4 25.07、
+openEuler 22.03 LTS-SP3、openSUSE Leap 16.0（suse 族）。`rp-2026.12.3` 的 61 条规则已完成只读复核与
+修复验证：`config_value`、`kernel_module`、`sshd_config` 读取与 `set_config`（改写 `/etc/login.defs`、
+新建 `pwquality.conf`）已真机实测，`install_packages` 的 `apt-get` 路径已真机验证（`chrony`），
+`bp-std-linux` 全部可自动/确认项一键修复成功、复验 `still_bad=0`；`bp-hardened-linux`、
+`bp-ctyun-linux` 只读体检完成。`disable_module` 因目标机均无已加载的无用模块仍未真机触发，仅有
+单测与仿真覆盖；`dnf` / `zypper` 装包、SELinux 开启场景、麒麟 V10 / CentOS 7 等边界见 `docs/07` §7
+与 `docs/10` §7。
 
 ## 部署
 

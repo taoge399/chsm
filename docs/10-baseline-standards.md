@@ -203,7 +203,7 @@
 ## 7. 验证状态与已知边界
 
 - 规则包解析、61 条规则的**检查器评估与仿真执行**、蓝图展开与推荐、阈值边界由
-  `tests/test_units.py`（134 项）与 `tests/api_flow.py`（64 项）覆盖，全部通过。
+  `tests/test_units.py`（150 项）与 `tests/api_flow.py`（64 项）覆盖，全部通过。
 - **真机复核（Ubuntu 26.04.1，SSH 通道，普通账号 + `sudo -n`）**：`config_value`、`kernel_module`
   读取与 `set_config`（改写 `/etc/login.defs` 并保留原 Tab 分隔符、新建 `/etc/security/pwquality.conf`、
   回读校验）已实测通过；`bp-std-linux` 全部 6 项可自动/确认项一键修复 12.4s 成功、复验 5.8s
@@ -222,8 +222,15 @@
   `still_bad=0`；`install_packages` 的 `apt-get` 路径（安装 `chrony`）与 `firewalld` 启用（openEuler，
   启用前已手工确认 SSH 可达）首次真机通过；`00-chsm.conf` 与云镜像 `00-ctims.conf` 并存时确认
   先出现者生效（`sshd -T` 为 `passwordauthentication no`）。详见 `docs/09` §9。
+- **真机复核（openSUSE Leap 16.0 / CentOS 6.8，root 账号）**：`suse` 族已纳入 57 条通用规则与
+  `FW-001`/`FW-004`（openSUSE 默认 firewalld + AppArmor），`bp-hardened-linux` 59 条只读体检 18.0s；
+  `bp-std-linux` 一键修复 5 项 12.2s 成功、复验 `still_bad=0`；openSUSE 的 `/etc/login.defs`
+  默认不存在（读 vendor `/usr/etc/login.defs`，写入拷贝完整底稿），`/etc/security` 缺失也已适配。
+  CentOS 6.8（OpenSSH 5.3、SysV init、无 `os-release`）59 条只读 11.3s，一键修复 5 项 8.4s 成功、
+  复验 `still_bad=0`，`FW-001` 未装 firewalld 降级人工、`SYSCTL-014` 老内核无 Yama 显示未知。
+  详见 `docs/09` §10。
 - **`disable_module`（写 `/etc/modprobe.d/chsm-disable.conf` 并 `modprobe -r`）尚未真机触发**：
-  五台次目标机都没有已加载的无用文件系统模块（`MOD-001` 直接合规），目前仍只有单测与仿真覆盖。
+  七台次目标机都没有已加载的无用文件系统模块（`MOD-001` 直接合规），目前仍只有单测与仿真覆盖。
 - 真机未安装 `auditd` / `rsyslog` 时，`LOG-001` / `LOG-002`（`service_state=not-found`）在计划阶段
   降级为人工处理，不会被选入一键修复（避免执行器拒绝后整机回滚）；`/etc/audit/auditd.conf` 这类
   配置与目录都不存在的项标为 `missing-dir`，只提示不自动新建孤立配置。
