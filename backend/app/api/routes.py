@@ -450,6 +450,12 @@ def vuln_db(ctx):
     return {"code": 0, "message": "success", "data": vuln_svc.db_info(), "request_id": ctx["rid"]}
 
 
+@route("POST", r"/api/v1/vuln/sync")
+def vuln_sync(ctx):
+    data = vuln_svc.start_sync(ctx["user"])
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
 @route("POST", r"/api/v1/vuln/scan")
 def vuln_scan(ctx):
     body = ctx["body"] or {}

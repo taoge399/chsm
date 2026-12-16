@@ -4,6 +4,36 @@
 
 版本遵循 SemVer，来源为签名 tag；格式参考 Keep a Changelog。
 
+## [漏洞库外置：按发行版修复版本比对 2026-12-16]
+
+### Added
+
+- **同步漏洞库**：软件本体不带漏洞数据；运行期从 OSV.dev（Debian / Alpine / Rocky / AlmaLinux / Red Hat /
+  openEuler / openSUSE）与 Canonical Ubuntu CVE OVAL（focal / jammy / noble / resolute）同步，生成
+  `var/vuln/vuln-db.jsonl.gz`（全量约 23.8 MB、652,489 条「发行版 × 发布版本 × 包」记录，8 个发行版）。
+  原始下载文件转换后即删，只留 gzip 紧凑库；单源失败隔离，全部失败不覆盖旧库。
+- **接口**：`POST /api/v1/vuln/sync`（需 `system.admin`，后台线程执行，审计 `vuln.sync`）；
+  `GET /api/v1/vuln/db` 增加 `synced` 元数据与 `sync` 状态。
+- **命令行**：`python tools/vuln_sync.py [--from-dir DIR] [--out-dir DIR] [--sources ...] [--list]`。
+- **版本比较模块** `vulnver.py`：dpkg / rpm / apk 版本比较（含 epoch、`~`、`^`、修订号）、CVSS v3 评分换算、
+  `os-release` 解析与主机目标识别。
+- **前端漏洞页**：展示同步库版本、记录数、发行版标签、体积、构建时间；管理员可见「同步漏洞库」按钮与进度轮询。
+
+### Changed
+
+- **漏洞扫描改为按发行版修复版本比对**：采集主机 `os-release`、dpkg 源包名、rpm epoch、apk；命中条件为
+  「已装版本 < 本发行版通告修复版本」，替代上游版本区间，避免回移植误报。结果新增 `scope`（比对基线）。
+- 未收录发行版（麒麟、CTyunOS、Alibaba Cloud Linux 等）不再套用 Ubuntu 特征，仅做高危监听端口检查。
+- 内置 `rules/vulnerability/vuln-db.json` 降级为未同步时的演示兜底；存在同步库时示例 CVE 不参与比对，端口规则始终生效。
+- 仿真数据补充各发行版「落后一次安全更新」的样例包与源包映射。
+
+### 验证与边界
+
+- 单测 179 项（新增版本比较、CVSS、OSV/OVAL 转换、同步库命中 15 项）、端到端 99 项（新增同步权限、
+  同步库模式与按修复版本命中 6 项）全部通过；仿真 9 台主机命中 118 项（严重 1 / 高危 58 / 中危 51 / 低危 8）。
+- 尚未覆盖：内核 CVE、RHEL EUS/elsa 等子通道、Ubuntu ESM、语言包/容器镜像；SSH 真实主机采集的
+  `parse_scan_packages` 仅有单测与仿真覆盖。
+
 ## [批量体检 / 脚本部署 / 漏洞扫描 2026-12-16]
 
 ### Added

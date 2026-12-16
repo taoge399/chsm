@@ -8,7 +8,7 @@ const S = {
   hostId: null, state: null, task: null, poll: null, checkTab: 'all', bpId: '',
   selHosts: [], batch: null, batchView: 'single', fromBatch: false, batchSel: [],
   scripts: [], scriptRuns: [], scriptRun: null, scriptPoll: null, scriptHostSel: [], scriptRunScriptId: null,
-  vuln: null, vulnDb: null, vulnSel: [], vulnInit: false, vulnHistory: [], vulnBusy: false,
+  vuln: null, vulnDb: null, vulnSel: [], vulnInit: false, vulnHistory: [], vulnBusy: false, vulnSyncPoll: null,
   report: null, hostQ: '', hostEnv: 'all', confirmCb: null,
 };
 
@@ -311,6 +311,7 @@ function render() {
   if (!S.user) { app.innerHTML = loginView(); return; }
   if (S.page !== 'check') stopPoll();
   if (S.page !== 'scripts') stopScriptPoll();
+  if (S.page !== 'vuln') stopVulnSyncPoll();
   if (S.page === 'home') return renderHome();
   if (S.page === 'hosts') return renderHosts();
   if (S.page === 'check') return renderCheck();
@@ -1855,18 +1856,33 @@ async function renderVuln() {
   S.vulnSel = S.vulnSel.filter((id) => valid.has(id));
 
   const db = S.vulnDb || {};
+  const syn = db.synced || null;
+  const sync = db.sync || {};
+  const syncedDistros = syn ? Object.entries(syn.distros || {}) : [];
+  const dbSub = syn
+    ? `同步库 ${esc(syn.db_version || '')} · ${esc(syn.records || 0)} 条通告记录 · 覆盖 ${syncedDistros.length} 个发行版 · ${(Number(syn.size_bytes || 0) / 1048576).toFixed(1)} MB · 构建于 ${esc(String(syn.built_at || '').replace('T', ' ').slice(0, 16))}`
+    : `内置示例特征：CVE ${esc(db.cve_count ?? 0)} 条 · 高危端口规则 ${esc(db.port_count ?? 0)} 条（尚未同步发行版漏洞库）`;
+  const distroTags = syncedDistros.map(([k, rels]) =>
+    `<span class="tag" title="${esc((rels || []).join(', '))}">${esc(k)} · ${esc((rels || []).length)} 版</span>`).join('');
+  const builtinTags = (db.cves || []).slice(0, 6).map((c) => `<span class="tag" title="${esc(c.title || '')}">${esc(c.id || '')}</span>`).join('');
+  const canSync = can('system.admin');
   const html = `
-    ${pageHead('漏洞扫描', '基于离线漏洞特征库，对主机已装软件包版本与对外监听端口做只读扫描', `
+    ${pageHead('漏洞扫描', '对主机已装软件包版本做发行版修复版本比对，并检查对外监听的高危端口（只读采集）', `
       <button class="btn" title="刷新" onclick="reloadVuln()">${ico('refresh')}刷新</button>`)}
     <div class="card pad">
       <div class="row-between" style="align-items:flex-start;gap:12px">
         <div>
-          <h3 class="card-title">${ico('bug')}漏洞特征库 <span class="tag blue">${esc(db.version || '—')}</span></h3>
-          <p class="card-desc">CVE 特征 ${esc(db.cve_count ?? 0)} 条 · 高危端口规则 ${esc(db.port_count ?? 0)} 条${db.updated_at ? ' · 更新于 ' + esc(String(db.updated_at).slice(0, 10)) : ''}</p>
+          <h3 class="card-title">${ico('bug')}漏洞库 <span class="tag ${syn ? 'blue' : 'amber'}">${esc(db.version || '—')}</span>${syn ? '<span class="tag green">发行版同步库</span>' : '<span class="tag amber">仅内置示例</span>'}</h3>
+          <p class="card-desc">${dbSub}</p>
         </div>
-        <div class="row" style="gap:5px;flex-wrap:wrap">${(db.cves || []).slice(0, 6).map((c) => `<span class="tag" title="${esc(c.title || '')}">${esc(c.id || '')}</span>`).join('')}</div>
+        <div class="row" style="gap:5px;flex-wrap:wrap;justify-content:flex-end">${syn ? distroTags : builtinTags}</div>
       </div>
-      ${db.notes ? `<div class="banner info" style="margin-top:10px">${ico('info')}<div>${esc(db.notes)}</div></div>` : ''}
+      ${db.notes ? `<div class="banner ${syn ? 'info' : 'warn'}" style="margin-top:10px">${ico('info')}<div>${esc(db.notes)}</div></div>` : ''}
+      ${syn ? '' : `<div class="banner warn" style="margin-top:10px">${ico('alert')}<div>当前只有内置演示特征，覆盖面很小。${canSync ? '点击下方「同步漏洞库」，从 OSV / Ubuntu OVAL 拉取各发行版官方安全通告的修复版本并生成本地紧凑库（首次约几分钟；库文件存放在数据目录，不随软件分发）。' : '请联系管理员同步漏洞库。'}</div></div>`}
+      ${canSync ? `<div class="row-between" style="margin-top:10px;gap:10px;flex-wrap:wrap">
+        <div class="small muted" id="vulnSyncState">${sync.running ? esc(sync.progress || '正在同步…') : esc(sync.message || '')}</div>
+        <button class="btn" id="btnVulnSync" onclick="doVulnSync()" ${sync.running ? 'disabled' : ''}>${ico('refresh')}${sync.running ? '同步中…' : '同步漏洞库'}</button>
+      </div>` : ''}
     </div>
     ${S.assets.length ? `
     <div class="card pad mt16">
@@ -1894,11 +1910,51 @@ async function renderVuln() {
   paintVulnPicks();
   paintVulnResult();
   paintVulnHistory();
+  if (sync.running) startVulnSyncPoll();
 }
 
 function reloadVuln() {
   S.vulnDb = null;
+  S.vulnHistory = [];
   renderVuln();
+}
+
+function stopVulnSyncPoll() {
+  if (S.vulnSyncPoll) { clearInterval(S.vulnSyncPoll); S.vulnSyncPoll = null; }
+}
+
+async function doVulnSync() {
+  const btn = document.getElementById('btnVulnSync');
+  const hint = document.getElementById('vulnSyncState');
+  if (btn) { btn.disabled = true; btn.innerHTML = `${ico('refresh')}同步中…`; }
+  if (hint) hint.textContent = '同步已启动：正在下载并解析各发行版安全通告（首次约需几分钟）…';
+  try {
+    await api('POST', '/api/v1/vuln/sync', {});
+    startVulnSyncPoll();
+  } catch (e) {
+    showErr(e);
+    if (btn) { btn.disabled = false; btn.innerHTML = `${ico('refresh')}同步漏洞库`; }
+    if (hint) hint.textContent = '';
+  }
+}
+
+function startVulnSyncPoll() {
+  stopVulnSyncPoll();
+  S.vulnSyncPoll = setInterval(async () => {
+    if (S.page !== 'vuln') { stopVulnSyncPoll(); return; }
+    let d;
+    try { d = await api('GET', '/api/v1/vuln/db'); } catch (_) { return; }
+    S.vulnDb = d;
+    const st = d.sync || {};
+    const hint = document.getElementById('vulnSyncState');
+    if (st.running) {
+      if (hint) hint.textContent = st.progress || '正在同步…';
+      return;
+    }
+    stopVulnSyncPoll();
+    toast(st.message || (st.ok ? '漏洞库同步完成' : '漏洞库同步失败'), st.ok === false);
+    if (S.page === 'vuln') renderVuln();
+  }, 1500);
 }
 
 function toggleVulnPick(id) {
@@ -2019,13 +2075,15 @@ function paintVulnResult() {
     const listHtml = findings.length ? findings.map((f) => {
       const sev = f.severity || 'medium';
       const refHtml = f.ref ? ` · <a href="${esc(f.ref)}" target="_blank" rel="noopener noreferrer">参考链接</a>` : '';
+      const confTitle = f.kind === 'exposure' ? '依据主机监听端口判定'
+        : (f.confidence === '高' ? '依据发行版官方安全通告的修复版本比对' : '基于版本区间 / 监听端口的离线匹配，发行版回移植补丁可能导致误报');
       return `<div class="finding ${esc(sev)}">
         <div class="finding-top">
           ${sevTag(sev, f.severity_label)}
           <span class="tag">${f.kind === 'exposure' ? '暴露端口' : 'CVE'}</span>
           <span class="mono small muted">${esc(f.id || '')}</span>
           <span class="finding-title">${esc(f.title || '')}</span>
-          <span class="tag amber" title="基于版本区间 / 监听端口的离线匹配，发行版回移植补丁可能导致误报">置信度：${esc(f.confidence || '中')}</span>
+          <span class="tag amber" title="${confTitle}">置信度：${esc(f.confidence || '中')}</span>
         </div>
         <div class="finding-meta">
           <span>组件：<span class="mono">${esc(f.component || '—')}</span></span>
@@ -2035,7 +2093,7 @@ function paintVulnResult() {
         ${f.advice ? `<div class="finding-advice">处置建议：${esc(f.advice)}</div>` : ''}
         ${(f.note || f.ref) ? `<div class="finding-note">${esc(f.note || '')}${refHtml}</div>` : ''}
       </div>`;
-    }).join('') : `<div class="banner ok mt12">${ico('checkCircle')}<div>在当前离线特征库范围内未发现命中项（${esc(facts.package_count ?? 0)} 个软件包，${esc(facts.listening_total ?? 0)} 个监听端口）。</div></div>`;
+    }).join('') : `<div class="banner ok mt12">${ico('checkCircle')}<div>在当前漏洞库比对范围内未发现命中项（${esc(facts.package_count ?? 0)} 个软件包，${esc(facts.listening_total ?? 0)} 个监听端口）。${h.scope ? '比对基线：' + esc(h.scope) : ''}</div></div>`;
     return `<div class="card vuln-host mt12">
       <div class="vuln-host-head">
         <div class="row" style="gap:8px;flex-wrap:wrap">
@@ -2051,7 +2109,7 @@ function paintVulnResult() {
           ${findings.length ? '' : '<span class="sev info">无命中</span>'}
         </div>
       </div>
-      <div class="small muted" style="margin-top:6px">内核 ${esc(facts.kernel || '—')} · 软件包 ${esc(facts.package_count ?? 0)} 个 · 监听端口 ${esc(facts.listening_total ?? 0)} 个（对外 ${(facts.listening_exposed || []).length} 个）</div>
+      <div class="small muted" style="margin-top:6px">内核 ${esc(facts.kernel || '—')} · 软件包 ${esc(facts.package_count ?? 0)} 个 · 监听端口 ${esc(facts.listening_total ?? 0)} 个（对外 ${(facts.listening_exposed || []).length} 个）${h.scope ? ' · 比对基线：' + esc(h.scope) : ''}</div>
       ${listHtml}
     </div>`;
   }).join('');
@@ -2077,7 +2135,9 @@ function paintVulnResult() {
       </div>
     </div>
     ${hostCards || '<div class="card pad mt12"><div class="empty"><div class="empty-text">本次扫描没有主机结果</div></div></div>'}
-    <div class="small muted" style="margin-top:10px">${ico('info')} 命中项基于软件包版本区间与监听端口特征离线匹配，并标注置信度；发行版回移植（backport）安全补丁可能不体现为版本号变化，处置前请人工复核。</div>`;
+    <div class="small muted" style="margin-top:10px">${ico('info')} ${v.db && v.db.mode === 'synced'
+      ? '命中项依据各发行版官方安全通告的修复版本比对（dpkg/rpm/apk 版本语义），不依赖上游版本区间；模块流、ESM 等定制通道与未收录的发行版请结合人工复核。'
+      : '当前使用内置示例特征（版本区间匹配），发行版回移植补丁可能不体现为版本号变化，处置前请人工复核；建议先同步发行版漏洞库。'}</div>`;
 }
 
 /* ---------------- 脚本部署 ---------------- */

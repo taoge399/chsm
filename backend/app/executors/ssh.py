@@ -24,6 +24,7 @@ import time
 
 from ..core import config, db
 from ..rules import engine
+from ..services import vulnver
 from .base import ActionResult, Executor, Probe, ScriptResult, StateRead, truncate_output
 
 BACKUP_DIR = "/var/backups/chsm"
@@ -313,6 +314,45 @@ def parse_package_versions(output: str) -> dict[str, str]:
     return pkgs
 
 
+def parse_scan_packages(output: str) -> tuple[str, dict[str, str], dict[str, list[str]]]:
+    """解析漏洞扫描的包列表输出（带 @@dpkg / @@rpm / @@apk 标记行）。
+
+    dpkg 行为 `包名|版本|源包名|源包版本`（源包字段可能为空，回退为包名/版本）；
+    rpm / apk 行为 `名称 版本`。返回 (包体系, {包名: 版本}, {包名: [源包名, 源包版本]})。
+    """
+    system = ""
+    packages: dict[str, str] = {}
+    sources: dict[str, list[str]] = {}
+    apk_re = re.compile(r"^(.+?)-(\d[^\s]*-r\d+)$")
+    for raw in (output or "").splitlines():
+        line = raw.strip("\r\n")
+        if line.startswith("@@"):
+            system = line[2:].strip().lower()
+            continue
+        if not line.strip():
+            continue
+        if system == "dpkg":
+            cols = line.split("|")
+            if len(cols) < 2 or not cols[0].strip() or not cols[1].strip():
+                continue
+            name, ver = cols[0].strip(), cols[1].strip()
+            sources[name] = [cols[2].strip() or name, cols[3].strip() or ver]
+            packages[name] = ver
+        elif system == "apk":
+            m = apk_re.match(line.strip())
+            if m:
+                packages[m.group(1)] = m.group(2)
+        else:
+            parts = line.strip().split(None, 1)
+            if len(parts) == 2 and parts[0] and parts[1].strip():
+                ver = parts[1].strip()
+                if ver.startswith("(none):"):
+                    # rpm 4.8（CentOS 6）里未设置 epoch 会打印 (none)
+                    ver = "0:" + ver[len("(none):"):]
+                packages[parts[0]] = ver
+    return system, packages, sources
+
+
 # ------------------------------------------------------------------ 执行器
 
 class SSHExecutor(Executor):
@@ -573,24 +613,29 @@ class SSHExecutor(Executor):
                 pass
 
     def collect_scan_facts(self, asset: dict) -> dict:
-        """采集漏洞扫描事实：已安装包版本、内核版本、监听端口。全部只读。"""
-        pkg_cmd = ("if command -v dpkg-query >/dev/null 2>&1; then "
-                   "dpkg-query -W -f='${Package} ${Version}\\n' 2>/dev/null; "
-                   "elif command -v rpm >/dev/null 2>&1; then "
-                   "rpm -qa --qf '%{NAME} %{VERSION}-%{RELEASE}\\n' 2>/dev/null; fi")
+        """采集漏洞扫描事实：已安装包版本（含源包）、发行版、内核、监听端口。全部只读。"""
+        pkg_cmd = (
+            "if command -v dpkg-query >/dev/null 2>&1; then echo '@@dpkg'; "
+            "dpkg-query -W -f='${Package}|${Version}|${source:Package}|${source:Version}\\n' 2>/dev/null; "
+            "elif command -v rpm >/dev/null 2>&1; then echo '@@rpm'; "
+            "rpm -qa --qf '%{NAME} %{EPOCH}:%{VERSION}-%{RELEASE}\\n' 2>/dev/null; "
+            "elif command -v apk >/dev/null 2>&1; then echo '@@apk'; apk info -v 2>/dev/null; fi")
         code, out, err = self._run(asset, ["sh", "-c", pkg_cmd], timeout=45)
         if code != 0 and not out.strip():
             return {"error": f"采集软件包列表失败：{self._fail_reason(code, err)}"}
-        packages = parse_package_versions(out)
+        system, packages, sources = parse_scan_packages(out)
         if not packages:
-            return {"error": "未采集到已安装软件包列表（目标机缺少 dpkg-query / rpm）"}
+            return {"error": "未采集到已安装软件包列表（目标机缺少 dpkg-query / rpm / apk）"}
+        code, out, _ = self._run(asset, ["sh", "-c", "cat /etc/os-release 2>/dev/null"], timeout=10)
+        os_release = vulnver.parse_os_release(out) if code == 0 else {}
         code, out, _ = self._run(asset, ["uname", "-r"], timeout=10)
         kernel = out.strip() if code == 0 else ""
         port_cmd = ("if command -v ss >/dev/null 2>&1; then ss -lntu 2>/dev/null; "
                     "elif command -v netstat >/dev/null 2>&1; then netstat -lntu 2>/dev/null; fi")
         code, out, _ = self._run(asset, ["sh", "-c", port_cmd], timeout=20)
         ports = parse_listening_ports(out) if code == 0 else []
-        return {"packages": packages, "kernel": kernel, "ports": ports}
+        return {"packages": packages, "pkg_source": sources, "pkg_system": system or "rpm",
+                "os_release": os_release, "kernel": kernel, "ports": ports}
 
     # ---------- 读状态 ----------
 

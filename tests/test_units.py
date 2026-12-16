@@ -831,6 +831,141 @@ except ApiError as exc:
     bad2 = exc.status == 422
 check("相对脚本路径 422", bad2)
 
+print("== 版本比较与发行版同步库 ==")
+import bz2  # noqa: E402
+import gzip  # noqa: E402
+import os  # noqa: E402
+import shutil  # noqa: E402
+import tempfile  # noqa: E402
+import zipfile  # noqa: E402
+
+from app.services import vulnver, vulnsync  # noqa: E402
+
+check("dpkg 比较：修订号与 epoch",
+      [vulnver.compare_dpkg("1:8.9p1-3ubuntu0.10", "1:8.9p1-3ubuntu0.12"),
+       vulnver.compare_dpkg("5.4.1-0.2", "5.4.1-0.2"),
+       vulnver.compare_dpkg("1.0~rc1", "1.0"),
+       vulnver.compare_dpkg("2:1.0", "1:9.9")] == [-1, 0, -1, 1])
+check("rpm 比较：epoch、模块流与 ~ 后缀",
+      [vulnver.compare_rpm("1:3.0.1-43.el9_0", "3.0.7-24.el9"),
+       vulnver.compare_rpm("1.0~rc1-1", "1.0-1"),
+       vulnver.compare_rpm("8.7p1-38.el9", "8.7p1-38.el9_4"),
+       vulnver.compare_rpm("0.23-19.module+el8.5", "0.23-19.el8")] == [1, -1, -1, 1])
+check("apk 比较：_rc 后缀低于正式版",
+      [vulnver.compare_apk("1.2.3_rc1-r0", "1.2.3-r0"),
+       vulnver.compare_apk("1.2.3-r1", "1.2.3-r0")] == [-1, 1])
+check("CVSS v3 基础分换算",
+      vulnver.cvss3_score("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H") == 9.8
+      and vulnver.cvss3_score("CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H") == 7.5
+      and vulnver.cvss3_score("bad") is None)
+osr_ = vulnver.parse_os_release('ID=ubuntu\nVERSION_ID="22.04"\nVERSION="22.04.5 LTS (Jammy)"\n')
+check("os-release 解析", osr_["id"] == "ubuntu" and osr_["version_id"] == "22.04", str(osr_))
+check("发行版映射：Ubuntu / CentOS→RHEL / openEuler SP / 麒麟未收录",
+      [vulnver.host_target("ubuntu", "22.04", "")[:2], vulnver.host_target("centos", "7.9", "")[:2],
+       vulnver.host_target("openeuler", "22.03", "22.03 (LTS-SP3)")[:2], vulnver.host_target("kylin", "V10", "")[0]]
+      == [("ubuntu", "22.04"), ("rhel", "7"), ("openeuler", "22.03-SP3"), None])
+check("数据源版本归一化",
+      [vulnsync.norm_release("rhel", "enterprise_linux:8::baseos"), vulnsync.norm_release("openeuler", "22.03-LTS-SP3"),
+       vulnsync.norm_release("opensuse", "Leap 16.0"), vulnsync.norm_release("alpine", "v3.19"),
+       vulnsync.norm_release("debian", "bookworm"), vulnsync.norm_release("rhel", "rhel_eus:9.4")]
+      == ["8", "22.03-SP3", "16.0", "3.19", "12", ""])
+_sys, _pk, _src = ssh.parse_scan_packages(
+    "@@dpkg\nopenssh-server|1:8.9p1-3ubuntu0.17|openssh|1:8.9p1-3ubuntu0.17\nbash|5.1-6ubuntu1.1||\n")
+check("dpkg 包与源包解析", _sys == "dpkg" and _pk["openssh-server"] == "1:8.9p1-3ubuntu0.17"
+      and _src["openssh-server"] == ["openssh", "1:8.9p1-3ubuntu0.17"]
+      and _src["bash"] == ["bash", "5.1-6ubuntu1.1"], str(_src))
+_sys2, _pkr, _ = ssh.parse_scan_packages("@@rpm\nopenssl (none):1.0.2k-25.el7_9\nsudo 0:1.8.23-10.el7\n")
+check("rpm 包解析：补齐 epoch", _sys2 == "rpm" and _pkr["sudo"] == "0:1.8.23-10.el7"
+      and _pkr["openssl"] == "0:1.0.2k-25.el7_9", str(_pkr))
+_, _pka, _ = ssh.parse_scan_packages("@@apk\nmusl-1.2.4-r2\n")
+check("apk 包解析", _pka.get("musl") == "1.2.4-r2", str(_pka))
+
+_buf = pathlib.Path(tempfile.mkdtemp(prefix="chsm-vulnunit-"))
+_zip = _buf / "rocky.zip"
+with zipfile.ZipFile(_zip, "w") as _zf:
+    _zf.writestr("T1.json", json.dumps({
+        "id": "RLSA-TEST:1", "summary": "Important: openssl security update",
+        "upstream": ["CVE-2099-0001", "CVE-2099-0002"],
+        "affected": [{"package": {"name": "openssl", "ecosystem": "Rocky Linux:9"},
+                      "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1:3.5.10-1.el9_9"}]}]}],
+    }))
+    _zf.writestr("T2.json", json.dumps({
+        "id": "RLSA-TEST:2", "summary": "Moderate: openssl bugfix", "upstream": [],
+        "affected": [{"package": {"name": "openssl", "ecosystem": "Rocky Linux:9"},
+                      "ranges": [{"type": "ECOSYSTEM", "events": [{"fixed": "1:3.5.11-1.el9"}]}]}],
+    }))
+_rows = vulnsync.osv_zip_records(_zip, vulnsync.OSV_SOURCES["rocky"])
+check("OSV 转换：按通告聚合 CVE、无 CVE 的 bugfix 跳过",
+      list(_rows.keys()) == [("9", "openssl", "1:3.5.10-1.el9_9", "RLSA-TEST:1")]
+      and _rows[("9", "openssl", "1:3.5.10-1.el9_9", "RLSA-TEST:1")][0] == "high"
+      and _rows[("9", "openssl", "1:3.5.10-1.el9_9", "RLSA-TEST:1")][3] == "CVE-2099-0001,CVE-2099-0002",
+      str(_rows)[:240])
+
+_oval_xml = (
+    '<oval_definitions xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5" '
+    'xmlns:linux-def="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux">'
+    '<definitions>'
+    '<definition id="d1" class="vulnerability"><metadata>'
+    '<title>CVE-2099-0003 on Ubuntu 22.04 LTS (jammy) - high</title>'
+    '<reference source="CVE" ref_id="CVE-2099-0003"/><description>openssl test issue</description>'
+    '<advisory><severity>High</severity></advisory></metadata>'
+    '<criteria><criterion test_ref="t1"/></criteria></definition>'
+    '<definition id="d2" class="vulnerability"><metadata>'
+    '<title>CVE-2099-0004 on Ubuntu 22.04 LTS (jammy) - low</title>'
+    '<reference source="CVE" ref_id="CVE-2099-0004"/><description>no fix yet</description></metadata>'
+    '<criteria><criterion test_ref="t2"/></criteria></definition></definitions>'
+    '<tests>'
+    '<linux-def:dpkginfo_test id="t1" check="at least one"><linux-def:object object_ref="o1"/>'
+    '<linux-def:state state_ref="s1"/></linux-def:dpkginfo_test>'
+    '<linux-def:dpkginfo_test id="t2" check="at least one"><linux-def:object object_ref="o2"/>'
+    '</linux-def:dpkginfo_test></tests>'
+    '<objects>'
+    '<linux-def:dpkginfo_object id="o1"><linux-def:name>libssl3</linux-def:name></linux-def:dpkginfo_object>'
+    '<linux-def:dpkginfo_object id="o2"><linux-def:name>curl</linux-def:name></linux-def:dpkginfo_object>'
+    '</objects>'
+    '<states><linux-def:dpkginfo_state id="s1">'
+    '<linux-def:evr operation="less than" datatype="debian_evr_string">3.0.2-0ubuntu1.15</linux-def:evr>'
+    '</linux-def:dpkginfo_state></states></oval_definitions>'
+).encode("utf-8")
+_oval_path = _buf / "ubuntu-jammy.oval.xml.bz2"
+_oval_path.write_bytes(bz2.compress(_oval_xml))
+_oval_rows = vulnsync.ubuntu_oval_records(_oval_path, "jammy", "22.04")
+check("Ubuntu OVAL 转换：仅收录带修复版本的定义",
+      list(_oval_rows.keys()) == [("22.04", "libssl3", "3.0.2-0ubuntu1.15", "CVE-2099-0003")]
+      and _oval_rows[("22.04", "libssl3", "3.0.2-0ubuntu1.15", "CVE-2099-0003")][0] == "high",
+      str(_oval_rows)[:200])
+
+from app.core import config as _cfg  # noqa: E402
+
+_saved_var = _cfg.VAR_DIR
+_tmpvar = pathlib.Path(tempfile.mkdtemp(prefix="chsm-vulnsync-"))
+_cfg.VAR_DIR = _tmpvar
+try:
+    _store = {("rocky", "9", "openssl", "1:3.5.10-1.el9_9", "RLSA-TEST:1"):
+              ["high", "openssl security update", "https://osv.dev/vulnerability/RLSA-TEST%3A1", "CVE-2099-0001,CVE-2099-0002"]}
+    vulnsync._write_db(_store, {"rocky": {"ok": True, "records": 1}}, _tmpvar / "vuln" / "vuln-db.jsonl.gz")
+    vulnscan._SYNC_CACHE.update({"key": None, "data": None})
+    _syn = vulnscan.load_synced_db()
+    _vdb_demo = {"entries": [{"id": "CVE-OLD", "packages": ["openssl"], "lt": "99"}], "risky_ports": []}
+    _facts = {"packages": {"openssl": "1:3.5.9-1.el9_9"}, "pkg_source": {}, "pkg_system": "rpm",
+              "os_release": {"id": "rocky", "version_id": "9.4", "version": "9.4"}, "ports": []}
+    _fs = vulnscan.evaluate_facts(_facts, _vdb_demo, _syn)
+    check("同步库：按发行版修复版本比对并命中",
+          _syn["meta"]["records"] == 1 and len(_fs) == 2
+          and {f["id"] for f in _fs} == {"CVE-2099-0001", "CVE-2099-0002"}
+          and all(f["fixed"] == "1:3.5.10-1.el9_9" and f["confidence"] == "高" for f in _fs),
+          str(_fs)[:200])
+    _fs2 = vulnscan.evaluate_facts(dict(_facts, packages={"openssl": "1:3.5.10-1.el9_9"}), _vdb_demo, _syn)
+    check("同步库：已到修复版本不命中，内置示例特征不参与", _fs2 == [], str(_fs2)[:200])
+    _fs3 = vulnscan.evaluate_facts(dict(_facts, os_release={"id": "kylin", "version_id": "V10", "version": ""}),
+                                   _vdb_demo, _syn)
+    check("同步库：未收录发行版不匹配", _fs3 == [], str(_fs3)[:200])
+finally:
+    _cfg.VAR_DIR = _saved_var
+    vulnscan._SYNC_CACHE.update({"key": None, "data": None})
+    shutil.rmtree(_tmpvar, ignore_errors=True)
+    shutil.rmtree(_buf, ignore_errors=True)
+
 print("== Python 3.11 语法兼容 ==")
 import ast  # noqa: E402
 

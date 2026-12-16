@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import http.cookiejar
+import gzip
 import json
 import os
 import shutil
@@ -492,6 +493,32 @@ def main() -> int:
         check("漏洞扫描非法参数 422", st == 422, st)
         st, res = viewer.call("POST", "/api/v1/vuln/scan", {"asset_ids": [want[0]]})
         check("viewer 不可发起漏洞扫描 403", st == 403, st)
+
+        # 同步库：仅管理员可同步；写入最小同步库后按发行版修复版本比对
+        check("漏洞库初始为内置模式", vdb.get("mode") == "builtin" and "synced" in vdb, vdb.get("mode"))
+        st, res = ops.call("POST", "/api/v1/vuln/sync", {})
+        check("ops 不可同步漏洞库 403", st == 403, st)
+        vuln_dir = tmp / "vuln"
+        vuln_dir.mkdir(exist_ok=True)
+        with gzip.open(vuln_dir / "vuln-db.jsonl.gz", "wt", encoding="utf-8") as fh:
+            fh.write(json.dumps({"format": "chsm-vulndb", "version": 2, "db_version": "vTEST",
+                                 "built_at": "2026-01-01T00:00:00Z", "records": 1,
+                                 "distros": {"ubuntu": ["22.04"]}, "sources": {}, "notes": "测试库"}) + "\n")
+            fh.write(json.dumps(["ubuntu", "22.04", "openssl", "9.9.9-1", "USN-TEST-1", "h",
+                                 "openssl test update", "CVE-2099-9001", "https://example.invalid/1"]) + "\n")
+        st, res = ops.call("GET", "/api/v1/vuln/db")
+        vdb2 = res.get("data") or {}
+        check("同步库加载后模式切换为 synced", st == 200 and vdb2.get("mode") == "synced"
+              and (vdb2.get("synced") or {}).get("records") == 1, vdb2.get("mode"))
+        ubuntu_asset = next((a for a in assets if "ubuntu" in str(a.get("os_name", "")).lower()), None)
+        st, res = ops.call("POST", "/api/v1/vuln/scan", {"asset_ids": [(ubuntu_asset or assets[0])["id"]]})
+        h0 = ((res.get("data") or {}).get("hosts") or [{}])[0]
+        hit_ids = [f["id"] for f in h0.get("findings") or []]
+        check("同步库命中：按发行版修复版本给出 CVE 与修复版本",
+              st == 200 and ubuntu_asset is not None and "CVE-2099-9001" in hit_ids
+              and any(f["id"] == "CVE-2099-9001" and f["fixed"] == "9.9.9-1" and f["confidence"] == "高"
+                      for f in h0.get("findings") or []), hit_ids[:5])
+        check("扫描结果标注比对基线", "发行版修复版本库" in (h0.get("scope") or ""), h0.get("scope"))
 
         # 权限：ops 不能重载规则包，admin 可以
         st, res = ops.call("POST", "/api/v1/system/reload-rules", {})

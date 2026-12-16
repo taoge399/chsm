@@ -126,17 +126,20 @@ class SimulateExecutor(Executor):
 # 命中与不命中两类情况；真实主机走 SSHExecutor.collect_scan_facts 实采。
 
 _SIM_OS_PACKAGES = {
+    # 版本取"落后一次安全更新"的样例，配合同步库能演示出少量真实命中
     "ubuntu": {
-        "openssh-server": "1:8.9p1-3ubuntu0.10", "sudo": "1.9.9-1ubuntu2",
-        "policykit-1": "0.105-33", "xz-utils": "5.2.5-2ubuntu1",
+        "openssh-server": "1:8.9p1-3ubuntu0.17", "openssl": "3.0.2-0ubuntu1.30",
+        "sudo": "1.9.9-1ubuntu2.6", "curl": "7.81.0-1ubuntu1.29",
+        "libssl3": "3.0.2-0ubuntu1.30",
     },
     "rocky": {
-        "openssh": "8.7p1-38.el9", "sudo": "1.9.5p2-1.el9",
-        "polkit": "0.117-11.el9", "xz": "5.2.6-1.el9",
+        "openssh": "0:9.9p1-16.el9_9.rocky.0.1", "openssl": "1:3.5.9-1.el9_9",
+        "sudo": "0:1.9.17p2-3.el9_8.1", "curl": "0:7.76.1-40.el9_8.8",
+        "xz": "0:5.2.5-8.el9_0",
     },
     "openeuler": {
-        "openssh": "9.3p1-2.oe2403", "sudo": "1.9.15p5-1.oe2403",
-        "polkit": "122-1.oe2403", "xz": "5.4.2-1.oe2403",
+        "openssh": "9.3p2-9.oe2403", "openssl": "3.0.12-24.oe2403",
+        "sudo": "1.9.15p5-4.oe2403", "curl": "8.4.0-26.oe2403",
     },
     "alibaba": {
         "openssh": "8.0p1-12.0.1.al8", "sudo": "1.9.5p2-1.al8",
@@ -147,13 +150,23 @@ _SIM_OS_PACKAGES = {
         "polkit": "0.113-1.ky10", "xz": "5.2.4-1.ky10",
     },
     "centos": {
-        "openssh": "7.4p1-23.el7", "sudo": "1.8.23-10.el7",
-        "polkit": "0.112-26.el7", "xz": "5.2.2-1.el7",
+        "openssh": "7.4p1-22.el7_9", "openssl": "1:1.0.2k-25.el7_9",
+        "sudo": "1.8.23-10.el7_9.1", "curl": "7.29.0-59.el7_9.1",
+    },
+    "opensuse": {
+        "openssh": "10.0p2-160000.7.1", "sudo": "1.9.17p1-160000.3.1",
+        "curl": "8.22.0-160000.1.1", "xz": "5.8.1-160000.3.1",
     },
     "debian": {
-        "openssh-server": "1:9.2p1-2+deb12u3", "sudo": "1.9.13p3-1",
-        "polkitd": "122-3", "xz-utils": "5.4.1-0.2",
+        "openssl": "3.0.22-1~deb12u1", "libssl3": "3.0.22-1~deb12u1",
+        "sudo": "1.9.13p3-1+deb12u2", "curl": "7.88.1-10+deb12u11",
+        "nginx": "1.22.1-9+deb12u11",
     },
+}
+
+_SIM_PKG_SOURCES = {
+    "openssh-server": "openssh", "libssl3": "openssl", "openssl": "openssl",
+    "sudo": "sudo", "curl": "curl", "nginx": "nginx",
 }
 
 _SIM_PORTS_BY_HOST = {
@@ -170,14 +183,27 @@ _SIM_PORTS_BY_HOST = {
 def _sim_scan_facts(asset: dict) -> dict:
     name = f"{asset.get('os_name', '')} {asset.get('os_version', '')}".lower()
     pkgs: dict[str, str] = {}
-    for key, versions in _SIM_OS_PACKAGES.items():
-        if key in name:
-            pkgs = dict(versions)
-            break
+    os_id = ""
+    if "麒麟" in name:
+        pkgs = dict(_SIM_OS_PACKAGES["kylin"])
+        os_id = "kylin"
+    else:
+        for key, versions in _SIM_OS_PACKAGES.items():
+            if key in name:
+                pkgs = dict(versions)
+                os_id = {"alibaba": "alinux", "opensuse": "opensuse-leap"}.get(key, key)
+                break
     if not pkgs:
         pkgs = {"openssh": "9.6p1-1", "sudo": "1.9.15p5-1", "xz": "5.4.6-1"}
+    pkg_system = "dpkg" if os_id in ("ubuntu", "debian") else "rpm"
+    pkg_source = {k: [_SIM_PKG_SOURCES.get(k, k), v] for k, v in pkgs.items()}
     ports = [{"proto": "tcp", "addr": "0.0.0.0", "port": 22, "exposed": True}]
     for proto, addr, port in _SIM_PORTS_BY_HOST.get(asset.get("hostname", ""), []):
         exposed = addr in ("0.0.0.0", "::", "*")
         ports.append({"proto": proto, "addr": addr, "port": port, "exposed": exposed})
-    return {"packages": pkgs, "kernel": "5.15.0-sim", "ports": ports}
+    return {
+        "packages": pkgs, "pkg_source": pkg_source, "pkg_system": pkg_system,
+        "os_release": {"id": os_id, "version_id": str(asset.get("os_version") or ""),
+                       "version": "", "version_codename": "", "pretty_name": ""},
+        "kernel": "5.15.0-sim", "ports": ports,
+    }

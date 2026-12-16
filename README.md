@@ -33,10 +33,14 @@ python run.py                     # http://127.0.0.1:8788
 3. 体检与修复：主机卡片可单选或多选（全选/清空）。单选一台 → 选蓝图 → 一键体检 → 看检查项表 →
    每项「修复此项」或「一键修复」→ 复验；多选后「批量体检」逐台只读体检并各自生成记录，
    单台失败隔离，结果可按台点「查看详情」进入单机修复/复验。执行中可急停；任一主机修复失败自动回滚。
-4. 漏洞扫描：基于离线特征库（`rules/vulnerability/vuln-db.json`，6 条 CVE 版本区间特征 + 12 条高危监听端口规则）
-   只读采集主机已安装软件包版本（dpkg/rpm）、内核与监听端口，命中的风险项带严重级别、置信度、组件版本、
-   修复建议与参考链接；支持多选主机、历史扫描回看。**离线匹配为「疑似」语义**，发行版回移植补丁可能导致误报，
-   处置前需人工复核。
+4. 漏洞扫描：**软件本体不带漏洞数据**，运行期从公开源（OSV.dev 各发行版生态 + Canonical Ubuntu CVE OVAL）
+   同步生成紧凑库 `var/vuln/vuln-db.jsonl.gz`（全量约 23.8 MB，覆盖 8 个发行版 65 万条「发行版 × 发布版本 × 包」
+   记录）。扫描时只读采集主机 `/etc/os-release`、已安装软件包（dpkg/rpm/apk 及 dpkg 源包名）、内核与监听端口，
+   按**本发行版官方安全通告给出的修复版本**做精确版本比较（已装版本 < 修复版本才命中），规避上游版本区间导致的
+   回移植误报；未收录的发行版（麒麟、CTyunOS、Alibaba Cloud Linux 等）只做高危监听端口检查。命中项带严重级别、
+   置信度、组件版本、修复版本、比对基线与参考链接；支持多选主机、历史扫描回看。同步未进行前回退到内置示例
+   特征库（`rules/vulnerability/vuln-db.json`，6 条 CVE + 12 条端口规则），仅作演示兜底。**内核版本与模块流 /
+   ESM 等定制通道未覆盖**，结果仍需结合业务复核。
 5. 脚本部署：执行自定义脚本部署应用（如 AnyLink、fail2ban），内置 2 个示例模板（AnyLink 为骨架模板，
    不含真实下载地址，需自行补全）。脚本支持「内容存库」或「路径引用」（平台服务器绝对路径，执行时重新读取，
    不接受 URL）；解释器 bash/sh/python3，可设超时与默认参数；逐台记录退出码、耗时与截断输出（16000 字符），
@@ -50,7 +54,8 @@ python run.py                     # http://127.0.0.1:8788
 `POST /api/v1/assets/{id}/verify`、`GET /api/v1/assets/{id}/report?format=json|md|html`、
 `GET|POST /api/v1/scripts`、`GET|POST|DELETE /api/v1/scripts/{id}`、`POST /api/v1/scripts/{id}/run`、
 `GET /api/v1/script-runs`、`GET /api/v1/script-runs/{id}`、`POST /api/v1/script-runs/{id}/stop`、
-`GET /api/v1/vuln/db`、`POST /api/v1/vuln/scan`、`GET /api/v1/vuln/scans`、`GET /api/v1/vuln/scans/{id}`。
+`GET /api/v1/vuln/db`、`POST /api/v1/vuln/sync`（管理员，后台同步）、`POST /api/v1/vuln/scan`、
+`GET /api/v1/vuln/scans`、`GET /api/v1/vuln/scans/{id}`。
 
 ## 基线标准
 
@@ -71,11 +76,29 @@ CIS Linux Benchmark** 重做，每条规则带 `standards` 标准依据，报告
 > 逐字复制，也不承诺与厂商评分公式一致；云控制台侧项目（安全组、云监控、快照、Agent 配额等）
 > 不在主机内检查范围，需人工核对。完整映射表、阈值与未覆盖边界见 **`docs/10-baseline-standards.md`**。
 
+## 漏洞库同步（数据外置）
+
+软件本体不含漏洞数据，`var/vuln/` 初始为空。同步方式二选一：
+
+```bash
+# 1. 页面：管理员登录 → 漏洞扫描 → 「同步漏洞库」
+# 2. 命令行（可配 cron / 离线目录）：
+python tools/vuln_sync.py --list
+python tools/vuln_sync.py                 # 在线从 OSV.dev / Canonical OVAL 下载并生成 var/vuln/vuln-db.jsonl.gz
+python tools/vuln_sync.py --from-dir D:/cache   # 用本地已下载的原始文件（*.all.zip、ubuntu-*.oval.xml.bz2）
+```
+
+- 数据源：OSV.dev 的 Debian / Alpine / Rocky Linux / AlmaLinux / Red Hat / openEuler / openSUSE 生态，以及
+  Canonical Ubuntu CVE OVAL（focal / jammy / noble / resolute）。单源失败不影响其他源；全部失败不覆盖旧库。
+- 每个源下载、转换完成后立即删除原始文件，只保留 gzip 紧凑库（约 23.8 MB；空库首次加载约 3 秒）。
+- 依赖仅 Python 标准库（`urllib` / `gzip` / `bz2` / `xml.etree` / `sqlite3`）；同步过程写审计 `vuln.sync`。
+- 边界：未收录发行版仅做端口检查；内核 CVE、模块流（RHEL EUS/EUS 之外子通道）、Ubuntu ESM、代码仓库依赖包不在比对范围。
+
 ## 测试与自检
 
 ```bash
-python tests/test_units.py        # 164 项纯函数单测（比较语义/配置改写/缺失状态/账户与哈希解析/rpm 提供关系/指纹去重/SysV 与 openSUSE 兼容/规则包校验/蓝图/回滚/漏洞特征匹配/监听端口解析/脚本字段校验）
-python tests/api_flow.py          # 94 项 HTTP 端到端回归（自起临时服务，跑完整主流程）
+python tests/test_units.py        # 179 项纯函数单测（比较语义/配置改写/缺失状态/账户与哈希解析/rpm 提供关系/指纹去重/SysV 与 openSUSE 兼容/规则包校验/蓝图/回滚/版本比较（dpkg/rpm/apk）/同步库转换与比对/监听端口解析/脚本字段校验）
+python tests/api_flow.py          # 99 项 HTTP 端到端回归（自起临时服务，跑完整主流程）
 python scripts/chsmctl.py doctor  # 现场自检，每项带处理建议
 python scripts/chsmctl.py backup  # 一致性备份包
 python scripts/build_baseline_pack.py  # 重新生成基线规则包 rp-2026.12.3 与 7 套蓝图
@@ -140,10 +163,11 @@ backend/app/
   core/          config / db（SQLite+迁移）/ auth / audit / errors / http（路由与安全头）
   rules/         规则引擎：检查器与修复动作白名单、规则包校验、比较语义
   executors/     Executor 接口 + SimulateExecutor + SSHExecutor
-  services/      assets / blueprints / planner / execution / orders / reports / policy / system
+  services/      assets / blueprints / planner / execution / orders / reports / policy / system / vulnscan / vulnsync / vulnver
   api/routes.py  全部 REST 路由（只做鉴权与参数校验）
   cli.py         后端运维命令（doctor / rules / user）
-frontend/        免构建原生 JS 单页（5 导航：安全总览 / 主机管理 / 体检与修复 / 安全报告 / 系统设置）
+frontend/        免构建原生 JS 单页（7 导航：安全总览 / 主机管理 / 体检与修复 / 漏洞扫描 / 脚本部署 / 安全报告 / 系统设置）
+tools/           vuln_sync.py（命令行同步漏洞库）
 rules/           packs/（版本化规则包，当前 rp-2026.12.3）+ blueprints/（蓝图，只引用规则编号 + overrides）
 deployment/      Dockerfile / docker-compose / nginx
 scripts/         chsmctl.py（现场运维 CLI）、seed_demo.py、build_baseline_pack.py（基线规则包生成器）
