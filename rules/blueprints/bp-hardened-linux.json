@@ -1,9 +1,9 @@
 {
   "blueprint_id": "bp-hardened-linux",
-  "name": "生产加固 · Linux 主机",
-  "version": "3.0.0",
+  "name": "CHSM-HSB L2 · 生产加固（Linux）",
+  "version": "4.0.0",
   "tier": "hardened",
-  "summary": "生产环境推荐：标准交付之上补齐口令生命周期/复杂度/哈希算法、SSH 全量加固、全部内核网络参数、SELinux/AppArmor、日志容量与 cron 权限、临时目录加固与无用模块禁用。",
+  "summary": "生产环境推荐：在 L1 基础上补齐至 CHSM-HSB L2 生产加固级全量 61 条规则，覆盖口令生命周期/复杂度/哈希算法、SSH 全量加固、全部内核网络参数、SELinux/AppArmor、日志容量与 cron 权限、临时目录加固与无用模块禁用。",
   "applies_to": [
     "rhel",
     "debian",
@@ -11,14 +11,13 @@
     "kylin",
     "suse"
   ],
-  "rules_pack": "rp-2026.12.3",
+  "rules_pack": "rp-2026.12.4",
   "aligned_standards": [
+    "chsm-hsb#L1",
+    "chsm-hsb#L2",
     "djbh-2-l3",
     "cis-linux",
-    "aliyun-ecs",
-    "huawei-hss",
-    "ctyun-host",
-    "tencent-cvm"
+    "iso27001-2022"
   ],
   "extends": "bp-std-linux",
   "rule_codes": [

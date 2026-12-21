@@ -21,7 +21,8 @@ Status: 与 `slim` 分支代码同步。凡是与实现不符的描述都算缺�
 | 交付单 / 审批 / 职责分离 / 维护窗口 | 已移除 |
 | 补丁体系 / 规则包签名与灰度切换 | 已移除（规则包改动后重启或 `reload-rules`） |
 | 审计哈希链 | 已移除（`audit_logs` 仍只追加 + 触发器禁改删） |
-| 天翼云 IAM（AK/SK）自动纳管主机 | 未实现 |
+| 自研基线标准 | CHSM-HSB v1.0（L1 基础合规 25 条 / L2 生产加固 61 条），映射等保 2.0 三级、CIS Linux、ISO/IEC 27001:2022 Annex A；规则包 `rp-2026.12.4` |
+| 云平台 IAM（AK/SK）自动纳管主机 | 未实现 |
 | 漏洞扫描（非 Trivy/OpenSCAP，数据外置） | 已实现：`var/vuln/vuln-db.jsonl.gz` 同步库按发行版修复版本比对（8 个发行版约 65 万条）+ 高危监听端口；未同步时回退内置示例特征库；未收录发行版仅做端口检查 |
 | 多租户 / 集群 / 高可用 | 未实现（单机单进程） |
 | 数据库 | SQLite 单文件（取舍见 `docs/adr/0003`） |
@@ -52,7 +53,7 @@ Status: 与 `slim` 分支代码同步。凡是与实现不符的描述都算缺�
 
 ## 3. 数据模型
 
-23 张表，4 个迁移版本（`schema_migrations`）。按用途分四组：
+6 个迁移版本（`schema_migrations`）；覆盖 23 张核心表，另有 `scripts` / `script_runs` / `script_run_hosts` / `vuln_scans` 四张扩展表。按用途分四组：
 
 **身份与会话**
 `users`（PBKDF2 口令、角色、锁定计数）、`sessions`（只存 token 的 sha256）、`user_prefs`。
@@ -161,7 +162,7 @@ python scripts/chsmctl.py doctor      # 每项含结论 + 处理建议
 2. **仿真与真实的差别**：仿真执行器不连主机，它的"修复"是写 `host_states`。因此仿真环境下的结论
    只能证明流程通、不能证明主机达标——报告里对此有强制声明。
 3. **单机 SQLite**：适合单实例部署（并发写入量小）。不做多副本。取舍与迁移路径见 `docs/adr/0003`。
-4. **未接天翼云 IAM**：主机靠手工录入或 CSV 导入。**漏洞扫描数据外置**：软件本体不含漏洞库，由管理员在
+4. **未接云平台 IAM**：主机靠手工录入或 CSV 导入。**漏洞扫描数据外置**：软件本体不含漏洞库，由管理员在
    漏洞页触发同步或运行 `python tools/vuln_sync.py`，从 OSV.dev / Canonical OVAL 下载转换后生成
    `var/vuln/vuln-db.jsonl.gz`（全量约 23.8 MB、652,489 条，覆盖 Debian、Ubuntu、Alpine、Rocky Linux、
    AlmaLinux、Red Hat、openEuler、openSUSE Leap；原始文件转换后即删）。扫描按主机发行版与已装版本做

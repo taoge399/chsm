@@ -59,22 +59,24 @@ python run.py                     # http://127.0.0.1:8788
 
 ## 基线标准
 
-内置规则包 `rp-2026.12.3`（61 条规则），按**主流云厂商主机安全基线的检查域**与**等保 2.0 三级 /
-CIS Linux Benchmark** 重做，每条规则带 `standards` 标准依据，报告逐项展示：
+基线主标准是本平台自研的 **CHSM-HSB（CHSM Host Security Baseline，CHSM 主机安全基线）v1.0**，
+内置规则包 `rp-2026.12.4`（61 条规则）；每条规则首项挂自研基线的等级引用，同时映射公开行业标准，
+报告逐项展示：
 
 | 标准 | 说明 |
 |---|---|
-| 阿里云 ECS 安全基线 / 华为云 HSS 基线 / 天翼云主机基线 / 腾讯云 CVM 安全基线 | 检查域级映射，四家覆盖 61 条并集 |
+| **CHSM-HSB v1.0（自研主标准）** | `L1 基础合规级`（25 条，新机交付）/ `L2 生产加固级`（61 条，生产主机）；按账户口令、SSH、内核参数、服务、防火墙、日志审计、文件系统、补丁等控制域组织 |
 | 等保 2.0 三级（GB/T 22239-2019 安全计算环境） | 条款级映射：8.1.4.1 身份鉴别 / .2 访问控制 / .3 安全审计 / .4 入侵防范 |
 | CIS Linux Benchmark | 章节级映射：1 初始设置 / 2 服务 / 3 网络配置 / 4 日志审计 / 5 访问认证授权 |
+| ISO/IEC 27001:2022 Annex A | 控制项级参考映射（如 A.5.15、A.5.17、A.8.5、A.8.9、A.8.15） |
 
-蓝图 7 套：`bp-std-linux`（交付 25 条）→ `bp-hardened-linux`（全量加固 61 条）→ `bp-check-linux`
-（只读体检）；四家云厂商专用蓝图 `bp-aliyun-linux` / `bp-huawei-linux` / `bp-ctyun-linux` /
-`bp-tencent-cvm`（按资产 `provider` 自动推荐）。
+蓝图 3 套：`bp-std-linux`（CHSM-HSB L1，25 条）→ `bp-hardened-linux`（CHSM-HSB L2，全量 61 条）→
+`bp-check-linux`（只读核查）；推荐只按兼容性与环境决定（未验证→只读核查，生产/预生产→L2，测试/交付→L1）。
 
-> **来源声明**：规则包是按公开基线检查域抽象出的通用实现，阈值为通用推荐值，不是厂商控制台的
-> 逐字复制，也不承诺与厂商评分公式一致；云控制台侧项目（安全组、云监控、快照、Agent 配额等）
-> 不在主机内检查范围，需人工核对。完整映射表、阈值与未覆盖边界见 **`docs/10-baseline-standards.md`**。
+> **来源声明**：CHSM-HSB 为本平台自研基线，阈值为通用推荐值；等保条款、CIS 章节、ISO 控制项均为
+> 人工对照的近似映射，不构成测评或认证结论，也不承诺与任何第三方控制台检查项或评分公式一致。
+> 平台/云控制台侧项目（安全组、快照、密钥对、监控告警等）不在主机内检查范围，需人工核对。
+> 完整映射表、阈值与未覆盖边界见 **`docs/10-baseline-standards.md`**。
 
 ## 漏洞库同步（数据外置）
 
@@ -97,15 +99,15 @@ python tools/vuln_sync.py --from-dir D:/cache   # 用本地已下载的原始文
 ## 测试与自检
 
 ```bash
-python tests/test_units.py        # 179 项纯函数单测（比较语义/配置改写/缺失状态/账户与哈希解析/rpm 提供关系/指纹去重/SysV 与 openSUSE 兼容/规则包校验/蓝图/回滚/版本比较（dpkg/rpm/apk）/同步库转换与比对/监听端口解析/脚本字段校验）
-python tests/api_flow.py          # 99 项 HTTP 端到端回归（自起临时服务，跑完整主流程）
+python tests/test_units.py        # 187 项纯函数单测（比较语义/配置改写/缺失状态/账户与哈希解析/rpm 提供关系/指纹去重/SysV 与 openSUSE 兼容/规则包校验/蓝图/回滚/版本比较（dpkg/rpm/apk）/同步库转换与比对/监听端口解析/脚本字段校验）
+python tests/api_flow.py          # 102 项 HTTP 端到端回归（自起临时服务，跑完整主流程）
 python scripts/chsmctl.py doctor  # 现场自检，每项带处理建议
 python scripts/chsmctl.py backup  # 一致性备份包
-python scripts/build_baseline_pack.py  # 重新生成基线规则包 rp-2026.12.3 与 7 套蓝图
+python scripts/build_baseline_pack.py  # 重新生成基线规则包 rp-2026.12.4 与 3 套蓝图
 ```
 
 端到端回归覆盖：登录与 401/403/404、限流、体检、单项修复、计划消费后再次修复被拒、复验、
-一键修复后 `still_bad==0`、三种格式报告与报告幂等、标准依据展示、蓝图与云厂商推荐、幂等键
+一键修复后 `still_bad==0`、三种格式报告与报告幂等、标准依据展示、蓝图推荐与部署形态归并、幂等键
 隔离、管理员重载规则与自检、操作日志、旧接口（orders/approvals）返回 404。
 
 ## 零第三方依赖
@@ -123,11 +125,11 @@ CHSM_EXECUTOR=ssh CHSM_DEMO=0 python run.py
 
 真机联调覆盖四个系统族、七台次主机（记录见 `docs/09`）：Ubuntu 26.04.1 / 22.04.5（debian 族）、
 CentOS Linux 8 / CentOS 6.8（rhel 族，后者为无 systemd 的 SysV 老系统、OpenSSH 5.3）、CTyunOS 4 25.07、
-openEuler 22.03 LTS-SP3、openSUSE Leap 16.0（suse 族）。`rp-2026.12.3` 的 61 条规则已完成只读复核与
-修复验证：`config_value`、`kernel_module`、`sshd_config` 读取与 `set_config`（改写 `/etc/login.defs`、
-新建 `pwquality.conf`）已真机实测，`install_packages` 的 `apt-get` 路径已真机验证（`chrony`），
-`bp-std-linux` 全部可自动/确认项一键修复成功、复验 `still_bad=0`；`bp-hardened-linux`、
-`bp-ctyun-linux` 只读体检完成。`disable_module` 因目标机均无已加载的无用模块仍未真机触发，仅有
+openEuler 22.03 LTS-SP3、openSUSE Leap 16.0（suse 族）。61 条规则（自 `rp-2026.12.3` 起检查内容未变，
+`rp-2026.12.4` 仅调整标准映射）已完成只读复核与修复验证：`config_value`、`kernel_module`、`sshd_config`
+读取与 `set_config`（改写 `/etc/login.defs`、新建 `pwquality.conf`）已真机实测，`install_packages` 的
+`apt-get` 路径已真机验证（`chrony`），`bp-std-linux` 全部可自动/确认项一键修复成功、复验 `still_bad=0`；
+`bp-hardened-linux` 只读体检完成（当时另测过一套等效的厂商定制蓝图，已随去厂商化移除）。`disable_module` 因目标机均无已加载的无用模块仍未真机触发，仅有
 单测与仿真覆盖；`dnf` / `zypper` 装包、SELinux 开启场景、麒麟 V10 / CentOS 7 等边界见 `docs/07` §7
 与 `docs/10` §7。
 
@@ -149,7 +151,7 @@ docker compose --env-file .env up -d --build
 | 文档 | 内容 |
 |---|---|
 | **`docs/07-architecture-and-runbook.md`** | **架构、数据模型、体检修复时序、安全设计、故障处置、已知边界** |
-| **`docs/10-baseline-standards.md`** | **基线标准来源、61 条规则与等保/云厂商/CIS 映射、阈值、未覆盖边界** |
+| **`docs/10-baseline-standards.md`** | **自研基线 CHSM-HSB、61 条规则与等保/CIS/ISO 27001 映射、阈值、未覆盖边界** |
 | `docs/08-deploy-and-upgrade.md` | 部署、纳管、首次变更、备份恢复（补丁章节已过时） |
 | `docs/09-real-machine-validation.md` | 真机联调记录 |
 | `docs/01-charter.md` ~ `docs/06-prototype.md` | V1.0 阶段的历史文档（审批/补丁/审计链已移除） |
@@ -168,7 +170,7 @@ backend/app/
   cli.py         后端运维命令（doctor / rules / user）
 frontend/        免构建原生 JS 单页（7 导航：安全总览 / 主机管理 / 体检与修复 / 漏洞扫描 / 脚本部署 / 安全报告 / 系统设置）
 tools/           vuln_sync.py（命令行同步漏洞库）
-rules/           packs/（版本化规则包，当前 rp-2026.12.3）+ blueprints/（蓝图，只引用规则编号 + overrides）
+rules/           packs/（版本化规则包，当前 rp-2026.12.4）+ blueprints/（蓝图，只引用规则编号 + overrides）
 deployment/      Dockerfile / docker-compose / nginx
 scripts/         chsmctl.py（现场运维 CLI）、seed_demo.py、build_baseline_pack.py（基线规则包生成器）
 tests/           test_units.py（纯函数）、api_flow.py（端到端）

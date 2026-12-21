@@ -52,10 +52,12 @@ def _check_lifecycle(value: str) -> str:
 
 
 def _check_provider(value: str) -> str:
-    value = (value or "other").strip().lower()
-    if value not in policy.PROVIDER_LABEL:
-        raise ApiError(E_PARAM, f"未知云厂商 / 部署形态：{value}", 422,
-                       hint=f"可选：{' / '.join(sorted(policy.PROVIDER_LABEL))}")
+    """校验部署形态；旧版云厂商/虚拟化产品取值自动归并，兼容历史 CSV 与调用方。"""
+    raw = (value or "other").strip().lower()
+    value = policy.DEPLOY_ALIASES.get(raw, raw)
+    if value not in policy.DEPLOY_LABEL:
+        raise ApiError(E_PARAM, f"未知部署形态：{raw}", 422,
+                       hint=f"可选：{' / '.join(sorted(policy.DEPLOY_LABEL))}")
     return value
 
 
@@ -69,7 +71,7 @@ def _row_to_asset(row: dict) -> dict:
         "management_ip": row["management_ip"],
         "business_ip": row["business_ip"],
         "provider": row["provider"],
-        "provider_label": policy.PROVIDER_LABEL.get(row["provider"], row["provider"]),
+        "provider_label": policy.DEPLOY_LABEL.get(row["provider"], row["provider"]),
         "environment": row["environment"],
         "environment_label": policy.ENV_LABEL.get(row["environment"], row["environment"]),
         "os_family": row["os_family"],
@@ -406,14 +408,14 @@ def refresh_compliance(asset_id: str, pack_version: str, findings: list[dict], s
 
 
 SEED_ASSETS = [
-    # (hostname, ip, provider, env, family, os_name, version, arch, compat, lifecycle, business, owner, profile, user)
-    ("ctyun-prod-01", "10.20.1.11", "ctyun", "production", "rhel", "Rocky Linux", "9.4", "x86_64", "verified", "supported", "订单中心", "张伟", "typical", "root"),
-    ("hw-prod-01", "10.20.1.12", "huawei", "production", "openeuler", "openEuler", "24.03", "x86_64", "verified", "supported", "支付前置", "李云", "typical", "root"),
-    ("ali-prod-01", "10.20.1.13", "aliyun", "production", "rhel", "Alibaba Cloud Linux", "3", "x86_64", "verified", "supported", "交易网关", "张伟", "typical", "root"),
-    ("tx-test-01", "10.20.2.21", "tencent", "test", "debian", "Ubuntu", "22.04", "x86_64", "verified", "supported", "联调环境", "张伟", "clean", "ubuntu"),
+    # (hostname, ip, provider(部署形态), env, family, os_name, version, arch, compat, lifecycle, business, owner, profile, user)
+    ("prod-node-01", "10.20.1.11", "public_cloud", "production", "rhel", "Rocky Linux", "9.4", "x86_64", "verified", "supported", "订单中心", "张伟", "typical", "root"),
+    ("prod-node-02", "10.20.1.12", "public_cloud", "production", "openeuler", "openEuler", "24.03", "x86_64", "verified", "supported", "支付前置", "李云", "typical", "root"),
+    ("prod-node-03", "10.20.1.13", "public_cloud", "production", "rhel", "Alibaba Cloud Linux", "3", "x86_64", "verified", "supported", "交易网关", "张伟", "typical", "root"),
+    ("test-node-01", "10.20.2.21", "public_cloud", "test", "debian", "Ubuntu", "22.04", "x86_64", "verified", "supported", "联调环境", "张伟", "clean", "ubuntu"),
     ("idc-db-01", "10.30.1.31", "idc", "production", "kylin", "银河麒麟 V10", "V10-SP3", "aarch64", "pending", "supported", "核心数据库", "李云", "typical", "root"),
     ("idc-app-01", "10.30.1.32", "idc", "delivery", "rhel", "CentOS", "7.9", "x86_64", "eol", "eol", "待交付应用", "张伟", "drift", "root"),
-    ("vmware-web-01", "10.40.1.41", "vmware", "staging", "debian", "Debian", "12", "x86_64", "verified", "supported", "门户站点", "张伟", "typical", "root"),
+    ("virt-web-01", "10.40.1.41", "virtualization", "staging", "debian", "Debian", "12", "x86_64", "verified", "supported", "门户站点", "张伟", "typical", "root"),
 ]
 
 

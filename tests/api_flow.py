@@ -201,23 +201,46 @@ def main() -> int:
         st, res = ops.call("GET", "/api/v1/system/audit?limit=abc")
         check("audit limit 非数字返回 422", st == 422, (st, res.get("message")))
 
-        # 蓝图与规则库：四家云厂商蓝图 + 标准映射
+        # 旧版云厂商取值（如 ctyun）在导入/新增时归并为部署形态「公有云」
+        legacy_admin = Client(base)
+        legacy_admin.login("admin")
+        st, res = legacy_admin.call("POST", "/api/v1/assets", {
+            "hostname": "legacy-provider-host", "management_ip": "10.99.0.8", "os_name": "Rocky Linux",
+            "os_version": "9.4", "environment": "production", "os_family": "rhel",
+            "provider": "ctyun", "compat": "verified"})
+        check("旧厂商取值新增主机归并为公有云",
+              st == 200 and (res.get("data") or {}).get("provider") == "public_cloud"
+              and (res.get("data") or {}).get("provider_label") == "公有云",
+              (st, res.get("message"), (res.get("data") or {}).get("provider")))
+        st, res = ops.call("GET", "/api/v1/assets")
+        assets = res.get("data") or []
+
+        # 蓝图与规则库：自研 CHSM-HSB 自研基线 + 行业标准映射
         st, res = ops.call("GET", "/api/v1/blueprints")
         bps = {b["blueprint_id"]: b for b in (res.get("data") or [])}
-        check("蓝图包含四家云厂商基线", {"bp-aliyun-linux", "bp-huawei-linux", "bp-ctyun-linux", "bp-tencent-cvm"} <= set(bps),
+        check("蓝图仅保留 3 套中性蓝图", set(bps) == {"bp-std-linux", "bp-hardened-linux", "bp-check-linux"},
               sorted(bps))
-        check("阿里云蓝图声明对齐标准",
-              any(x["id"] == "aliyun-ecs" for x in (bps.get("bp-aliyun-linux") or {}).get("aligned_standards", [])), bps.get("bp-aliyun-linux"))
-        check("规则包升级为 rp-2026.12.3", (bps.get("bp-std-linux") or {}).get("rules_pack") == "rp-2026.12.3")
-        aliyun_host = next((a for a in assets if a.get("provider") == "aliyun"), None)
-        check("阿里云主机自动推荐阿里云蓝图",
-              aliyun_host is not None and aliyun_host.get("recommended_blueprint") == "bp-aliyun-linux",
-              aliyun_host and aliyun_host.get("recommended_blueprint"))
+        check("蓝图对齐 CHSM-HSB 与行业标准",
+              {"chsm-hsb", "djbh-2-l3", "cis-linux", "iso27001-2022"}
+              <= {x["id"] for x in (bps.get("bp-hardened-linux") or {}).get("aligned_standards", [])},
+              bps.get("bp-hardened-linux"))
+        check("规则包升级为 rp-2026.12.4", (bps.get("bp-std-linux") or {}).get("rules_pack") == "rp-2026.12.4")
+        prod_host = next((a for a in assets if a.get("environment") == "production" and a.get("compat") == "verified"), None)
+        check("生产主机推荐 CHSM-HSB L2 蓝图",
+              prod_host is not None and prod_host.get("recommended_blueprint") == "bp-hardened-linux",
+              prod_host and prod_host.get("recommended_blueprint"))
+        legacy = next((a for a in assets if a.get("hostname") == "legacy-provider-host"), None)
+        check("旧厂商取值 CSV 主机归并为公有云并正常推荐",
+              legacy is not None and legacy.get("provider") == "public_cloud"
+              and legacy.get("provider_label") == "公有云"
+              and legacy.get("recommended_blueprint") == "bp-hardened-linux",
+              legacy and (legacy.get("provider"), legacy.get("recommended_blueprint")))
         st, res = ops.call("GET", "/api/v1/rules")
         rules_data = res.get("data") or {}
         rule_list = rules_data.get("rules") or []
         check("规则库含 61 条标准基线规则", st == 200 and len(rule_list) == 61, len(rule_list))
-        check("规则库返回 6 项标准目录", len(rules_data.get("standards") or []) == 6, rules_data.get("standards"))
+        check("规则库返回 4 项标准目录（CHSM-HSB/等保/CIS/ISO）", len(rules_data.get("standards") or []) == 4, rules_data.get("standards"))
+        check("规则库每条规则首项标准为 CHSM-HSB", all((r.get("standards") or [""])[0].startswith("CHSM-HSB") for r in rule_list))
         check("每条规则带标准依据", all(r.get("standards") for r in rule_list))
         st, res2 = ops.call("GET", "/api/v1/rules")
         packs1 = [(p["version"], p["loaded_at"]) for p in (rules_data.get("pack") or {}).get("packs", [])]

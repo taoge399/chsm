@@ -403,6 +403,20 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
             "CREATE INDEX idx_vuln_scans_created ON vuln_scans(created_at DESC)",
         ],
     ),
+    (
+        6,
+        [
+            # 去厂商化：assets.provider 列名保留，语义改为「部署形态」
+            # （public_cloud 公有云 / private_cloud 私有云 / idc IDC 机房 / virtualization 虚拟化平台 / other 其他）。
+            # 旧版云厂商与虚拟化产品取值就地归并；历史 CSV 导入路径也会在服务层做同样的别名映射。
+            "UPDATE assets SET provider='public_cloud' WHERE provider IN ('aliyun','huawei','ctyun','tencent','aws')",
+            "UPDATE assets SET provider='virtualization' WHERE provider IN ('vmware','kvm')",
+            "UPDATE assets SET provider='other' WHERE provider NOT IN ('public_cloud','private_cloud','idc','virtualization','other')",
+            # 厂商专用蓝图已移除，历史订单统一归并到 CHSM-HSB L2 生产加固蓝图（规则包快照仍保留在原版本）。
+            "UPDATE orders SET blueprint_id='bp-hardened-linux' "
+            "WHERE blueprint_id IN ('bp-aliyun-linux','bp-huawei-linux','bp-ctyun-linux','bp-tencent-cvm')",
+        ],
+    ),
 ]
 
 

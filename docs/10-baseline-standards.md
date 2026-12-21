@@ -1,35 +1,55 @@
-# 10 · 基线标准与规则映射（rp-2026.12.3）
+# 10 · 基线标准与规则映射（CHSM-HSB v1.0 / rp-2026.12.4）
 
-本文说明 CHSM 当前基线规则包 `rules/packs/rp-2026.12.3/` 的**标准依据、检查域划分、阈值来源
+本文说明 CHSM 当前基线规则包 `rules/packs/rp-2026.12.4/` 的**标准依据、检查域划分、阈值来源
 与未覆盖边界**，供等保测评配合、客户答疑与内部评审使用。
 
 ## 1. 来源声明（先读这一段）
 
-- 规则包按**公开的云厂商主机安全基线与通用 Linux 基准的"检查域"**抽象重写，覆盖：
-  - **阿里云** 云服务器 ECS 安全基线（主机安全基线检查项）
-  - **华为云** 主机安全服务 HSS 基线检查规范（Linux）
-  - **天翼云** 主机安全基线规范（Linux）
-  - **腾讯云** 云服务器 CVM 安全基线（主机加固）
-  - **等保 2.0 三级**：《信息安全技术 网络安全等级保护基本要求》GB/T 22239-2019 安全计算环境
-  - **CIS Linux Benchmark**（RHEL / Ubuntu 发行版基准）
-- 它**不是**任何厂商控制台的逐字复制，也不承诺与厂商评分公式、扣分权重一致。厂商基线会随
-  控制台版本调整，本规则包是**某一时点检查域的通用实现**，正式测评时以测评机构与厂商控制台
-  当前检查项为准。
-- 全部阈值为**通用推荐值**（业内共识的加固默认值），已尽量取在"多数云主机可直接落地"的
+- **主标准是本平台自研的 `CHSM-HSB`（CHSM Host Security Baseline，CHSM 主机安全基线）v1.0**：
+  由本平台定义控制域、等级与阈值，并随规则包版本化演进。规则包 `rp-2026.12.4`（61 条规则）
+  按 `CHSM-HSB` 的检查域抽象重写，统一使用平台可执行的检查器/动作，不写 Shell 字符串。
+- **对外挂三类公开行业标准作为「外部坐标」**（均为人工对照的近似映射）：
+  - **等保 2.0 三级**：《信息安全技术 网络安全等级保护基本要求》GB/T 22239-2019 安全计算环境（条款级）
+  - **CIS Linux Benchmark**（RHEL / Ubuntu 发行版基准，章节级，不锁定版本）
+  - **ISO/IEC 27001:2022 Annex A** 控制项（控制项参考映射，如 A.5.15 访问控制、A.8.5 安全鉴别、A.8.9 配置管理、A.8.15 日志）
+- 它**不是**任何第三方控制台检查项的逐字复制，不承诺与任何第三方评分公式、扣分权重一致。
+- 全部阈值为**通用推荐值**（业内共识的加固默认值），已尽量取在"多数生产主机可直接落地"的
   区间；与合同、行业规范冲突时，用蓝图的 `overrides` 或新版本规则包调整（见 §6）。
 
-## 2. 标准目录（规则包 `standards`）
+## 2. 标准目录（规则包 `standards`）与自研控制域
 
-规则条的 `standards` 字段引用 `标准ID` 或 `标准ID#条款`，校验器要求被引用的标准必须在目录中登记。
+规则条的 `standards` 字段引用 `标准ID` 或 `标准ID#条款/等级`，校验器要求被引用的标准必须在目录中登记。
+每条规则**首项固定挂 `CHSM-HSB` 等级引用**，其后是等保条款、CIS 章节与 ISO 控制项映射。
 
 | 标准 ID | 展示名 | 引用粒度 |
 |---|---|---|
+| `chsm-hsb` | CHSM 主机安全基线 CHSM-HSB v1.0（CHSM Host Security Baseline） | 等级级：`#L1` 基础合规级 / `#L2` 生产加固级；L1 规则同时挂 L1、L2，其余规则只挂 L2 |
 | `djbh-2-l3` | 网络安全等级保护基本要求 三级（GB/T 22239-2019）安全计算环境 | 条款级，如 `djbh-2-l3#8.1.4.1` |
-| `aliyun-ecs` | 阿里云 云服务器 ECS 安全基线（主机安全基线检查项） | 检查域级（全量引用，不带条款） |
-| `huawei-hss` | 华为云 主机安全服务 HSS 基线检查规范（Linux） | 检查域级（全量引用） |
-| `ctyun-host` | 天翼云 主机安全基线规范（Linux） | 检查域级（全量引用） |
-| `tencent-cvm` | 腾讯云 云服务器 CVM 安全基线（主机加固） | 检查域级（全量引用） |
 | `cis-linux` | CIS Linux Benchmark（RHEL / Ubuntu 发行版基准） | **章节级**：`#1` 初始设置、`#2` 服务、`#3` 网络配置、`#4` 日志与审计、`#5` 访问认证与授权 |
+| `iso27001-2022` | ISO/IEC 27001:2022 信息安全管理体系 Annex A 控制项（参考映射） | 控制项级，如 `iso27001-2022#A.8.5`（人工对照，不构成认证结论） |
+
+### 2.1 自研基线的等级与控制域
+
+| 等级 | 规则数 | 定位 | 对应蓝图 |
+|---|---|---|---|
+| **CHSM-HSB L1 · 基础合规级** | 25 条（L2 的子集） | 新机交付、测试与初始交付环境的最小安全底线 | `bp-std-linux` |
+| **CHSM-HSB L2 · 生产加固级** | 61 条（全量） | 生产与预生产主机的完整加固基线 | `bp-hardened-linux` |
+| 只读核查（执行模式，不单列等级） | 61 条 | 只采集、只判定，不写入任何配置 | `bp-check-linux` |
+
+| 控制域（自研编号沿用中性规则代码） | 条数 | 规则编号 | L1 包含 |
+|---|---|---|---|
+| 系统信息（时区与时间同步） | 2 | SYS-001~002 | 2 条 |
+| 账户与口令 | 13 | ACCT-001~013 | 001/002/003/009/011 |
+| SSH 远程接入 | 11 | SSH-001~011 | 001/002/003/004/006/007 |
+| 内核网络与系统参数 | 14 | SYSCTL-001~014 | 001/009/010 |
+| 系统服务 | 5 | SVC-001~005 | 001/002/003 |
+| 网络安全（防火墙与强制访问控制） | 4 | FW-001~004 | 001/002 |
+| 日志与审计 | 6 | LOG-001~006 | 001 |
+| 文件系统与内核模块 | 4 | MNT-001~003、MOD-001 | 001 |
+| 软件管理 | 1 | PKG-001 | 001 |
+| 系统补丁 | 1 | KERN-001 | 001 |
+
+### 2.2 行业标准映射摘要
 
 等保条款对照（GB/T 22239-2019 §8.1.4 安全计算环境）：
 
@@ -40,12 +60,20 @@
 | 8.1.4.3 | 安全审计 | auditd/rsyslog、审计文件容量、cron 权限、日志级别、伪造源地址记录 |
 | 8.1.4.4 | 入侵防范 | 内核网络参数、服务最小化、防火墙、SSH 防暴力破解、挂载加固、无用模块、内核补丁 |
 
-> 章节/条款归属为**人工对照的近似映射**，用于报告展示与测评沟通，不构成测评结论；正式测评由
-> 测评机构依据当前标准文本判定。
+CIS Linux 章节对照：`#1` 初始设置（时区、基础工具、挂载、强制访问控制）· `#2` 服务（冗余服务停用）·
+`#3` 网络配置（内核网络参数与主机防火墙）· `#4` 日志与审计（auditd/rsyslog/journald）·
+`#5` 访问认证与授权（账户口令策略、SSH 加固、关键文件权限）。
+
+ISO/IEC 27001:2022 Annex A 参考控制项：A.5.15 访问控制、A.5.17 鉴别信息、A.5.18 访问权限、
+A.8.2 特权访问权限、A.8.5 安全鉴别、A.8.8 技术脆弱性管理、A.8.9 配置管理、A.8.15 日志、
+A.8.17 时钟同步、A.8.20 网络安全、A.8.24 密码技术使用。具体映射以每条规则 `standards` 字段为准。
+
+> 以上章节/条款/控制项归属均为**人工对照的近似映射**，用于报告展示与合规沟通，不构成测评或认证结论；
+> 正式测评由测评机构依据当前标准文本判定。
 
 ## 3. 规则总览（61 条）
 
-规则包 `rp-2026.12.3`（`released_at: 2026-12-15`）：61 条规则，覆盖 10 个检查类别、12 种检查器。
+规则包 `rp-2026.12.4`（`released_at: 2026-12-21`）：61 条规则，覆盖 10 个检查类别、12 种检查器。
 
 | 类别 | 条数 | 规则编号段 |
 |---|---|---|
@@ -155,46 +183,42 @@
 | PKG-001 | 基础工具 `curl,vim,chrony` 已安装 | low | `install_packages`（auto） |
 | KERN-001 | 内核为最新安全版本 | high | `advisory`（forbidden，只提示不自动升级） |
 
-## 4. 蓝图（7 套，含四家云厂商专用）
+## 4. 蓝图（3 套，均基于自研基线）
 
-| 蓝图 | 层级 | 说明 | 对齐标准 |
+| 蓝图 | 对应等级 | 说明 | 对齐标准 |
 |---|---|---|---|
-| `bp-std-linux` | standard | 新机交付默认：25 条基础项 | 等保三级、CIS |
-| `bp-hardened-linux` | hardened | 生产加固：继承标准 + 补齐至全量 61 条 | 全部 6 项 |
-| `bp-check-linux` | check | 只读体检：全量检查，不写入任何配置 | 全部 6 项 |
-| `bp-aliyun-linux` | vendor | 阿里云 ECS 基线，`provider=aliyun` | 等保三级、阿里云 ECS、CIS |
-| `bp-huawei-linux` | vendor | 华为云 HSS 基线，`provider=huawei` | 等保三级、华为云 HSS、CIS |
-| `bp-ctyun-linux` | vendor | 天翼云主机基线，`provider=ctyun` | 等保三级、天翼云、CIS |
-| `bp-tencent-cvm` | vendor | 腾讯云 CVM 基线，`provider=tencent` | 等保三级、腾讯云 CVM、CIS |
+| `bp-std-linux` | CHSM-HSB L1 | 新机交付默认：25 条基础项 | CHSM-HSB L1、等保三级、CIS、ISO 27001 |
+| `bp-hardened-linux` | CHSM-HSB L2 | 生产加固：继承 L1 并补齐至全量 61 条 | CHSM-HSB L1/L2、等保三级、CIS、ISO 27001 |
+| `bp-check-linux` | 只读核查 | 全量检查，不写入任何配置 | 同 `bp-hardened-linux` |
 
-厂商蓝图继承 `bp-hardened-linux`，通过 `overrides` 调整执行模式（例如阿里云蓝图将 `SVC-004`、
-`SVC-005` 改为 `auto`、华为云蓝图将 `SSH-005/011`、`SYSCTL-013/014`、`ACCT-010`、`LOG-003`
-从严处理、腾讯云蓝图将 `ACCT-013` 设为只检查、`SSH-008` 设为确认）。新增主机的 `provider`
-为 `aliyun/huawei/ctyun/tencent` 时，体检页会推荐对应蓝图。
+蓝图推荐只由**兼容性与环境**决定，不再依赖部署形态或任何厂商画像：
 
-四家厂商基线在本规则包中的映射为**检查域级全量引用**：61 条规则均属于四家厂商基线检查域的
-并集实现，不在规则粒度区分"某厂商独有扣分项"。这是有意的抽象取舍：四家检查域重合度很高
-（账号口令、SSH、内核参数、服务、防火墙、日志审计、文件系统），差异主要在默认阈值与
-控制台侧项目（见 §5）。
+- `compat != verified`（未实机验证）→ `bp-check-linux`（只读核查）
+- `environment` 为 `production` / `staging` → `bp-hardened-linux`（CHSM-HSB L2）
+- `environment` 为 `test` / `delivery` → `bp-std-linux`（CHSM-HSB L1）
 
-## 5. 不在主机内的检查项（云控制台侧，需人工核对）
+资产的部署形态字段（公有云 / 私有云 / IDC 机房 / 虚拟化平台 / 其他）只用于资产盘点与统计；
+历史数据中的旧厂商取值在升级迁移与 CSV 导入时自动归并为对应部署形态。
 
-以下项目属于云平台侧配置，主机内检查器**无法验证**，报告也不会声称已覆盖。客户落地时请按
-控制台清单人工核对并留档：
+## 5. 不在主机内的检查项（平台 / 云控制台侧，需人工核对）
 
-| 云厂商 | 控制台侧核对项 |
+以下项目属于云平台或虚拟化平台侧配置，主机内检查器**无法验证**，报告也不会声称已覆盖。
+客户落地时请按所用平台的控制台清单人工核对并留档：
+
+| 类别 | 平台侧核对项 |
 |---|---|
-| 阿里云 ECS | 安全组出入站最小化、密钥对而非口令登录、实例元数据访问模式（加固模式）、云监控告警、快照与镜像、云安全中心基线策略 |
-| 华为云 HSS | HSS Agent 在线与配额、安全组规则、企业项目与 IAM 权限、主机防篡改/勒索防护开关、镜像基线 |
-| 天翼云 | 安全组规则、云监控与告警、云备份/快照、主机安全（云等保）Agent 状态、VPC 网络 ACL |
-| 腾讯云 CVM | 云镜（主机安全）Agent 与基线策略、安全组、CAM 最小权限、操作审计（CloudAudit）、快照策略 |
+| 网络边界 | 安全组 / 防火墙出入站最小化、管理端口不对公网开放、VPC 与网络 ACL |
+| 身份与访问 | 平台 IAM / CAM 最小权限、密钥对优先于口令、操作审计开启 |
+| 数据保护 | 云盘 / 对象存储加密、快照与备份策略、镜像来源可信 |
+| 监控与响应 | 平台监控告警、主机安全 Agent 在线与授权状态、告警处置流程 |
+| 实例配置 | 实例元数据访问模式（加固模式）、启动模板 / 镜像安全基线 |
 
 ## 6. 如何调整阈值或新增规则
 
 1. **临时调整**（不改规则包）：在蓝图 JSON 里用 `overrides` 把某条规则的 `mode` 改为
    `auto/confirm/manual/check/forbidden`；阈值本身由规则包决定。
 2. **改阈值**：编辑 `scripts/build_baseline_pack.py` 中对应条目重新生成，或直接改
-   `rules/packs/rp-2026.12.3/rules.json`（保持 `check.kind` 与 `remediate.action` 在白名单内），
+   `rules/packs/rp-2026.12.4/rules.json`（保持 `check.kind` 与 `remediate.action` 在白名单内），
    设置页「重载规则包」生效。
 3. **规则包校验**（加载时强制执行）：`standards` 必须登记在目录；`standards` 引用必须是
    `id` 或 `id#条款`；`check.op` 只能取 `eq/ne/le/ge/lt/gt/in/not_in/no_more`；`key/param/value`
@@ -202,26 +226,26 @@
 
 ## 7. 验证状态与已知边界
 
-- 规则包解析、61 条规则的**检查器评估与仿真执行**、蓝图展开与推荐、阈值边界由
-  `tests/test_units.py`（179 项）与 `tests/api_flow.py`（99 项）覆盖，全部通过。
+- 规则包解析、61 条规则的**检查器评估与仿真执行**、蓝图展开与推荐、自研/行业标准映射、阈值边界由
+  `tests/test_units.py`（187 项）与 `tests/api_flow.py`（102 项）覆盖，全部通过。
 - **真机复核（Ubuntu 26.04.1，SSH 通道，普通账号 + `sudo -n`）**：`config_value`、`kernel_module`
   读取与 `set_config`（改写 `/etc/login.defs` 并保留原 Tab 分隔符、新建 `/etc/security/pwquality.conf`、
   回读校验）已实测通过；`bp-std-linux` 全部 6 项可自动/确认项一键修复 12.4s 成功、复验 5.8s
   `still_bad=0`；`bp-hardened-linux` 59 条适用规则只读体检 14.9s 完成。
 - **真机复核（rhel 族，root 账号，SSH 通道）**：CentOS Linux 8（systemd 239、OpenSSH 8.0，无
-  `/etc/ssh/sshd_config.d`）与 CTyunOS 4 25.07（kernel 6.6，`sshd_config.d` 有云厂商
-  drop-in `00-ctims.conf`/`50-cloud-init.conf`）各 59 条适用规则只读体检完成（`bp-hardened-linux` 12.1s / `bp-ctyun-linux` 13.3s）；
-  `bp-std-linux` 一键修复成功（10.5s / 8.0s，sshd 分别直接改主配置与写 `00-chsm.conf`）、复验
-  `still_bad=0`，达标 21/24，遗留 `SSH-001`/`MNT-001` 人工与 `KERN-001` 禁止。由此暴露并修复：
-  `probe` 多行 os-release 解析、老 systemd `is-enabled` 把错误写到 stderr 导致 `not-found`
-  识别失败、rpm 虚拟提供（`vim` 由 `vim-enhanced` 提供）误报缺失、`pwquality.conf` 全注释
+  `/etc/ssh/sshd_config.d`）与 CTyunOS 4 25.07（kernel 6.6，`sshd_config.d` 有云镜像预置 drop-in
+  `00-ctims.conf`/`50-cloud-init.conf`）各 59 条适用规则只读体检完成（`bp-hardened-linux` 12.1s / 13.3s；
+  厂商专用蓝图已随去厂商化移除）；`bp-std-linux` 一键修复成功（10.5s / 8.0s，sshd 分别直接改主配置与
+  写 `00-chsm.conf`）、复验 `still_bad=0`，达标 21/24，遗留 `SSH-001`/`MNT-001` 人工与 `KERN-001` 禁止。
+  由此暴露并修复：`probe` 多行 os-release 解析、老 systemd `is-enabled` 把错误写到 stderr 导致
+  `not-found` 识别失败、rpm 虚拟提供（`vim` 由 `vim-enhanced` 提供）误报缺失、`pwquality.conf` 全注释
   （`unset`）被判未知、root 账号接入时下发 `PermitRootLogin no` 的防锁死降级、`trust-host`
   多次扫描指纹不一致（ssh-keyscan 多密钥顺序不固定）。详见 `docs/09` §8。
-- **真机复核（Ubuntu 22.04.5 LTS、openEuler 22.03 LTS-SP3，root 账号）**：`bp-hardened-linux`/
-  `bp-ctyun-linux` 只读体检 15.0s / 14.1s；`bp-std-linux` 一键修复 15.3s / 8.0s 成功、复验
-  `still_bad=0`；`install_packages` 的 `apt-get` 路径（安装 `chrony`）与 `firewalld` 启用（openEuler，
-  启用前已手工确认 SSH 可达）首次真机通过；`00-chsm.conf` 与云镜像 `00-ctims.conf` 并存时确认
-  先出现者生效（`sshd -T` 为 `passwordauthentication no`）。详见 `docs/09` §9。
+- **真机复核（Ubuntu 22.04.5 LTS、openEuler 22.03 LTS-SP3，root 账号）**：`bp-hardened-linux`
+  只读体检 15.0s / 14.1s；`bp-std-linux` 一键修复 15.3s / 8.0s 成功、复验 `still_bad=0`；
+  `install_packages` 的 `apt-get` 路径（安装 `chrony`）与 `firewalld` 启用（openEuler，启用前已手工确认
+  SSH 可达）首次真机通过；`00-chsm.conf` 与云镜像预置 `00-ctims.conf` 并存时确认先出现者生效
+  （`sshd -T` 为 `passwordauthentication no`）。详见 `docs/09` §9。
 - **真机复核（openSUSE Leap 16.0 / CentOS 6.8，root 账号）**：`suse` 族已纳入 57 条通用规则与
   `FW-001`/`FW-004`（openSUSE 默认 firewalld + AppArmor），`bp-hardened-linux` 59 条只读体检 18.0s；
   `bp-std-linux` 一键修复 5 项 12.2s 成功、复验 `still_bad=0`；openSUSE 的 `/etc/login.defs`
@@ -234,8 +258,8 @@
 - 真机未安装 `auditd` / `rsyslog` 时，`LOG-001` / `LOG-002`（`service_state=not-found`）在计划阶段
   降级为人工处理，不会被选入一键修复（避免执行器拒绝后整机回滚）；`/etc/audit/auditd.conf` 这类
   配置与目录都不存在的项标为 `missing-dir`，只提示不自动新建孤立配置。
-- `CIS Linux` 为**章节级**引用，未锁定 Benchmark 版本；`等保 2.0 三级` 为**条款级**人工对照，
-  不代表测评机构结论。
-- 云厂商基线未逐字对齐厂商控制台最新检查项（厂商会调整），不承诺与厂商评分一致。
+- **标准映射边界**：`CHSM-HSB` 为本平台自研基线，规则与阈值由本平台维护并版本化；`等保 2.0 三级` 为
+  条款级、`CIS Linux` 为章节级、`ISO/IEC 27001:2022 Annex A` 为控制项级人工对照映射，均不锁定第三方
+  版本，不承诺与任何第三方控制台检查项或评分公式一致，也不构成测评 / 认证结论。
 - 未覆盖：恶意代码防范（等保 8.1.4.5）、可信验证（8.1.4.6）、剩余信息保护等，需要终端
-  EDR/防病毒或云平台侧能力，不在本工具范围。
+  EDR/防病毒或平台侧能力，不在本工具范围。

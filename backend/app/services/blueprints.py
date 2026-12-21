@@ -93,21 +93,14 @@ def supports(bp: dict, asset: dict) -> bool:
     return asset.get("os_family") in (bp.get("applies_to") or [])
 
 
-PROVIDER_BLUEPRINTS = {
-    "aliyun": "bp-aliyun-linux",
-    "huawei": "bp-huawei-linux",
-    "ctyun": "bp-ctyun-linux",
-    "tencent": "bp-tencent-cvm",
-}
-
-
 def recommend(asset: dict) -> str:
-    """按兼容性、云厂商与环境给出默认蓝图，一线人员只需要确认。"""
+    """按兼容性与环境给出默认蓝图，一线人员只需要确认。
+
+    自研基线蓝图只有三套（L1 基础合规 / L2 生产加固 / 只读核查），部署形态
+    不影响蓝图选择：生产与预生产用 L2，测试与初始交付用 L1。
+    """
     if asset.get("compat") != "verified":
         return "bp-check-linux"
-    vendor_bp = PROVIDER_BLUEPRINTS.get(asset.get("provider") or "")
-    if vendor_bp and any(bp["blueprint_id"] == vendor_bp for bp in cached_all()):
-        return vendor_bp
     if asset.get("environment") in ("production", "staging"):
         return "bp-hardened-linux"
     return "bp-std-linux"
@@ -165,7 +158,6 @@ def public_bp(bp: dict) -> dict[str, Any]:
         "summary": bp.get("summary", ""),
         "applies_to": bp.get("applies_to", []),
         "rules_pack": bp.get("rules_pack"),
-        "provider": bp.get("provider"),
         "aligned_standards": aligned,
         "standards_catalog": [{"id": s["id"], "name": s.get("name"), "short": s.get("short") or s.get("name")}
                               for s in catalog.values()],

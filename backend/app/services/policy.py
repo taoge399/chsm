@@ -38,16 +38,24 @@ ENV_POLICY: dict[str, dict] = {
     },
 }
 
-PROVIDER_LABEL = {
-    "ctyun": "天翼云",
-    "idc": "IDC",
-    "aliyun": "阿里云",
-    "huawei": "华为云",
-    "tencent": "腾讯云",
-    "aws": "AWS",
-    "vmware": "VMware",
-    "kvm": "KVM",
+# 资产 provider 字段现表示「部署形态」（历史列名保留，避免破坏 API 与已存数据）。
+DEPLOY_LABEL = {
+    "public_cloud": "公有云",
+    "private_cloud": "私有云",
+    "idc": "IDC 机房",
+    "virtualization": "虚拟化平台",
     "other": "其他",
+}
+
+# 旧版取值（云厂商名/虚拟化产品名）在导入或升级时归并为部署形态。
+DEPLOY_ALIASES = {
+    "aliyun": "public_cloud",
+    "huawei": "public_cloud",
+    "ctyun": "public_cloud",
+    "tencent": "public_cloud",
+    "aws": "public_cloud",
+    "vmware": "virtualization",
+    "kvm": "virtualization",
 }
 
 

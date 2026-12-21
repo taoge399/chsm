@@ -1,18 +1,22 @@
-"""生成标准基线规则包 rp-2026.12.3 与配套蓝图。
+"""生成 CHSM-HSB 主机安全基线规则包 rp-2026.12.4 与配套蓝图。
 
-基线内容按主流云厂商公开的主机安全基线检查域 + 等保 2.0 三级 + CIS Linux
-Benchmark 对齐，统一抽象为本平台可执行的检查器/动作，不写任何 Shell 字符串。
+CHSM-HSB（CHSM Host Security Baseline，CHSM 主机安全基线）是本平台自研的主机
+安全基线标准：由平台定义控制域、等级（L1 基础合规 / L2 生产加固）与通用阈值，
+统一抽象为本平台可执行的检查器/动作，不写任何 Shell 字符串。
+
+对外映射三类公开行业标准（均为人工对照的近似映射，不构成测评/认证结论）：
+- GB/T 22239-2019 网络安全等级保护基本要求 三级 安全计算环境（条款级）
+- CIS Linux Benchmark（章节级，不锁定版本）
+- ISO/IEC 27001:2022 Annex A 控制项（控制项参考映射）
 
 运行：python scripts/build_baseline_pack.py
-产物：rules/packs/rp-2026.12.3/rules.json
-      rules/blueprints/bp-*.json
+产物：rules/packs/rp-2026.12.4/rules.json
+      rules/blueprints/bp-std-linux.json、bp-hardened-linux.json、bp-check-linux.json
 
 说明（如实声明）：
-- 各云厂商基线以公开文档中的检查项类别为准（账号与口令、SSH、日志审计、
-  内核网络参数、服务最小化、文件系统、补丁），这里按"检查域"映射到统一规则；
 - 具体阈值（口令有效期、复杂度、SSH 超时等）取业界通用推荐值，客户合同若约定
   不同数值，请在蓝图 overrides 或规则包副本中调整，不要直接改历史规则包；
-- 云控制台侧项目（安全组、云盘加密、快照、密钥对、云监控 Agent）不在主机内
+- 平台 / 云控制台侧项目（安全组、云盘加密、快照、密钥对、云监控 Agent）不在主机内
   检查范围，见 docs/10-baseline-standards.md 的人工核对清单。
 """
 
@@ -22,7 +26,8 @@ import json
 import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-PACK_VERSION = "rp-2026.12.3"
+PACK_VERSION = "rp-2026.12.4"
+RELEASED_AT = "2026-12-21"
 PACK_DIR = ROOT / "rules" / "packs" / PACK_VERSION
 BP_DIR = ROOT / "rules" / "blueprints"
 
@@ -31,30 +36,68 @@ RHEL = ["rhel", "openeuler", "kylin"]  # 注：openEuler / 麒麟默认不一定
 FIREWALLD = RHEL + ["suse"]  # RHEL 系与 openSUSE 默认用 firewalld；Debian 系走 FW-002
 SELINUX_FAMILY = ["rhel", "kylin"]
 
+# 自研主标准 CHSM-HSB v1.0：L1 基础合规级（新机交付，25 条）/ L2 生产加固级（生产主机，全量 61 条）
 STANDARDS = [
+    {"id": "chsm-hsb", "name": "CHSM 主机安全基线 CHSM-HSB v1.0（CHSM Host Security Baseline）",
+     "short": "CHSM-HSB", "version": "1.0",
+     "levels": [
+         {"id": "L1", "name": "基础合规级", "short": "L1 基础合规"},
+         {"id": "L2", "name": "生产加固级", "short": "L2 生产加固"},
+     ]},
     {"id": "djbh-2-l3", "name": "网络安全等级保护基本要求 三级（GB/T 22239-2019）安全计算环境",
      "short": "等保2.0三级"},
-    {"id": "aliyun-ecs", "name": "阿里云 云服务器 ECS 安全基线（主机安全基线检查项）",
-     "short": "阿里云ECS基线"},
-    {"id": "huawei-hss", "name": "华为云 主机安全服务 HSS 基线检查规范（Linux）",
-     "short": "华为云HSS基线"},
-    {"id": "ctyun-host", "name": "天翼云 主机安全基线规范（Linux）",
-     "short": "天翼云主机基线"},
-    {"id": "tencent-cvm", "name": "腾讯云 云服务器 CVM 安全基线（主机加固）",
-     "short": "腾讯云CVM基线"},
     {"id": "cis-linux", "name": "CIS Linux Benchmark（RHEL / Ubuntu 发行版基准）",
      "short": "CIS Linux"},
+    {"id": "iso27001-2022", "name": "ISO/IEC 27001:2022 信息安全管理体系 Annex A 控制项（参考映射）",
+     "short": "ISO 27001"},
 ]
-VENDORS = ["aliyun-ecs", "huawei-hss", "ctyun-host", "tencent-cvm"]
+
+# CHSM-HSB L1（基础合规级）规则集合
+STD_CODES = [
+    "SYS-001", "SYS-002",
+    "ACCT-001", "ACCT-002", "ACCT-003", "ACCT-009", "ACCT-011",
+    "SSH-001", "SSH-002", "SSH-003", "SSH-004", "SSH-006", "SSH-007",
+    "SYSCTL-001", "SYSCTL-009", "SYSCTL-010",
+    "SVC-001", "SVC-002", "SVC-003",
+    "FW-001", "FW-002",
+    "LOG-001", "PKG-001", "MNT-001", "KERN-001",
+]
+
+# ISO/IEC 27001:2022 Annex A 控制项参考映射（按控制域归类，非认证结论）
+ISO_MAP = {
+    "SYS-001": ["A.8.17"], "SYS-002": ["A.8.17"],
+    "ACCT-001": ["A.5.18", "A.8.2"], "ACCT-002": ["A.5.17", "A.8.5"],
+    "ACCT-003": ["A.5.15"], "ACCT-004": ["A.5.15", "A.5.17"],
+    "ACCT-005": ["A.5.15"], "ACCT-006": ["A.5.15", "A.5.17"],
+    "ACCT-007": ["A.5.18", "A.8.2"], "ACCT-008": ["A.5.18"],
+    "ACCT-009": ["A.5.17"], "ACCT-010": ["A.5.17"], "ACCT-011": ["A.5.17"],
+    "ACCT-012": ["A.5.17"], "ACCT-013": ["A.5.17", "A.8.24"],
+    "SSH-001": ["A.8.2", "A.8.5"], "SSH-002": ["A.8.5"], "SSH-003": ["A.8.5"],
+    "SSH-004": ["A.8.5"], "SSH-005": ["A.8.5"], "SSH-006": ["A.8.5"],
+    "SSH-007": ["A.8.9"], "SSH-008": ["A.8.20"], "SSH-009": ["A.8.5"],
+    "SSH-010": ["A.8.5"], "SSH-011": ["A.8.15"],
+    "SYSCTL-001": ["A.8.20"], "SYSCTL-002": ["A.8.20"], "SYSCTL-003": ["A.8.20"],
+    "SYSCTL-004": ["A.8.20"], "SYSCTL-005": ["A.8.20"], "SYSCTL-006": ["A.8.20"],
+    "SYSCTL-007": ["A.8.20"], "SYSCTL-008": ["A.8.20"], "SYSCTL-009": ["A.8.20"],
+    "SYSCTL-010": ["A.8.9"], "SYSCTL-011": ["A.8.9"], "SYSCTL-012": ["A.8.9"],
+    "SYSCTL-013": ["A.8.9"], "SYSCTL-014": ["A.8.9"],
+    "SVC-001": ["A.8.9"], "SVC-002": ["A.8.9"], "SVC-003": ["A.8.9"],
+    "SVC-004": ["A.8.9"], "SVC-005": ["A.8.9"],
+    "FW-001": ["A.8.20"], "FW-002": ["A.8.20"], "FW-003": ["A.8.9"], "FW-004": ["A.8.9"],
+    "LOG-001": ["A.8.15"], "LOG-002": ["A.8.15"], "LOG-003": ["A.8.15"],
+    "LOG-004": ["A.8.15"], "LOG-005": ["A.8.15"], "LOG-006": ["A.8.15"],
+    "MNT-001": ["A.8.9"], "MNT-002": ["A.8.9"], "MNT-003": ["A.8.9"],
+    "MOD-001": ["A.8.9"], "PKG-001": ["A.8.9"], "KERN-001": ["A.8.8"],
+}
 
 
-def refs(djbh: str | None = None, cis: str | None = None, vendors: list[str] | None = None) -> list[str]:
+def refs(djbh: str | None = None, cis: str | None = None) -> list[str]:
+    """行业标准引用（自研 CHSM-HSB 与 ISO 27001 在 rule() 中统一补齐）。"""
     out: list[str] = []
     if djbh:
         out.append(f"djbh-2-l3#{djbh}")
     if cis:
         out.append(f"cis-linux#{cis}")
-    out.extend(vendors if vendors is not None else VENDORS)
     return out
 
 
@@ -71,10 +114,12 @@ def manual(note: str, rollback: str = "manual", restart: bool = False) -> dict:
 
 
 def rule(code, name, cat, cat_label, severity, applies_to, rationale, check, remediate, sim, standards):
+    hsb = ["chsm-hsb#L1", "chsm-hsb#L2"] if code in STD_CODES else ["chsm-hsb#L2"]
+    iso = [f"iso27001-2022#{c}" for c in ISO_MAP[code]]
     return {
         "code": code, "name": name, "category": cat, "category_label": cat_label, "severity": severity,
         "applies_to": applies_to, "rationale": rationale, "check": check, "remediate": remediate,
-        "sim": sim, "standards": standards,
+        "sim": sim, "standards": [*hsb, *standards, *iso],
     }
 
 
@@ -162,7 +207,7 @@ RULES += [
          {"good": "none", "bad": ["games,ftp", "daemon"], "weight": 22},
          refs("8.1.4.1", "5")),
     rule("ACCT-009", "口令最长有效期", "account", "账户与口令", "medium", ALL,
-         "口令长期不更换会放大泄露后的影响面；业界与云基线通常要求不超过 90 天。",
+         "口令长期不更换会放大泄露后的影响面；业界通用基线通常要求不超过 90 天。",
          {"kind": "config_value", "key": "/etc/login.defs", "param": "PASS_MAX_DAYS", "expect": "90", "op": "le",
           "display": "PASS_MAX_DAYS = {value}", "target_display": "PASS_MAX_DAYS ≤ 90"},
          rem("set_config", "90", "confirm", sep="space",
@@ -178,7 +223,7 @@ RULES += [
          {"good": "1", "bad": ["0", "-1"], "weight": 26},
          refs(cis="5")),
     rule("ACCT-011", "口令最短长度", "account", "账户与口令", "medium", ALL,
-         "过短口令易被暴力破解；等保三级与主流云基线一般要求至少 8 位。",
+         "过短口令易被暴力破解；等保三级与行业通用基线一般要求至少 8 位。",
          {"kind": "config_value", "key": "/etc/security/pwquality.conf", "param": "minlen", "expect": "8", "op": "ge",
           "display": "pwquality minlen = {value}", "target_display": "pwquality minlen ≥ 8"},
          rem("set_config", "8", "confirm", sep="equals",
@@ -187,7 +232,7 @@ RULES += [
          {"good": "8", "bad": ["5", "6", "missing"], "weight": 38},
          refs("8.1.4.1", "5")),
     rule("ACCT-012", "口令复杂度要求", "account", "账户与口令", "medium", ALL,
-         "单一字符类型的口令熵不足，云基线通常要求大写/小写/数字/符号四类中至少三类，等保三级要求更严。",
+         "单一字符类型的口令熵不足，通用基线通常要求大写/小写/数字/符号四类中至少三类，等保三级要求更严。",
          {"kind": "config_value", "key": "/etc/security/pwquality.conf", "param": "minclass", "expect": "4", "op": "ge",
           "display": "pwquality minclass = {value}", "target_display": "pwquality minclass ≥ 4（或按合同调整为 3）"},
          rem("set_config", "4", "confirm", sep="equals",
@@ -249,7 +294,7 @@ RULES += [
          "PermitEmptyPasswords yes 允许空口令账户直接登录。",
          {"kind": "sshd_config", "key": "PermitEmptyPasswords", "expect": "no",
           "display": "PermitEmptyPasswords {value}", "target_display": "PermitEmptyPasswords no"},
-         rem("set_sshd", "no", "auto", note="云镜像默认应为 no；若被改为 yes 需立即纠正。"),
+         rem("set_sshd", "no", "auto", note="主流发行版默认应为 no；若被改为 yes 需立即纠正。"),
          {"good": "no", "bad": ["yes"], "weight": 30},
          refs("8.1.4.1", "5")),
     rule("SSH-007", "禁用 SSH X11 转发", "ssh", "SSH 配置", "low", ALL,
@@ -522,18 +567,15 @@ RULES += [
 
 codes = [r["code"] for r in RULES]
 assert len(codes) == len(set(codes)), "规则编号重复"
-
-STD_CODES = [
-    "SYS-001", "SYS-002",
-    "ACCT-001", "ACCT-002", "ACCT-003", "ACCT-009", "ACCT-011",
-    "SSH-001", "SSH-002", "SSH-003", "SSH-004", "SSH-006", "SSH-007",
-    "SYSCTL-001", "SYSCTL-009", "SYSCTL-010",
-    "SVC-001", "SVC-002", "SVC-003",
-    "FW-001", "FW-002",
-    "LOG-001", "PKG-001", "MNT-001", "KERN-001",
-]
+assert all(c in codes for c in STD_CODES), "STD_CODES 含未知编号"
+assert set(ISO_MAP) == set(codes), "ISO 27001 映射必须覆盖全部规则"
 HARDENED_EXTRA = [c for c in codes if c not in STD_CODES]
-assert all(c in codes for c in STD_CODES)
+for r in RULES:
+    assert r["standards"][0].startswith("chsm-hsb#"), f"{r['code']} 缺少自研基线引用"
+    assert sum(1 for x in r["standards"] if not x.startswith("chsm-hsb#")) >= 1, f"{r['code']} 缺少行业标准映射"
+
+ALIGNED_FULL = ["chsm-hsb#L1", "chsm-hsb#L2", "djbh-2-l3", "cis-linux", "iso27001-2022"]
+ALIGNED_L1 = ["chsm-hsb#L1", "djbh-2-l3", "cis-linux", "iso27001-2022"]
 
 
 def write_json(path: pathlib.Path, data: dict) -> None:
@@ -545,9 +587,10 @@ def main() -> None:
     pack = {
         "pack_version": PACK_VERSION,
         "schema_version": 1,
-        "released_at": "2026-12-15",
-        "notes": "按主流云厂商主机安全基线检查域（阿里云 ECS / 华为云 HSS / 天翼云 / 腾讯云 CVM）"
-                 "+ 等保2.0三级 + CIS Linux Benchmark 重构的基线规则包；每条规则带 standards 标准映射。",
+        "released_at": RELEASED_AT,
+        "notes": "自研主机安全基线 CHSM-HSB v1.0（L1 基础合规 %d 条 / L2 生产加固 %d 条），"
+                 "每条规则同时映射等保2.0三级、CIS Linux Benchmark 章节与 ISO/IEC 27001:2022 Annex A 控制项（近似映射）。"
+                 % (len(STD_CODES), len(RULES)),
         "standards": STANDARDS,
         "rules": RULES,
     }
@@ -555,14 +598,14 @@ def main() -> None:
 
     write_json(BP_DIR / "bp-std-linux.json", {
         "blueprint_id": "bp-std-linux",
-        "name": "标准交付 · Linux 基础版",
-        "version": "3.0.0",
+        "name": "CHSM-HSB L1 · 基础合规（Linux）",
+        "version": "4.0.0",
         "tier": "standard",
-        "summary": "新机交付默认蓝图：时间同步、账户与口令基础、SSH 基础加固、内核网络参数、服务最小化、防火墙、"
-                   "审计服务、基础工具、/tmp 挂载与内核补丁提示。",
+        "summary": "新机交付默认蓝图：对应 CHSM-HSB L1 基础合规级 25 条规则，覆盖时间同步、账户与口令基础、SSH 基础加固、"
+                   "内核网络参数、服务最小化、防火墙、审计服务、基础工具、/tmp 挂载与内核补丁提示。",
         "applies_to": ALL,
         "rules_pack": PACK_VERSION,
-        "aligned_standards": ["djbh-2-l3", "cis-linux"],
+        "aligned_standards": ALIGNED_L1,
         "check_only": False,
         "rule_codes": STD_CODES,
         "overrides": {
@@ -572,14 +615,14 @@ def main() -> None:
     })
     write_json(BP_DIR / "bp-hardened-linux.json", {
         "blueprint_id": "bp-hardened-linux",
-        "name": "生产加固 · Linux 主机",
-        "version": "3.0.0",
+        "name": "CHSM-HSB L2 · 生产加固（Linux）",
+        "version": "4.0.0",
         "tier": "hardened",
-        "summary": "生产环境推荐：标准交付之上补齐口令生命周期/复杂度/哈希算法、SSH 全量加固、全部内核网络参数、"
-                   "SELinux/AppArmor、日志容量与 cron 权限、临时目录加固与无用模块禁用。",
+        "summary": "生产环境推荐：在 L1 基础上补齐至 CHSM-HSB L2 生产加固级全量 61 条规则，覆盖口令生命周期/复杂度/哈希算法、"
+                   "SSH 全量加固、全部内核网络参数、SELinux/AppArmor、日志容量与 cron 权限、临时目录加固与无用模块禁用。",
         "applies_to": ALL,
         "rules_pack": PACK_VERSION,
-        "aligned_standards": ["djbh-2-l3", "cis-linux", "aliyun-ecs", "huawei-hss", "ctyun-host", "tencent-cvm"],
+        "aligned_standards": ALIGNED_FULL,
         "extends": "bp-std-linux",
         "rule_codes": HARDENED_EXTRA,
         "overrides": {
@@ -591,59 +634,21 @@ def main() -> None:
     })
     write_json(BP_DIR / "bp-check-linux.json", {
         "blueprint_id": "bp-check-linux",
-        "name": "只读体检 · 全量基线检查",
-        "version": "3.0.0",
+        "name": "只读核查 · 全量基线检查（Linux）",
+        "version": "4.0.0",
         "tier": "check",
-        "summary": "只采集、只判定，不写入任何配置。覆盖全量规则（含人工项与禁止自动项），适用于兼容性未验证的主机、"
-                   "生产变更前评估与出报告。",
+        "summary": "只采集、只判定，不写入任何配置。覆盖 CHSM-HSB L2 全量规则（含人工项与禁止自动项），"
+                   "适用于兼容性未验证的主机、生产变更前评估与出报告。",
         "applies_to": ALL + ["other"],
         "rules_pack": PACK_VERSION,
-        "aligned_standards": ["djbh-2-l3", "cis-linux", "aliyun-ecs", "huawei-hss", "ctyun-host", "tencent-cvm"],
+        "aligned_standards": ALIGNED_FULL,
         "extends": "bp-hardened-linux",
         "check_only": True,
         "rule_codes": [],
     })
 
-    vendor_bp = [
-        ("bp-aliyun-linux", "阿里云 ECS 安全基线 · Linux", "aliyun", "aliyun-ecs",
-         "对齐阿里云云服务器 ECS 安全基线检查域（等保三级增强）：账号口令、SSH 仅密钥、内核网络加固、服务最小化、"
-         "日志审计与补丁治理；在完整加固基线之上启用软件包/服务收敛项。",
-         {"SVC-004": {"mode": "auto"}, "SVC-005": {"mode": "auto"}, "LOG-002": {"mode": "auto"},
-          "MNT-002": {"mode": "manual"}, "MNT-003": {"mode": "manual"}}),
-        ("bp-huawei-linux", "华为云 HSS 主机安全基线 · Linux", "huawei", "huawei-hss",
-         "对齐华为云主机安全服务 HSS 基线检查域：身份鉴别、访问控制、安全审计、入侵防范；SSH 会话控制与内核信息隐藏"
-         "从严执行，口令复杂度与有效期按通用推荐值执行。",
-         {"SSH-005": {"mode": "auto"}, "SSH-011": {"mode": "auto"}, "SYSCTL-013": {"mode": "auto"},
-          "SYSCTL-014": {"mode": "auto"}, "ACCT-010": {"mode": "confirm"}, "LOG-003": {"mode": "confirm"}}),
-        ("bp-ctyun-linux", "天翼云 主机安全基线 · Linux", "ctyun", "ctyun-host",
-         "对齐天翼云主机安全基线检查域：账户与口令策略、SSH 加固、防火墙与强制访问控制、日志审计、文件系统与模块收敛；"
-         "云主机常用场景下启用完整加固规则集。",
-         {"SVC-004": {"mode": "confirm"}, "MOD-001": {"mode": "confirm"}, "LOG-004": {"mode": "manual"},
-          "FW-003": {"mode": "manual"}}),
-        ("bp-tencent-cvm", "腾讯云 CVM 安全基线 · Linux", "tencent", "tencent-cvm",
-         "对齐腾讯云云服务器 CVM 主机加固基线检查域：登录认证、访问控制、安全审计、入侵防范；"
-         "SSH 日志与 TCP 转发策略从严，口令算法与过期策略纳入检查。",
-         {"SSH-008": {"mode": "confirm"}, "SSH-011": {"mode": "auto"}, "ACCT-013": {"mode": "check"},
-          "LOG-002": {"mode": "auto"}}),
-    ]
-    for bp_id, name, provider, std_id, summary, overrides in vendor_bp:
-        write_json(BP_DIR / f"{bp_id}.json", {
-            "blueprint_id": bp_id,
-            "name": name,
-            "version": "3.0.0",
-            "tier": "vendor",
-            "provider": provider,
-            "summary": summary,
-            "applies_to": ALL,
-            "rules_pack": PACK_VERSION,
-            "aligned_standards": ["djbh-2-l3", std_id, "cis-linux"],
-            "extends": "bp-hardened-linux",
-            "rule_codes": [],
-            "overrides": overrides,
-        })
-
     print(f"已生成规则包 {PACK_VERSION}：{len(RULES)} 条规则，{len(STANDARDS)} 项标准")
-    print(f"  std 蓝图 {len(STD_CODES)} 条；hardened 追加 {len(HARDENED_EXTRA)} 条；vendor 蓝图 4 套")
+    print(f"  CHSM-HSB L1 {len(STD_CODES)} 条；L2 追加 {len(HARDENED_EXTRA)} 条；中性蓝图 3 套")
 
 
 if __name__ == "__main__":

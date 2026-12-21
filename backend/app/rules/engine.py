@@ -326,14 +326,18 @@ def _mark_pack_synced() -> None:
 
 
 def active_pack() -> dict:
-    chosen = db.setting("active_rules_pack")
+    """始终使用磁盘上最新版本的规则包，并把当前生效版本记到 settings 供排查。
+
+    旧实现优先沿用 settings 里记录的历史版本，导致新增规则包后老库不会自动切换；
+    规则包没有「回滚钉住」入口（activate-rules 已移除），这里统一以最新版本为准。
+    历史规则包仍保留在 rules/packs 与数据库快照中，供旧订单与报告按原版本展开。
+    """
     packs = {p["pack_version"]: p for p in sync_packs()}
     if not packs:
         raise ApiError(E_PARAM, "没有可用的规则包", 500, hint="请检查 rules/packs 目录与规则包文件")
-    if chosen and chosen in packs:
-        return packs[chosen]
     version = sorted(packs)[-1]
-    db.set_setting("active_rules_pack", version)
+    if db.setting("active_rules_pack") != version:
+        db.set_setting("active_rules_pack", version)
     return packs[version]
 
 

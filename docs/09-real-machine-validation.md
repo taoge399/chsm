@@ -133,7 +133,7 @@ CHSM_EXECUTOR=ssh CHSM_DEMO=1 python run.py 8788
 | 主机 | 系统 | 关键差异 | 推荐蓝图 |
 |---|---|---|---|
 | `106.227.90.146` | CentOS Linux 8（hostname `ecm-7109-0001`，kernel 4.18） | systemd 239；无 `/etc/ssh/sshd_config.d`；无 `vim` 虚拟包；`pwquality.conf` 参数全注释 | `bp-hardened-linux`（`provider=idc` 按环境选择） |
-| `106.227.89.110` | CTyunOS 4 25.07（hostname `ecm-7109`，kernel 6.6，`ID=ctyunos`） | `sshd_config.d` 已有云厂商 `00-ctims.conf`/`50-cloud-init.conf` | `bp-ctyun-linux`（`provider=ctyun`） |
+| `106.227.89.110` | CTyunOS 4 25.07（hostname `ecm-7109`，kernel 6.6，`ID=ctyunos`） | `sshd_config.d` 已有云镜像预置 `00-ctims.conf`/`50-cloud-init.conf` | `bp-ctyun-linux`（当时厂商专用蓝图，已随去厂商化移除；等效 `bp-hardened-linux`） |
 
 两台均登记资产：`os_family=rhel`、`compat=verified`、`credential_ref=root`、`privilege=none`
 （CentOS 8 生命周期标 `eol`，CTyunOS 4 为 `supported`）。体检前先手工确认 `firewalld` 启动后
@@ -142,7 +142,7 @@ CHSM_EXECUTOR=ssh CHSM_DEMO=1 python run.py 8788
 | 步骤 | CentOS 8 | CTyunOS 4 |
 |---|---|---|
 | 信任主机指纹（两段式） | 成功（修复了多密钥顺序导致的指纹不一致） | 成功 |
-| 只读体检 | `bp-hardened-linux` 12.1s：59 条适用，34 合规 / 17 变更（9 确认 + 8 自动）/ 6 人工 / 1 检查 / 1 禁止 | `bp-ctyun-linux` 13.3s：59 条适用，41 合规 / 10 变更（5 确认 + 5 自动）/ 6 人工 / 1 检查 / 1 禁止 |
+| 只读体检 | `bp-hardened-linux` 12.1s：59 条适用，34 合规 / 17 变更（9 确认 + 8 自动）/ 6 人工 / 1 检查 / 1 禁止 | 等效厂商蓝图 13.3s：59 条适用，41 合规 / 10 变更（5 确认 + 5 自动）/ 6 人工 / 1 检查 / 1 禁止 |
 | 一键修复 `bp-std-linux` | 首次在 `sshd -t` 步骤遇 `Connection reset`，任务失败并**完整回滚**；重试 10.5s 成功 | 8.0s 成功 |
 | 复验 | 4.5s，`still_bad=0`，达标 21/24 | 5.2s，`still_bad=0`，达标 21/24 |
 | 遗留 | `SSH-001`（人工）、`MNT-001`（人工）、`KERN-001`（禁止） | 同左 |
@@ -169,7 +169,7 @@ inactive，平台侧临时 `known_hosts` 与 `~/.ssh/config` 条目已删除。
 | 主机 | 当前系统 | 只读体检 | 一键修复 `bp-std-linux` | 复验 |
 |---|---|---|---|---|
 | `106.227.90.146` | Ubuntu 22.04.5 LTS（systemd 249、OpenSSH 8.9p1，`sshd_config.d` 有 `00-ctims.conf`/`50-cloud-init.conf`） | `bp-hardened-linux` 59 条适用，15.0s：30 合规 / 17 变更（8 确认 + 9 自动）/ 9 人工 / 2 检查 / 1 禁止 | 6 项（ACCT-009/011、SSH-002/004/007、PKG-001），15.3s 成功 | 6.4s，`still_bad=0`，达标 19/24，遗留 5 项均为人工/禁止 |
-| `106.227.89.110` | openEuler 22.03 LTS-SP3（systemd 249、OpenSSH 8.8p1、内核 5.10，`sshd_config.d` 有 `00-ctims.conf`，SELinux Disabled） | `bp-ctyun-linux` 58 条适用，14.1s：41 合规 / 10 变更（5 确认 + 5 自动）/ 5 人工 / 1 检查 / 1 禁止 | 4 项（ACCT-009、SSH-002、SSH-004、FW-001），8.0s 成功 | 5.1s，`still_bad=0`，达标 21/24，遗留 `SSH-001`/`MNT-001` 人工、`KERN-001` 禁止 |
+| `106.227.89.110` | openEuler 22.03 LTS-SP3（systemd 249、OpenSSH 8.8p1、内核 5.10，`sshd_config.d` 有 `00-ctims.conf`，SELinux Disabled） | 等效厂商蓝图 58 条适用，14.1s：41 合规 / 10 变更（5 确认 + 5 自动）/ 5 人工 / 1 检查 / 1 禁止 | 4 项（ACCT-009、SSH-002、SSH-004、FW-001），8.0s 成功 | 5.1s，`still_bad=0`，达标 21/24，遗留 `SSH-001`/`MNT-001` 人工、`KERN-001` 禁止 |
 
 实测生效与细节：
 

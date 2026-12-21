@@ -877,7 +877,7 @@ function openHostModal() {
     ${modalHead('新增主机', '录入一台需要体检与修复的主机')}
     <div class="modal-body">
       <div class="form-grid">
-        <div class="field"><label>主机名 *</label><input id="f_hostname" placeholder="ctyun-test-01"></div>
+        <div class="field"><label>主机名 *</label><input id="f_hostname" placeholder="web-test-01"></div>
         <div class="field"><label>管理 IP *</label><input id="f_ip" placeholder="10.0.0.21"></div>
         <div class="field"><label>操作系统名称 *</label><input id="f_os_name" placeholder="Ubuntu / Rocky Linux"></div>
         <div class="field"><label>系统版本 *</label><input id="f_os_version" placeholder="24.04 / 9.4"></div>

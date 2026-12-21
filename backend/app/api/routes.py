@@ -201,7 +201,7 @@ def asset_template(ctx):
     csv_text = (
         "hostname,management_ip,business_ip,provider,environment,os_family,os_name,os_version,arch,"
         "credential_ref,ssh_port,business,owner\n"
-        "demo-host-01,10.0.0.11,,ctyun,delivery,rhel,Rocky Linux,9.4,x86_64,root,22,示例业务,张伟\n"
+        "demo-host-01,10.0.0.11,,public_cloud,delivery,rhel,Rocky Linux,9.4,x86_64,root,22,示例业务,张伟\n"
     )
     return {"__raw__": True, "body": csv_text.encode("utf-8-sig"), "content_type": "text/csv; charset=utf-8",
             "filename": "chsm-assets-template.csv"}

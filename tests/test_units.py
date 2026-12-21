@@ -223,22 +223,34 @@ check("哈希算法 md5", ssh.parse_hash_algo("$1$") == "md5")
 check("哈希算法 已锁定", ssh.parse_hash_algo("!") == "locked")
 check("lsmod 解析", ssh.parse_loaded_modules("Module Size Used\nudf 1 0\ncramfs 2 0\n") == {"udf", "cramfs"})
 
-print("== 新规则包与标准映射 ==")
+print("== 新规则包与标准映射（自研 CHSM-HSB + 行业标准） ==")
 raw_packs = {p["pack_version"]: p for p in engine.load_pack_files()}
-new_pack = raw_packs.get("rp-2026.12.3")
-check("新规则包存在", new_pack is not None)
+new_pack = raw_packs.get("rp-2026.12.4")
+check("新规则包 rp-2026.12.4 存在", new_pack is not None)
 if new_pack:
     errs = engine.validate_pack(json.loads(json.dumps(new_pack)))
     check("新规则包通过校验", not errs, "; ".join(errs[:3]))
     catalog_ids = {s["id"] for s in new_pack["standards"]}
-    check("标准目录覆盖等保/四家云/CIS",
-          {"djbh-2-l3", "aliyun-ecs", "huawei-hss", "ctyun-host", "tencent-cvm", "cis-linux"} <= catalog_ids)
+    check("标准目录为 CHSM-HSB + 等保三级 + CIS + ISO 27001",
+          catalog_ids == {"chsm-hsb", "djbh-2-l3", "cis-linux", "iso27001-2022"}, sorted(catalog_ids))
+    check("标准目录不含任何厂商基线", not (catalog_ids & {"aliyun-ecs", "huawei-hss", "ctyun-host", "tencent-cvm"}))
     rules_new = new_pack["rules"]
     check("每条规则都带标准映射", all(r.get("standards") for r in rules_new))
-    check("每条规则至少对齐两家云厂商基线",
-          all(sum(1 for x in r["standards"] if x.split("#")[0] in ("aliyun-ecs", "huawei-hss", "ctyun-host", "tencent-cvm")) >= 2
-              for r in rules_new))
-    check("规则数量覆盖完整基线", len(rules_new) >= 50, len(rules_new))
+    check("每条规则首项挂 CHSM-HSB 等级", all(r["standards"][0].startswith("chsm-hsb#L") for r in rules_new))
+    l1_codes = {r["code"] for r in rules_new if "chsm-hsb#L1" in r["standards"]}
+    check("L1 基础合规 25 条且同时属于 L2",
+          len(l1_codes) == 25 and all("chsm-hsb#L2" in r["standards"]
+                                      for r in rules_new if r["code"] in l1_codes), len(l1_codes))
+    check("所有规则均属于 L2，非 L1 规则只挂 L2",
+          all("chsm-hsb#L2" in r["standards"] for r in rules_new)
+          and all("chsm-hsb#L1" not in r["standards"] for r in rules_new if r["code"] not in l1_codes))
+    check("每条规则至少对齐两项行业标准（等保/CIS/ISO）",
+          all(sum(1 for x in r["standards"] if x.split("#")[0] in ("djbh-2-l3", "cis-linux", "iso27001-2022")) >= 1
+              for r in rules_new)
+          and all(len({x.split("#")[0] for x in r["standards"]} - {"chsm-hsb"}) >= 2 for r in rules_new))
+    check("ISO 27001 参考映射为控制项级",
+          all(any(x.startswith("iso27001-2022#A.") for x in r["standards"]) for r in rules_new))
+    check("规则数量覆盖完整基线 61 条", len(rules_new) == 61, len(rules_new))
     check("新检查器 config_value/kernel_module 已出现",
           any(r["check"]["kind"] == "config_value" for r in rules_new)
           and any(r["check"]["kind"] == "kernel_module" for r in rules_new))
@@ -246,24 +258,47 @@ if new_pack:
 print("== 蓝图与推荐 ==")
 bps = {b["blueprint_id"]: b for b in (json.loads(p.read_text("utf-8"))
                                       for p in (ROOT / "rules" / "blueprints").glob("bp-*.json"))}
-check("四家云厂商蓝图齐全", {"bp-aliyun-linux", "bp-huawei-linux", "bp-ctyun-linux", "bp-tencent-cvm"} <= set(bps))
-check("云厂商蓝图均声明对齐标准",
-      all(bps[k].get("aligned_standards") for k in ("bp-aliyun-linux", "bp-huawei-linux", "bp-ctyun-linux", "bp-tencent-cvm")))
+check("蓝图仅保留 3 套中性蓝图",
+      set(bps) == {"bp-std-linux", "bp-hardened-linux", "bp-check-linux"}, sorted(bps))
+check("三套蓝图均对齐 CHSM-HSB 与行业标准",
+      all(bps[k].get("aligned_standards")
+          and all(x.startswith("chsm-hsb#") for x in bps[k]["aligned_standards"][:1])
+          and {"djbh-2-l3", "cis-linux", "iso27001-2022"} <= {x.split("#")[0] for x in bps[k]["aligned_standards"]}
+          for k in bps))
+check("三套蓝图均指向 rp-2026.12.4", all(b.get("rules_pack") == "rp-2026.12.4" for b in bps.values()))
 from app.services import blueprints as bp_svc  # noqa: E402
 
 bp_svc.invalidate()
-check("阿里云主机推荐阿里云蓝图",
-      bp_svc.recommend({"compat": "verified", "provider": "aliyun", "environment": "production"}) == "bp-aliyun-linux")
-check("华为云主机推荐华为云蓝图",
-      bp_svc.recommend({"compat": "verified", "provider": "huawei", "environment": "test"}) == "bp-huawei-linux")
-check("天翼云/腾讯云主机推荐各自蓝图",
-      bp_svc.recommend({"compat": "verified", "provider": "ctyun", "environment": "production"}) == "bp-ctyun-linux"
-      and bp_svc.recommend({"compat": "verified", "provider": "tencent", "environment": "production"}) == "bp-tencent-cvm")
-check("云厂商蓝图继承加固基线展开为全量 61 条",
-      all(len(bp_svc.get(k)["rule_codes"]) == len(new_pack["rules"])
-          for k in ("bp-aliyun-linux", "bp-huawei-linux", "bp-ctyun-linux", "bp-tencent-cvm")))
-check("兼容性未验证只推荐只读体检",
-      bp_svc.recommend({"compat": "pending", "provider": "aliyun", "environment": "production"}) == "bp-check-linux")
+check("生产环境推荐 CHSM-HSB L2（与部署形态/旧 provider 无关）",
+      bp_svc.recommend({"compat": "verified", "provider": "aliyun", "environment": "production"}) == "bp-hardened-linux"
+      and bp_svc.recommend({"compat": "verified", "provider": "public_cloud", "environment": "production"}) == "bp-hardened-linux")
+check("预生产推荐 L2，测试与初始交付推荐 L1",
+      bp_svc.recommend({"compat": "verified", "provider": "idc", "environment": "staging"}) == "bp-hardened-linux"
+      and bp_svc.recommend({"compat": "verified", "provider": "public_cloud", "environment": "test"}) == "bp-std-linux"
+      and bp_svc.recommend({"compat": "verified", "provider": "virtualization", "environment": "delivery"}) == "bp-std-linux")
+check("L2 与只读核查展开为全量 61 条，L1 为 25 条",
+      len(bp_svc.get("bp-hardened-linux")["rule_codes"]) == len(new_pack["rules"])
+      and len(bp_svc.get("bp-check-linux")["rule_codes"]) == len(new_pack["rules"])
+      and len(bp_svc.get("bp-std-linux")["rule_codes"]) == 25)
+check("兼容性未验证只推荐只读核查",
+      bp_svc.recommend({"compat": "pending", "provider": "public_cloud", "environment": "production"}) == "bp-check-linux")
+
+print("== 部署形态去厂商化 ==")
+from app.services import assets as assets_svc  # noqa: E402
+
+check("部署形态新取值合法", all(assets_svc._check_provider(v) == v
+                          for v in ("public_cloud", "private_cloud", "idc", "virtualization", "other")))
+check("旧厂商/虚拟化取值导入时归并为部署形态",
+      assets_svc._check_provider("aliyun") == "public_cloud"
+      and assets_svc._check_provider("ctyun") == "public_cloud"
+      and assets_svc._check_provider("vmware") == "virtualization"
+      and assets_svc._check_provider("kvm") == "virtualization")
+try:
+    assets_svc._check_provider("unknown-x")
+    bad_provider = False
+except Exception:
+    bad_provider = True
+check("未知部署形态被拒绝", bad_provider)
 
 print("== 校验器拒绝错误包 ==")
 bad_pack = json.loads(json.dumps(new_pack)) if new_pack else None
