@@ -130,8 +130,7 @@ CHSM_EXECUTOR=simulate python run.py           # 仅演练/回归：仿真通道
 ### 6.2 账号
 
 - 平台仅保留一个管理员账号 `admin`（拥有全部功能权限），不内置演示账号，不自动写入演示主机。
-- 首次启动（`users` 表为空）时创建：设置了 `CHSM_ADMIN_PASSWORD`（≥8 位）则用它作为初始口令；
-  未设置则随机生成并写入 `var/initial-admin.txt`，登录后立即改密并删除该文件。
+- 首次启动（`users` 表为空）时创建：默认初始口令为 `Chsm@2026`，可用 `CHSM_ADMIN_PASSWORD`（≥8 位）覆盖；登录后请及时改密。
 - 旧版本遗留的演示账号（zhangwei / viewer 等非 admin 账号）在升级迁移 v7 中自动清理。
 
 ### 6.3 自检（现场第一入口）

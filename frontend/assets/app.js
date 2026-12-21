@@ -399,7 +399,6 @@ function loginView() {
         <div class="field"><label for="lgPass">口令</label>
           <div class="input-ico">${ico('lock')}<input id="lgPass" type="password" autocomplete="current-password" placeholder="请输入口令"></div></div>
         <button class="btn primary block lg" type="submit">登录 ${ico('arrowRight')}</button>
-        <p class="login-note">首次启动的管理员口令见服务器 <code>var/initial-admin.txt</code>（或启动时设置的 <code>CHSM_ADMIN_PASSWORD</code>）。</p>
       </form>
     </section>
   </div>`;

@@ -2,7 +2,7 @@
 
 启动顺序是有讲究的：
 1) 建目录、跑迁移（失败就退出，不带病启动）；
-2) 建唯一的管理员账号（首次启动生成随机口令并落到 var/initial-admin.txt，或取 CHSM_ADMIN_PASSWORD）；
+2) 建唯一的管理员账号（初始口令取 CHSM_ADMIN_PASSWORD，未设置时用内置默认初始口令）；
 3) 校验并落库规则包（坏包整包拒绝，宁可起不来也不带病跑）；
 4) 补齐主机状态初值（仅仿真模式；真实主机状态由 SSH 采集）；
 5) 收敛僵尸任务（进程崩溃留下的 running 不能被当成"仍在执行"）；
@@ -57,11 +57,7 @@ def main() -> None:
     print(f"规则包：{', '.join(boot['packs']) or '无'}")
     print(f"执行通道：{'仿真（不连接任何真实主机）' if config.EXECUTOR != 'ssh' else 'SSH 真实执行'}")
     if boot["users"]["created"]:
-        f = config.VAR_DIR / "initial-admin.txt"
-        if config.ADMIN_PASSWORD and len(config.ADMIN_PASSWORD) >= 8:
-            print("管理员账号：admin（初始口令取自 CHSM_ADMIN_PASSWORD）")
-        else:
-            print(f"已生成初始管理员口令：{f}")
+        print(f"管理员账号：{auth.ADMIN_USERNAME}（已初始化初始口令，请登录后及时修改）")
     if boot["interrupted_tasks"]:
         print(f"注意：{boot['interrupted_tasks']} 个中断任务已标记 interrupted，需要人工确认")
     if not boot["packs"]:

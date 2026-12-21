@@ -1043,21 +1043,17 @@ try:
           _after == [{"username": "admin", "role": "admin"}]
           and _db2.query_one("SELECT COUNT(*) AS n FROM sessions WHERE user_id='U-OLD-OPS'")["n"] == 0, _after)
 
-    # 2) 未指定口令：生成随机口令写入 initial-admin.txt，且可直接登录
-    _cfg2.VAR_DIR, _cfg2.DB_PATH, _cfg2.ADMIN_PASSWORD = _tmp_b, _tmp_b / "chsm.db", ""
+    # 2) 未指定口令：使用内置默认初始口令，可直接登录，且不落任何口令文件
+    _cfg2.VAR_DIR, _cfg2.DB_PATH, _cfg2.ADMIN_PASSWORD = _tmp_b, _tmp_b / "chsm.db", _cfg2.DEFAULT_ADMIN_PASSWORD
     _db2.close()
     _db2.init_db()
     _created2 = auth.bootstrap_users()
     _pw_file = _tmp_b / "initial-admin.txt"
-    _pw = ""
-    if _pw_file.exists():
-        for _line in _pw_file.read_text(encoding="utf-8").splitlines():
-            if _line.startswith("口令:"):
-                _pw = _line.split(":", 1)[1].strip()
-    check("未指定口令时生成随机口令并写入 initial-admin.txt",
-          _created2["created"] == ["admin"] and _pw_file.exists() and len(_pw) >= 8, len(_pw))
-    _login2 = auth.login("admin", _pw)
-    check("随机初始口令可登录", _login2["user"]["username"] == "admin")
+    check("未指定口令时使用内置默认初始口令且不写口令文件",
+          _created2["created"] == ["admin"] and not _pw_file.exists()
+          and len(_cfg2.DEFAULT_ADMIN_PASSWORD) >= 8, _cfg2.DEFAULT_ADMIN_PASSWORD)
+    _login2 = auth.login("admin", _cfg2.DEFAULT_ADMIN_PASSWORD)
+    check("内置默认初始口令可登录", _login2["user"]["username"] == "admin")
 finally:
     _db2.close()
     _cfg2.VAR_DIR, _cfg2.DB_PATH, _cfg2.ADMIN_PASSWORD = _saved_cfg

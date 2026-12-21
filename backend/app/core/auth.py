@@ -252,24 +252,14 @@ ADMIN_DISPLAY = "平台管理员"
 def bootstrap_users() -> dict:
     """首次启动只创建一个管理员账号。
 
-    口令来源：优先 CHSM_ADMIN_PASSWORD；未设置时随机生成并写入
-    var/initial-admin.txt（仅首次创建时写，之后不再重置）。
+    口令来源：优先 CHSM_ADMIN_PASSWORD，未设置时使用内置默认初始口令
+    DEFAULT_ADMIN_PASSWORD（仅首次创建时生效，之后不再重置）。
     """
     created: list[str] = []
     if db.query_one("SELECT COUNT(*) AS n FROM users")["n"] == 0:
-        pw = config.ADMIN_PASSWORD if len(config.ADMIN_PASSWORD) >= 8 else secrets.token_urlsafe(12)
+        pw = config.ADMIN_PASSWORD if len(config.ADMIN_PASSWORD) >= 8 else config.DEFAULT_ADMIN_PASSWORD
         create_user(ADMIN_USERNAME, ADMIN_DISPLAY, "admin", pw)
         created.append(ADMIN_USERNAME)
-        if pw != config.ADMIN_PASSWORD:
-            f = config.VAR_DIR / "initial-admin.txt"
-            f.write_text(
-                f"CHSM 初始管理员账号（首次登录后请立即修改口令）\n用户名: {ADMIN_USERNAME}\n口令: {pw}\n生成时间: {db.utcnow()}\n",
-                encoding="utf-8",
-            )
-            try:
-                f.chmod(0o600)
-            except OSError:
-                pass
     return {"created": created}
 
 

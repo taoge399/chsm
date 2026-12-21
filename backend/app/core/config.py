@@ -1,7 +1,7 @@
 """全局配置。所有可变项集中此处，便于 Docker/环境变量覆盖。
 
 原则：默认值必须是"安全的默认值"——监听 127.0.0.1、Cookie Secure 关闭需显式开启、
-默认走 SSH 真实执行通道，首次启动生成随机管理员口令（也可用 CHSM_ADMIN_PASSWORD 指定）。
+默认走 SSH 真实执行通道，内置管理员默认初始口令可被 CHSM_ADMIN_PASSWORD 覆盖。
 """
 
 from __future__ import annotations
@@ -39,8 +39,9 @@ LOGIN_IP_MAX_FAILURES = int(os.environ.get("CHSM_LOGIN_IP_MAX_FAILURES") or 30)
 LOGIN_IP_WINDOW_SECONDS = int(os.environ.get("CHSM_LOGIN_IP_WINDOW_SECONDS") or 300)
 
 # 首次启动（users 表为空）时创建内置管理员 admin 的初始口令：
-# 留空则随机生成并写入 var/initial-admin.txt；显式指定时不会写口令文件。
-ADMIN_PASSWORD = (os.environ.get("CHSM_ADMIN_PASSWORD") or "").strip()
+# 可用 CHSM_ADMIN_PASSWORD 覆盖，未指定时使用 DEFAULT_ADMIN_PASSWORD。
+DEFAULT_ADMIN_PASSWORD = "Chsm@2026"
+ADMIN_PASSWORD = (os.environ.get("CHSM_ADMIN_PASSWORD") or "").strip() or DEFAULT_ADMIN_PASSWORD
 
 # 任务执行：单机步骤间隔（仿真模式用于让进度可见；真实模式为 0）
 STEP_DELAY = float(os.environ.get("CHSM_STEP_DELAY") or (0.25 if EXECUTOR == "simulate" else 0))
