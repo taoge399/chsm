@@ -203,6 +203,20 @@ def asset_create(ctx):
     return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
 
 
+@route("POST", r"/api/v1/assets/probe")
+def asset_probe(ctx):
+    auth.require(ctx["user"], "asset.write", "探测主机")
+    data = assets_svc.probe_new_host(ctx["body"] or {}, ctx["user"])
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
+@route("POST", r"/api/v1/assets/quick")
+def asset_quick_add(ctx):
+    auth.require(ctx["user"], "asset.write", "新增主机")
+    data = assets_svc.quick_add_host(ctx["body"] or {}, ctx["user"])
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
 @route("GET", r"/api/v1/assets/(?P<asset_id>[^/]+)")
 def asset_detail(ctx, asset_id: str):
     auth.require(ctx["user"], "asset.read", "查看主机")

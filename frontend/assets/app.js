@@ -680,7 +680,7 @@ async function renderHosts() {
     `<button class="${S.hostEnv === k ? 'on' : ''}" onclick="setHostEnv('${k}')">${esc(label)} <span class="cnt">${envCounts[k] || 0}</span></button>`).join('');
 
   const html = `
-    ${pageHead('主机管理', '纳管需要体检与修复的主机，可单台录入或批量导入 CSV', actions)}
+    ${pageHead('主机管理', '输入 IP、SSH 用户名和密码即可纳管，操作系统等信息由系统自动识别', actions)}
     <div class="card pad">
       <div class="toolbar">
         <div class="search">${ico('search')}<input id="hostSearch" type="text" placeholder="搜索主机名 / IP / 系统" value="${esc(S.hostQ)}" oninput="onHostSearch(this.value)"></div>
@@ -721,7 +721,7 @@ function paintHostTable() {
   if (cnt) cnt.textContent = `共 ${rows.length} 台${rows.length !== S.assets.length ? '（已筛选 / 总计 ' + S.assets.length + ' 台）' : ''}`;
   if (!S.assets.length) {
     card.innerHTML = `<div class="empty"><div class="empty-ico">${ico('server')}</div><div class="empty-title">还没有纳管主机</div>
-      <div class="empty-text">点击「新增主机」录入单台主机，或通过 CSV 批量导入。</div>
+      <div class="empty-text">点击「新增主机」输入 IP、SSH 用户名和密码，系统自动识别并纳管。</div>
       ${can('asset.write') ? `<button class="btn primary" onclick="openHostModal()">${ico('plus')}新增主机</button>` : ''}</div>`;
     return;
   }
@@ -848,59 +848,73 @@ function hostDelete(assetId) {
   });
 }
 
+const OS_FAMILY_LABELS = { debian: 'Debian 系', rhel: 'RHEL 系', openeuler: 'openEuler', kylin: '麒麟', suse: 'SUSE 系', other: '其他' };
+
 function openHostModal() {
   const html = `
-    ${modalHead('新增主机', '录入一台需要体检与修复的主机')}
+    ${modalHead('新增主机', '输入管理 IP、SSH 用户名和密码，系统自动识别操作系统并纳管')}
     <div class="modal-body">
       <div class="form-grid">
-        <div class="field"><label>主机名 *</label><input id="f_hostname" placeholder="web-test-01"></div>
-        <div class="field"><label>管理 IP *</label><input id="f_ip" placeholder="10.0.0.21"></div>
-        <div class="field"><label>操作系统名称 *</label><input id="f_os_name" placeholder="Ubuntu / Rocky Linux"></div>
-        <div class="field"><label>系统版本 *</label><input id="f_os_version" placeholder="24.04 / 9.4"></div>
-        <div class="field"><label>系统族</label><select id="f_os_family">
-          <option value="debian">Debian 系</option><option value="rhel">RHEL 系</option>
-          <option value="openeuler">openEuler</option><option value="kylin">麒麟</option><option value="other">其他</option></select></div>
-        <div class="field"><label>环境</label><select id="f_env">
-          <option value="delivery">初始交付</option><option value="test">测试环境</option>
-          <option value="staging">预生产</option><option value="production">生产环境</option></select></div>
+        <div class="field"><label>管理 IP *</label><input id="f_ip" placeholder="192.168.1.10"></div>
+        <div class="field"><label>SSH 用户名 *</label><input id="f_user" placeholder="root" value="root"></div>
+        <div class="field"><label>SSH 密码 *</label><input id="f_pass" type="password" autocomplete="new-password" placeholder="登录口令"></div>
         <div class="field"><label>SSH 端口</label><input id="f_port" value="22"></div>
-        <div class="field"><label>登录凭据引用</label><input id="f_cred" placeholder="账号 / 密钥名（可选）"></div>
-        <div class="field"><label>提权方式</label><select id="f_priv">
-          <option value="none">不提权</option><option value="sudo">sudo -n 提权</option></select></div>
-        <div class="field"><label>负责人</label><input id="f_owner" placeholder="可选"></div>
       </div>
+      <div class="banner info">${ico('info')}<div>主机名、操作系统名称与版本、系统族、架构、提权方式均由平台连接主机后自动识别；环境默认「初始交付」，可在纳管后调整。</div></div>
     </div>
     <div class="modal-foot">
       <button class="btn" onclick="closeModal()">取消</button>
-      <button class="btn primary" onclick="submitHost()">${ico('check')}保存主机</button>
+      <button class="btn primary" id="hostProbeBtn" onclick="submitHost()">${ico('arrowRight')}连接并识别</button>
     </div>`;
   openModal(html, true);
 }
 
 async function submitHost() {
   const val = (id) => (document.getElementById(id) || {}).value || '';
-  const payload = {
-    hostname: val('f_hostname').trim(),
-    management_ip: val('f_ip').trim(),
-    os_name: val('f_os_name').trim(),
-    os_version: val('f_os_version').trim(),
-    os_family: val('f_os_family'),
-    environment: val('f_env'),
-    ssh_port: parseInt(val('f_port') || '22', 10),
-    credential_ref: val('f_cred').trim() || null,
-    privilege: val('f_priv'),
-    owner: val('f_owner').trim() || null,
-  };
-  if (!payload.hostname || !payload.management_ip || !payload.os_name || !payload.os_version) {
-    toast('请填写主机名、管理 IP、操作系统名称与版本', true);
+  const ip = val('f_ip').trim();
+  const username = val('f_user').trim();
+  const password = val('f_pass');
+  const port = parseInt(val('f_port') || '22', 10) || 22;
+  if (!ip || !username || !password) {
+    toast('请填写管理 IP、SSH 用户名和密码', true);
     return;
   }
+  const btn = document.getElementById('hostProbeBtn');
+  const oldText = btn ? btn.innerHTML : '';
+  if (btn) { btn.disabled = true; btn.textContent = '正在连接并识别主机…'; }
+  let info;
   try {
-    await api('POST', '/api/v1/assets', payload);
-    closeModal();
-    toast('主机已添加');
-    await renderHosts();
-  } catch (e) { showErr(e); }
+    info = await api('POST', '/api/v1/assets/probe', { management_ip: ip, username, password, ssh_port: port });
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.innerHTML = oldText; }
+    showErr(e);
+    return;
+  }
+  const fam = OS_FAMILY_LABELS[info.os_family] || info.os_family || '其他';
+  confirmDialog({
+    title: '确认添加主机',
+    sub: `${info.hostname} · ${ip}`,
+    danger: false,
+    okText: '指纹一致，添加主机',
+    html: `<div class="banner info">${ico('checkCircle')}<div>系统已自动识别以下信息，确认后完成纳管。</div></div>
+      <dl class="kv mt16">
+        <dt>主机名</dt><dd>${esc(info.hostname)}</dd>
+        <dt>管理 IP</dt><dd class="mono">${esc(ip)}${info.ssh_port && info.ssh_port !== 22 ? ':' + esc(String(info.ssh_port)) : ''}</dd>
+        <dt>操作系统</dt><dd>${esc(info.os_name)} ${esc(info.os_version)}（${esc(info.arch)}）</dd>
+        <dt>系统族</dt><dd>${esc(fam)}</dd>
+        <dt>SSH 账号</dt><dd>${esc(info.username)}</dd>
+        <dt>提权方式</dt><dd>${esc(info.privilege_label || '不提权')}</dd>
+        <dt>主机指纹</dt><dd class="mono" style="word-break:break-all">${esc(info.fingerprint || '—')}</dd>
+      </dl>
+      <div class="banner warn mt16">${ico('key')}<div>请确认主机指纹与云控制台 / 机房登记一致，<b>一致才确认</b>；不一致说明可能被中间人替换。</div></div>`,
+    onOk: async () => {
+      const a = await api('POST', '/api/v1/assets/quick', {
+        management_ip: ip, username, password, ssh_port: port, fingerprint: info.fingerprint,
+      });
+      toast(`主机已添加：${a.hostname} · ${a.os_label}`);
+      await renderHosts();
+    },
+  });
 }
 
 function openImportModal() {

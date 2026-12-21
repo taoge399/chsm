@@ -10,7 +10,7 @@ from __future__ import annotations
 import csv
 import io
 
-from ..core import db
+from ..core import db, vault
 from ..core.auth import require
 from ..core.errors import ApiError, E_CONFLICT, E_NOT_FOUND, E_PARAM
 from ..executors import simulate
@@ -81,8 +81,10 @@ def _row_to_asset(row: dict) -> dict:
         "arch": row["arch"],
         "access_type": row["access_type"],
         "credential_ref": row["credential_ref"],
+        "has_password": bool(row.get("ssh_password")),
         "privilege": row.get("privilege") or "none",
         "privilege_label": PRIVILEGE_LABEL.get(row.get("privilege") or "none", "不提权"),
+        "sudo_mode": row.get("sudo_mode") or "",
         "ssh_port": row["ssh_port"],
         "status": row["status"],
         "compat": row["compat"],
@@ -176,6 +178,14 @@ def create_asset(payload: dict, user: dict, *, trusted: bool = False) -> dict:
         require(user, "system.admin", "指定兼容性验证结论")
     lifecycle = _check_lifecycle(payload.get("lifecycle") or "supported")
     provider = _check_provider(payload.get("provider") or "other")
+    ssh_password = payload.get("ssh_password")
+    if ssh_password is not None and not isinstance(ssh_password, str):
+        raise ApiError(E_PARAM, "SSH 密码必须是字符串", 422)
+    if ssh_password and ("\n" in ssh_password or "\r" in ssh_password):
+        raise ApiError(E_PARAM, "SSH 密码不能包含换行", 422)
+    sudo_mode = (payload.get("sudo_mode") or "").strip().lower()
+    if sudo_mode not in ("", "nopass", "password"):
+        raise ApiError(E_PARAM, f"未知提权模式：{sudo_mode}", 422)
 
     now = db.utcnow()
     asset = {
@@ -191,6 +201,8 @@ def create_asset(payload: dict, user: dict, *, trusted: bool = False) -> dict:
         "arch": payload.get("arch") or "x86_64",
         "access_type": payload.get("access_type") or "ssh",
         "credential_ref": payload.get("credential_ref"),
+        "ssh_password": vault.encrypt(ssh_password) if ssh_password else None,
+        "sudo_mode": sudo_mode,
         "privilege": privilege,
         "ssh_port": _parse_ssh_port(payload.get("ssh_port")),
         "status": "unknown",
@@ -209,6 +221,110 @@ def create_asset(payload: dict, user: dict, *, trusted: bool = False) -> dict:
 
     audit.audit(user["username"], "asset.created", asset["id"],
                 detail={"hostname": asset["hostname"], "env": env, "compat": compat})
+    return get_asset(asset["id"])
+
+
+def _credential_payload(payload: dict) -> tuple[str, str, str, int]:
+    """校验「IP + SSH 用户名 + 密码」录入方式并返回 (ip, username, password, port)。"""
+    from ..core import config
+
+    ip = str(payload.get("management_ip") or "").strip()
+    username = str(payload.get("username") or payload.get("credential_ref") or "").strip()
+    password = payload.get("password") if payload.get("password") is not None else payload.get("ssh_password")
+    if not ip:
+        raise ApiError(E_PARAM, "请填写管理 IP", 422)
+    if not username:
+        raise ApiError(E_PARAM, "请填写 SSH 用户名", 422)
+    if not isinstance(password, str) or not password:
+        raise ApiError(E_PARAM, "请填写 SSH 密码", 422)
+    if "\n" in password or "\r" in password:
+        raise ApiError(E_PARAM, "SSH 密码不能包含换行", 422)
+    if config.EXECUTOR != "ssh":
+        raise ApiError(E_CONFLICT, "当前为仿真执行通道，无法连接真实主机", 409,
+                       hint="请以默认的 CHSM_EXECUTOR=ssh 启动平台")
+    if db.query_one("SELECT id FROM assets WHERE management_ip=? AND deleted_at IS NULL", (ip,)):
+        raise ApiError(E_CONFLICT, "该管理 IP 已在纳管列表中", 409, hint="如需重新录入请先删除原主机")
+    return ip, username, password, _parse_ssh_port(payload.get("ssh_port"))
+
+
+def _discover(ip: str, port: int, username: str, password: str) -> dict:
+    from ..executors import ssh as ssh_exec
+
+    try:
+        return ssh_exec.discover_host(ip, port, username, password)
+    except ssh_exec.HostDiscoveryError as exc:
+        raise ApiError(E_PARAM, str(exc), 422) from exc
+
+
+def probe_new_host(payload: dict, user: dict) -> dict:
+    """新增主机前的探测：IP + 用户名 + 密码 → 自动识别系统、架构、提权方式与主机指纹。"""
+    require(user, "asset.write", "探测主机")
+    ip, username, password, port = _credential_payload(payload)
+    info = _discover(ip, port, username, password)
+    from ..core import audit
+
+    audit.audit(user["username"], "asset.probed", None, result="success",
+                detail={"ip": ip, "os": f"{info['os_name']} {info['os_version']}", "family": info["os_family"]})
+    return {
+        "management_ip": ip,
+        "ssh_port": port,
+        "username": username,
+        "hostname": info["hostname"],
+        "os_name": info["os_name"],
+        "os_version": info["os_version"],
+        "os_family": info["os_family"],
+        "arch": info["arch"],
+        "privilege": info["privilege"],
+        "privilege_label": PRIVILEGE_LABEL.get(info["privilege"], "不提权"),
+        "sudo_mode": info["sudo_mode"],
+        "fingerprint": info["fingerprint"],
+    }
+
+
+def quick_add_host(payload: dict, user: dict) -> dict:
+    """快速新增主机：只需 IP / SSH 用户名 / 密码 + 指纹确认，其余字段由系统探测写入。
+
+    指纹必须与前端确认时展示的一致（两段式核对，不做静默信任）。
+    主机名、操作系统、系统族、架构、提权方式、环境（默认初始交付）全部由系统定义。
+    """
+    require(user, "asset.write", "新增主机")
+    ip, username, password, port = _credential_payload(payload)
+    fingerprint = str(payload.get("fingerprint") or "").strip()
+    if not fingerprint:
+        raise ApiError(E_PARAM, "缺少主机指纹确认", 422, hint="请先探测主机并核对指纹后再确认添加")
+    info = _discover(ip, port, username, password)
+    if info["fingerprint"] != fingerprint:
+        raise ApiError(E_CONFLICT, f"主机指纹不一致（探测到 {info['fingerprint']}），已拒绝添加", 409,
+                       hint="主机密钥可能在两次连接间发生变化，请重新探测并核对")
+    detected = {
+        "hostname": info["hostname"] or ip,
+        "management_ip": ip,
+        "os_family": info["os_family"],
+        "os_name": info["os_name"] or "Linux",
+        "os_version": info["os_version"] or "unknown",
+        "arch": info["arch"],
+        "environment": "delivery",
+        "provider": "other",
+        "ssh_port": port,
+        "credential_ref": username,
+        "ssh_password": password,
+        "privilege": info["privilege"],
+        "sudo_mode": info["sudo_mode"],
+        "compat": "pending",
+    }
+    asset = create_asset(detected, user)
+    from ..executors import ssh as ssh_exec
+    from ..core import audit
+
+    try:
+        ssh_exec.write_known_hosts(asset["id"], info["keys"])
+    except OSError as exc:
+        db.execute("DELETE FROM assets WHERE id=?", (asset["id"],))
+        raise ApiError(E_PARAM, f"主机指纹写入失败：{exc}", 422) from exc
+    db.update("assets", "id", asset["id"], {"status": "online", "updated_at": db.utcnow()})
+    audit.audit(user["username"], "asset.discovered", asset["id"], result="success",
+                detail={"ip": ip, "os": f"{info['os_name']} {info['os_version']}",
+                        "family": info["os_family"], "privilege": info["privilege"]})
     return get_asset(asset["id"])
 
 

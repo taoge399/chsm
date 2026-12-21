@@ -562,6 +562,46 @@ check("SSH 参数保留主机指纹强校验", "StrictHostKeyChecking=yes" in j 
 check("SSH 参数允许老服务器 ssh-rsa 主机密钥/用户签名",
       "HostKeyAlgorithms=+ssh-rsa" in j and "PubkeyAcceptedAlgorithms=+ssh-rsa" in j, j)
 
+# 新增主机自动识别：IP + 用户名 + 密码 → 系统解析 os-release / 指纹 / 口令加密
+_u = ssh.parse_os_info('NAME="Ubuntu"\nVERSION_ID="24.04"\nID=ubuntu\nID_LIKE=debian\nPRETTY_NAME="Ubuntu 24.04.1 LTS"\n')
+check("识别 Ubuntu 系统名/版本/系统族",
+      (_u["os_name"], _u["os_version"], _u["os_family"]) == ("Ubuntu", "24.04", "debian"), _u)
+_r = ssh.parse_os_info('NAME="Rocky Linux"\nVERSION_ID="9.4"\nID="rocky"\nID_LIKE="rhel centos fedora"\n')
+check("识别 Rocky Linux 系统族为 rhel",
+      (_r["os_name"], _r["os_version"], _r["os_family"]) == ("Rocky Linux", "9.4", "rhel"), _r)
+_k = ssh.parse_os_info('NAME="Kylin Linux Advanced Server"\nVERSION_ID="V10"\nID=kylin\nID_LIKE="rhel fedora"\n')
+check("Kylin 优先归为 kylin（不被 ID_LIKE 归到 rhel）", _k["os_family"] == "kylin", _k)
+_o = ssh.parse_os_info('NAME="openEuler"\nVERSION_ID="24.03"\nID="openEuler"\n')
+check("识别 openEuler", _o["os_family"] == "openeuler" and _o["os_name"] == "openEuler", _o)
+_c6 = ssh.parse_os_info("CentOS release 6.10 (Final)\n")
+check("老系统 redhat-release 单行兜底解析",
+      (_c6["os_name"], _c6["os_version"], _c6["os_family"]) == ("CentOS", "6.10", "rhel"), _c6)
+import base64 as _b64  # noqa: E402
+import hashlib as _hl  # noqa: E402
+_blob = _b64.b64encode(b"chsm-host-key").decode()
+_fp_expect = "SHA256:" + _b64.b64encode(_hl.sha256(b"chsm-host-key").digest()).decode().rstrip("=")
+check("known_hosts 行指纹与 ssh-keygen SHA256 格式一致",
+      ssh.fingerprint_of_keyline(f"10.0.0.1 ssh-ed25519 {_blob}") == _fp_expect,
+      ssh.fingerprint_of_keyline(f"10.0.0.1 ssh-ed25519 {_blob}"))
+
+import importlib as _importlib  # noqa: E402
+_vault = _importlib.import_module("app.core.vault")
+from app.core import config as _vcfg  # noqa: E402
+import shutil as _shutil  # noqa: E402
+import tempfile as _tempfile  # noqa: E402
+_saved_vdir = _vcfg.VAR_DIR
+_vdir = pathlib.Path(_tempfile.mkdtemp(prefix="chsm-vault-"))
+try:
+    _vcfg.VAR_DIR = _vdir
+    _enc = _vault.encrypt("P@ssw0rd-测试")
+    check("口令加密后不含明文且可解回", _enc.startswith("v1:") and "P@ssw0rd" not in _enc
+          and _vault.decrypt(_enc) == "P@ssw0rd-测试", _enc[:24])
+    check("口令密文被篡改时解密返回空串", _vault.decrypt(_enc[:-1] + ("0" if _enc[-1] != "0" else "1")) == "")
+    check("同一口令两次加密密文不同（随机 nonce）", _vault.encrypt("x") != _vault.encrypt("x"))
+finally:
+    _vcfg.VAR_DIR = _saved_vdir
+    _shutil.rmtree(_vdir, ignore_errors=True)
+
 pr6 = FakeProbeSSH("CentOS release 6.8 (Final)\nx86_64\n").probe({"id": "A", "management_ip": "1.1.1.1", "ssh_port": 22})
 check("无 /etc/os-release 时 probe 用 redhat-release 兜底",
       pr6.reachable is True and "CentOS release 6.8 (Final)" in pr6.detail and "(x86_64)" in pr6.detail, pr6.detail)

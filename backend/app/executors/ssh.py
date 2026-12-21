@@ -15,14 +15,17 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import pathlib
 import re
 import secrets
 import shlex
+import socket
 import subprocess
 import time
 
-from ..core import config, db
+from ..core import config, db, vault
 from ..rules import engine
 from ..services import vulnver
 from .base import ActionResult, Executor, Probe, ScriptResult, StateRead, truncate_output
@@ -142,6 +145,245 @@ def parse_uid0(output: str) -> str:
 def parse_empty_password(output: str) -> str:
     names = [n.strip() for n in output.split() if n.strip()]
     return ",".join(sorted(names)) or "none"
+
+
+def os_family_of(*tokens: str) -> str:
+    """把 os-release 的 ID / ID_LIKE / 发行版名称归并为平台系统族。"""
+    words: set[str] = set()
+    for token in tokens:
+        words.update(w.strip().lower() for w in re.split(r"[\s,]+", token or "") if w.strip())
+    if words & {"kylin", "neokylin", "kylinsec"}:
+        return "kylin"
+    if "openeuler" in words or any(w.startswith("openeuler") for w in words):
+        return "openeuler"
+    if words & {"opensuse", "opensuse-leap", "opensuse-tumbleweed", "sles", "sled", "suse"}:
+        return "suse"
+    if words & {"debian", "ubuntu", "linuxmint", "raspbian", "deepin", "uos"}:
+        return "debian"
+    if words & {"rhel", "centos", "rocky", "almalinux", "fedora", "oracle", "ol", "anolis",
+                "opencloudos", "tencentos", "hce", "euleros"}:
+        return "rhel"
+    return "other"
+
+
+def parse_os_info(text: str) -> dict:
+    """解析 `/etc/os-release`（或回退的 redhat-release）为平台资产字段。
+
+    os-release 取 NAME / VERSION_ID（缺失时退回 PRETTY_NAME / VERSION）；
+    老系统只有 redhat-release 单行（如 "CentOS Linux release 7.9.2009 (Core)"）。
+    """
+    fields: dict[str, str] = {}
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        fields[k.strip().upper()] = v.strip().strip('"').strip("'")
+    if fields.get("ID") or fields.get("NAME") or fields.get("PRETTY_NAME"):
+        os_id = fields.get("ID", "").strip().lower()
+        name = (fields.get("NAME") or fields.get("PRETTY_NAME") or os_id or "Linux").strip()
+        version = (fields.get("VERSION_ID") or fields.get("VERSION") or "").strip()
+        return {
+            "os_id": os_id,
+            "os_name": name,
+            "os_version": version,
+            "os_family": os_family_of(os_id, fields.get("ID_LIKE", ""), name),
+        }
+    line = next((ln.strip() for ln in (text or "").splitlines() if ln.strip()), "")
+    m = re.match(r"^(.+?)\s+release\s+([0-9][^\s]*)", line, re.I)
+    if m:
+        name = m.group(1).strip()
+        return {"os_id": "", "os_name": name, "os_version": m.group(2).strip(),
+                "os_family": os_family_of(name)}
+    m = re.match(r"^([A-Za-z][A-Za-z .]*?)\s+(\d[^\s]*)", line)
+    if m:
+        name = m.group(1).strip()
+        return {"os_id": "", "os_name": name, "os_version": m.group(2).strip(),
+                "os_family": os_family_of(name)}
+    return {"os_id": "", "os_name": line or "Linux", "os_version": "", "os_family": "other"}
+
+
+def fingerprint_of_keyline(keyline: str) -> str | None:
+    """从 known_hosts 行计算 SHA256 指纹（与 `ssh-keygen -l -f` 输出一致）。"""
+    parts = (keyline or "").split()
+    if len(parts) < 3:
+        return None
+    try:
+        blob = base64.b64decode(parts[2], validate=True)
+    except (ValueError, TypeError):
+        return None
+    digest = base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+    return "SHA256:" + digest
+
+
+def scan_host_keys(host: str, port: int = 22, timeout: int = 10) -> tuple[list[str], str]:
+    """用 ssh-keyscan 采集主机公钥，返回 (排序后的公钥行, 错误信息)。"""
+    try:
+        proc = subprocess.run(
+            ["ssh-keyscan", "-T", str(timeout), "-p", str(port), host],
+            capture_output=True, text=True, timeout=timeout + 10, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return [], f"无法采集主机公钥：{exc}"
+    keys = sorted({ln.strip() for ln in proc.stdout.splitlines() if ln.strip() and not ln.startswith("#")})
+    if not keys:
+        return [], "未采集到主机公钥：目标不可达或未开放 SSH"
+    return keys, ""
+
+
+def write_known_hosts(asset_id: str, keys: list[str]) -> pathlib.Path:
+    d = config.VAR_DIR / "known_hosts"
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / f"{asset_id}.hosts"
+    path.write_text("\n".join(keys) + "\n", encoding="utf-8")
+    return path
+
+
+class HostDiscoveryError(Exception):
+    """新增主机探测失败（错误信息直接展示给用户）。"""
+
+
+def _paramiko_module():
+    try:
+        import paramiko  # type: ignore[import-not-found]
+    except ImportError as exc:  # pragma: no cover - 取决于运行环境是否安装 paramiko
+        raise HostDiscoveryError(
+            "SSH 口令登录需要平台安装 paramiko（pip install paramiko）；"
+            "或改用系统公钥方式（见部署文档）"
+        ) from exc
+    return paramiko
+
+
+def _connect_password(paramiko, ip: str, port: int, username: str, password: str, known_hosts: pathlib.Path):
+    """用口令连接目标机，并严格按 known_hosts 校验主机密钥。"""
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.RejectPolicy())
+    try:
+        client.load_host_keys(str(known_hosts))
+    except OSError as exc:
+        client.close()
+        raise HostDiscoveryError(f"读取主机指纹失败：{exc}") from exc
+    try:
+        client.connect(
+            hostname=ip,
+            port=port,
+            username=username,
+            password=password,
+            timeout=config.SSH_CONNECT_TIMEOUT,
+            banner_timeout=config.SSH_CONNECT_TIMEOUT,
+            auth_timeout=config.SSH_CONNECT_TIMEOUT,
+            look_for_keys=False,
+            allow_agent=False,
+        )
+    except paramiko.AuthenticationException as exc:
+        client.close()
+        raise HostDiscoveryError("SSH 认证失败：用户名或密码错误（或目标 sshd 未允许口令登录）") from exc
+    except paramiko.BadHostKeyException as exc:
+        client.close()
+        raise HostDiscoveryError("主机指纹校验未通过：主机密钥与已登记不一致，可能被替换") from exc
+    except paramiko.SSHException as exc:
+        client.close()
+        msg = str(exc)
+        if "not found in known_hosts" in msg or "host key" in msg.lower():
+            raise HostDiscoveryError("主机指纹校验未通过：主机密钥不在信任列表中") from exc
+        raise HostDiscoveryError(f"SSH 连接失败：{msg}") from exc
+    except (socket.timeout, TimeoutError) as exc:
+        client.close()
+        raise HostDiscoveryError("SSH 连接超时：目标不可达或 22 端口被防火墙拦截") from exc
+    except OSError as exc:
+        client.close()
+        raise HostDiscoveryError(f"SSH 连接失败：{exc}") from exc
+    return client
+
+
+def _exec_simple(client, command: str, *, stdin_text: str | None = None, timeout: int = 15) -> tuple[int, str, str]:
+    try:
+        chan = client.get_transport().open_session(timeout=config.SSH_CONNECT_TIMEOUT)
+        chan.settimeout(timeout)
+        chan.exec_command(command)
+        if stdin_text:
+            chan.sendall(stdin_text.encode("utf-8"))
+        chan.shutdown_write()
+        out = bytearray()
+        err = bytearray()
+        while True:
+            while chan.recv_ready():
+                out.extend(chan.recv(65536))
+            while chan.recv_stderr_ready():
+                err.extend(chan.recv_stderr(65536))
+            if chan.exit_status_ready() and not chan.recv_ready() and not chan.recv_stderr_ready():
+                break
+        status = chan.recv_exit_status()
+        chan.close()
+        return status, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+    except (socket.timeout, TimeoutError):
+        return 124, "", "命令超时"
+    except Exception as exc:  # noqa: BLE001 - 探测阶段把底层异常翻译成可读原因
+        return 255, "", str(exc)
+
+
+def discover_host(management_ip: str, ssh_port: int, username: str, password: str) -> dict:
+    """用 IP + 用户名 + 密码连接主机，自动识别并返回资产字段（不写数据库）。
+
+    流程：ssh-keyscan 采集主机公钥并算指纹 → 用临时 known_hosts 严格校验后口令登录 →
+    读取 hostname / os-release / 架构 → 判断 sudo 提权方式（root / 免密 sudo / 口令 sudo）。
+    """
+    paramiko = _paramiko_module()
+    keys, err = scan_host_keys(management_ip, ssh_port)
+    if err:
+        raise HostDiscoveryError(err)
+    fingerprint = fingerprint_of_keyline(keys[0])
+    if not fingerprint:
+        raise HostDiscoveryError("主机公钥格式无法识别")
+
+    kh_dir = config.VAR_DIR / "known_hosts"
+    kh_dir.mkdir(parents=True, exist_ok=True)
+    tmp = kh_dir / f".discover-{secrets.token_hex(6)}.hosts"
+    tmp.write_text("\n".join(keys) + "\n", encoding="utf-8")
+    client = None
+    try:
+        client = _connect_password(paramiko, management_ip, ssh_port, username, password, tmp)
+        code, os_text, _ = _exec_simple(
+            client, "cat /etc/os-release 2>/dev/null || cat /etc/redhat-release 2>/dev/null || true", timeout=15
+        )
+        info = parse_os_info(os_text)
+        _, hout, _ = _exec_simple(client, "hostname 2>/dev/null || true", timeout=10)
+        hostname = next((ln.strip() for ln in hout.splitlines() if ln.strip()), "") or management_ip
+        _, aout, _ = _exec_simple(client, "uname -m 2>/dev/null || true", timeout=10)
+        arch = aout.strip() or "x86_64"
+        _, uid_out, _ = _exec_simple(client, "id -u", timeout=10)
+        uid = uid_out.strip()
+        privilege, sudo_mode = "none", ""
+        if uid != "0":
+            code, _, _ = _exec_simple(client, "sudo -n true 2>/dev/null", timeout=10)
+            if code == 0:
+                privilege, sudo_mode = "sudo", "nopass"
+            else:
+                code, _, _ = _exec_simple(
+                    client, "sudo -S -p '' true 2>/dev/null", stdin_text=password + "\n", timeout=10
+                )
+                if code == 0:
+                    privilege, sudo_mode = "sudo", "password"
+        return {
+            "hostname": hostname,
+            "os_name": info["os_name"],
+            "os_version": info["os_version"] or "unknown",
+            "os_family": info["os_family"],
+            "os_id": info["os_id"],
+            "arch": arch,
+            "privilege": privilege,
+            "sudo_mode": sudo_mode,
+            "fingerprint": fingerprint,
+            "keys": keys,
+            "uid": uid,
+        }
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:  # noqa: BLE001
+                pass
+        tmp.unlink(missing_ok=True)
 
 
 def parse_packages(output: str, requested: list[str]) -> str:
@@ -403,6 +645,9 @@ class SSHExecutor(Executor):
 
     def _run(self, asset: dict, argv: list[str], stdin_text: str | None = None,
              timeout: int | None = None) -> tuple[int, str, str]:
+        # 带口令的资产走 paramiko（支持口令认证与 sudo 口令提权）；旧资产/公钥资产保持系统 ssh。
+        if asset.get("ssh_password"):
+            return self._run_paramiko(asset, argv, stdin_text, timeout)
         cmd = self._ssh_argv(asset) + [self._remote(wrap_privilege(asset.get("privilege"), argv))]
         timeout = timeout or (config.SSH_CONNECT_TIMEOUT + config.SSH_COMMAND_TIMEOUT)
         try:
@@ -422,6 +667,82 @@ class SSHExecutor(Executor):
         except FileNotFoundError:
             return 127, "", f"未找到 ssh 客户端：{config.SSH_BIN}"
         return proc.returncode, proc.stdout, proc.stderr
+
+    def _run_paramiko(self, asset: dict, argv: list[str], stdin_text: str | None = None,
+                      timeout: int | None = None) -> tuple[int, str, str]:
+        """用口令 SSH 通道在目标机执行一条命令（严格校验已登记的主机指纹）。"""
+        try:
+            import paramiko  # type: ignore[import-not-found]
+        except ImportError:
+            return 255, "", "SSH 口令登录需要平台安装 paramiko（pip install paramiko）"
+        password = vault.decrypt(asset.get("ssh_password") or "")
+        if not password:
+            return 255, "", "SSH 凭据缺失：无法解密主机口令，请重新录入主机"
+        kh = self._known_hosts(asset)
+        if not kh.exists() or kh.stat().st_size == 0:
+            return 255, "", "主机指纹未登记：请先测试连接并信任主机指纹"
+        timeout = timeout or (config.SSH_CONNECT_TIMEOUT + config.SSH_COMMAND_TIMEOUT)
+        user = (asset.get("credential_ref") or "root").strip()
+        client = None
+        try:
+            client = _connect_password(
+                paramiko, asset["management_ip"], int(asset.get("ssh_port") or 22), user, password, kh
+            )
+            privilege = (asset.get("privilege") or "none").lower()
+            sudo_mode = (asset.get("sudo_mode") or "").strip()
+            remote_argv = list(argv)
+            send_sudo_pw = False
+            if privilege == "sudo":
+                if sudo_mode == "password":
+                    remote_argv = ["sudo", "-S", "-p", "", "--", *argv]
+                    send_sudo_pw = True
+                else:
+                    remote_argv = ["sudo", "-n", "--", *argv]
+            cmd = self._remote(remote_argv)
+            chan = client.get_transport().open_session(timeout=config.SSH_CONNECT_TIMEOUT)
+            chan.settimeout(0.0)
+            chan.exec_command(cmd)
+            payload = b""
+            if send_sudo_pw:
+                payload += (password + "\n").encode("utf-8")
+            if stdin_text is not None:
+                payload += stdin_text.encode("utf-8")
+            if payload:
+                chan.sendall(payload)
+            chan.shutdown_write()
+            out, err = bytearray(), bytearray()
+            limit = 2 * 1024 * 1024
+            deadline = time.time() + timeout
+            while True:
+                while chan.recv_ready():
+                    chunk = chan.recv(65536)
+                    if len(out) < limit:
+                        out.extend(chunk)
+                while chan.recv_stderr_ready():
+                    chunk = chan.recv_stderr(65536)
+                    if len(err) < limit:
+                        err.extend(chunk)
+                if chan.exit_status_ready() and not chan.recv_ready() and not chan.recv_stderr_ready():
+                    break
+                if time.time() > deadline:
+                    chan.close()
+                    return 124, "", f"命令超时（>{timeout}s）"
+                time.sleep(0.02)
+            status = chan.recv_exit_status()
+            chan.close()
+            return status, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+        except HostDiscoveryError as exc:
+            return 255, "", str(exc)
+        except (socket.timeout, TimeoutError):
+            return 124, "", f"命令超时（>{timeout}s）"
+        except Exception as exc:  # noqa: BLE001 - 底层异常翻译为可读失败原因
+            return 255, "", f"SSH 执行失败：{exc}"
+        finally:
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
     def _has_systemd(self, asset: dict, cache: dict | None = None) -> bool:
         """目标机是否由 systemd 管理（CentOS 6 等 SysV 主机没有 systemctl）。"""
@@ -465,6 +786,9 @@ class SSHExecutor(Executor):
 
     def _fail_reason(self, code: int, err: str) -> str:
         err = (err or "").strip().splitlines()[-1] if err.strip() else ""
+        # 口令通道（paramiko）返回的已经是翻译后的中文原因，直接透传
+        if err.startswith(("SSH ", "主机指纹", "无法采集", "未采集", "命令超时", "读取主机指纹")):
+            return err
         if code == 255:
             low = (err or "").lower()
             if "permission denied" in low:

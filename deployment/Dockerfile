@@ -1,9 +1,9 @@
 # CHSM 运行时镜像
 #
 # 关键取舍：
-# 1. 用 slim 基础镜像 + 只用标准库，不装任何 Python 第三方包（见 docs/adr/0002），
-#    因此镜像小、无依赖地狱、离线可复制。
-# 2. 装 openssh-client 是给 SSHExecutor 用的——平台不自己实现加密，直接调用系统 ssh，
+# 1. 用 slim 基础镜像；主程序仅依赖 Python 标准库。只有「IP + 用户名 + 密码」口令登录
+#    需要 paramiko（公钥通道仍走系统 ssh 客户端），因此镜像里额外装 paramiko。
+# 2. 装 openssh-client 是给 SSHExecutor 用的——平台不自己实现 SSH 传输，优先调用系统 ssh，
 #    这样指纹校验、算法策略、代理跳转都能继承现网既有配置。
 # 3. 以非 root 运行，且 /app 只读挂载由 compose 控制；可写目录只有 /app/var。
 FROM python:3.12-slim AS base
@@ -17,6 +17,7 @@ ENV PYTHONUNBUFFERED=1 \
 RUN apt-get update \
  && apt-get install -y --no-install-recommends openssh-client ca-certificates tzdata \
  && rm -rf /var/lib/apt/lists/* \
+ && pip install --no-cache-dir paramiko \
  && groupadd -g 10001 chsm \
  && useradd -u 10001 -g chsm -d /app -s /sbin/nologin chsm
 

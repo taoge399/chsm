@@ -427,6 +427,16 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
             "UPDATE users SET role='admin', disabled=0 WHERE username='admin'",
         ],
     ),
+    (
+        8,
+        [
+            # 新增主机只需提供 IP / SSH 用户名 / 密码：口令经 core.vault 加密后落在
+            # ssh_password（空串/旧资产表示走系统公钥，不存口令）；提权方式由探测结果写入
+            # privilege + sudo_mode（'' | 'nopass' | 'password'）。
+            "ALTER TABLE assets ADD COLUMN ssh_password TEXT",
+            "ALTER TABLE assets ADD COLUMN sudo_mode TEXT NOT NULL DEFAULT ''",
+        ],
+    ),
 ]
 
 

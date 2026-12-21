@@ -126,13 +126,17 @@ docker compose logs -f chsm
 
 ## 4. 纳管第一批主机
 
-1. 登录 → 资产管理 → 新增主机，或"批量导入"上传 CSV（模板见导入抽屉里的示例）。
-2. 点"测试连接"确认可达；`CHSM_EXECUTOR=ssh` 时首次连接需要**登记主机指纹**（平台不会自动信任）。
-3. **认证只走公钥**：平台不保存主机口令，执行器用 `BatchMode=yes`，私钥放在运行平台的账号下
-   （`~/.ssh/id_ed25519` 或 ssh-agent，也可在 `~/.ssh/config` 里为该主机指定 `IdentityFile`）。
-   验证：`ssh -o BatchMode=yes <user>@<ip> 'id'` 能免密执行，才说明平台能用上这把钥匙。
+1. 登录 → 主机管理 → 新增主机，**只需填写「管理 IP + SSH 用户名 + 密码」**（SSH 端口默认 22）：
+   平台会自动连接主机读取主机名、操作系统名称/版本、系统族、架构，并判断提权方式（root / 免密 sudo / 口令 sudo）；
+   环境默认「初始交付」。确认主机指纹后即完成纳管。也可用"批量导入"上传 CSV。
+2. **口令登录**：需要平台运行环境安装 `paramiko`（`pip install paramiko`，Docker 镜像已内置）。
+   主机口令用 `var/.vault-key` 加密后存入数据库，接口不回显；请妥善保管该密钥文件并与数据库分开备份。
+3. **公钥方式（可选）**：旧资产或未录入口令的主机仍走系统 ssh（`BatchMode=yes`），私钥放在运行平台的账号下
+   （`~/.ssh/id_ed25519` 或 ssh-agent，也可在 `~/.ssh/config` 里为该主机指定 `IdentityFile`）；
+   通过 CSV 导入填写 `credential_ref` 为登录用户名即可。验证：`ssh -o BatchMode=yes <user>@<ip> 'id'`。
 4. **提权**：普通账号读不到 `/etc/shadow`、`sshd -T` 返回 Permission denied、写不了配置。
-   资产里的「提权方式」选 `sudo`，目标机需为该账号配置 **NOPASSWD**（平台无 TTY，`sudo -n` 拿不到口令）：
+   口令登录时系统会自动探测：root 直接不提权；有 NOPASSWD 用 `sudo -n`；否则尝试 `sudo -S` 用同一口令提权。
+   公钥方式则需在目标机为该账号配置 NOPASSWD（`sudo -n` 拿不到口令）：
 
    ```bash
    # 目标机上执行（一条独立文件，撤销只需删它）
@@ -141,9 +145,6 @@ docker compose logs -f chsm
    # 验证
    ssh -o BatchMode=yes deploy@<ip> 'sudo -n true && echo ok'
    ```
-
-   没配 NOPASSWD 时不要选 sudo：命令会以"远端 sudo 需要口令"失败，这是预期行为，
-   不会挂住任务，也不会静默降级成不提权。
 5. 建交付单前建议先跑"仅检查"蓝图（`bp-check-linux`），确认体检结果与主机实际情况对得上——
    如果对不上，说明读状态的命令在这个发行版上不适用，先修执行器再谈修复。
 6. **兼容性结论**：新发行版默认 `pending`，此时只允许"仅检查"蓝图。实机核对通过后，
