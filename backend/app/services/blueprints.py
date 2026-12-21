@@ -94,7 +94,11 @@ def supports(bp: dict, asset: dict) -> bool:
 
 
 def recommend(asset: dict) -> str:
-    """按兼容性与环境给出默认蓝图，一线人员只需要确认。"""
+    """按兼容性与环境给出默认蓝图，一线人员只需要确认。
+
+    自研基线蓝图只有三套（L1 基础合规 / L2 生产加固 / 只读核查），部署形态
+    不影响蓝图选择：生产与预生产用 L2，测试与初始交付用 L1。
+    """
     if asset.get("compat") != "verified":
         return "bp-check-linux"
     if asset.get("environment") in ("production", "staging"):
@@ -138,6 +142,14 @@ def public_bp(bp: dict) -> dict[str, Any]:
         error = None
     except ApiError as exc:
         rule_meta, error = [], exc.message
+    pack_version = bp.get("rules_pack") or ""
+    catalog = engine.pack_catalog(pack_version) if pack_version and error is None else {}
+    aligned = []
+    for ref in bp.get("aligned_standards") or []:
+        sid, _, clause = str(ref).partition("#")
+        std = catalog.get(sid)
+        name = (std or {}).get("short") or (std or {}).get("name") or sid
+        aligned.append({"id": sid, "name": name, "full": (std or {}).get("name") or sid, "clause": clause})
     return {
         "blueprint_id": bp["blueprint_id"],
         "name": bp["name"],
@@ -146,6 +158,9 @@ def public_bp(bp: dict) -> dict[str, Any]:
         "summary": bp.get("summary", ""),
         "applies_to": bp.get("applies_to", []),
         "rules_pack": bp.get("rules_pack"),
+        "aligned_standards": aligned,
+        "standards_catalog": [{"id": s["id"], "name": s.get("name"), "short": s.get("short") or s.get("name")}
+                              for s in catalog.values()],
         "check_only": bool(bp.get("check_only")),
         "rule_count": len(bp["rule_codes"]),
         "rules": rule_meta,

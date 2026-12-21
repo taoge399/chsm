@@ -38,6 +38,31 @@ def _mode_to_action(mode: str) -> str:
     return mode if mode in ACTION_LABEL else "check"
 
 
+def _downgrade_unfixable(finding: dict, action: str, rem: dict,
+                         rule: dict | None = None, host: dict | None = None) -> tuple[str, str]:
+    """把「选了也必然失败 / 会切断管理通道」的修复降级为人工处理，返回 (动作, 附加说明)。
+
+    典型场景一：目标机没装 auditd / rsyslog（service_state=not-found）却要求启用服务。
+    执行器会明确拒绝（不假装成功），但若一键修复把它算进可自动项，执行失败会触发
+    整机回滚，把其余本来能修的项也一起退回去。这类项应在计划阶段就标成人工处理。
+
+    典型场景二：平台本身用 root 账号接入，却要下发 PermitRootLogin no——生效后
+    连回滚用的 SSH 连接都建不起来，机器会被直接锁死，绝不能进入一键修复。
+    """
+    if action in ("auto", "confirm"):
+        if (finding.get("value") in ("not-found", "not-installed")
+                and rem.get("action") in ("enable_service", "enable_firewall")):
+            return "manual", "目标机未安装该服务，需先安装对应软件包后再启用。"
+        check = (rule or {}).get("check") or {}
+        if (rem.get("action") == "set_sshd"
+                and str(check.get("key", "")).lower() == "permitrootlogin"
+                and str(rem.get("value", "")).strip().lower() == "no"
+                and str((host or {}).get("credential_ref") or "").strip().lower() == "root"):
+            return "manual", ("当前接入账号为 root，下发 PermitRootLogin no 会切断管理通道；"
+                              "请先配置可 sudo 的非 root 账号，再禁用 root 登录。")
+    return action, ""
+
+
 def rules_for_asset(rules: list[dict], os_family: str) -> list[dict]:
     """只保留适用于该系统族的规则。
 
@@ -84,9 +109,12 @@ def precheck(order: dict, actor: str) -> dict:
         # 只对适用于该系统族的规则做检查与判定：Firewalld 只属于 RHEL 系，
         # 在 Ubuntu 上既读不到也不该去启（否则一键修复会因未安装 firewalld 整机回滚）。
         host_rules = rules_for_asset(rules, row["os_family"])
+        if not host_rules:
+            # 一条适用规则都没有时不能当"全部通过"：那是规则包覆盖缺口，必须拦下来说清楚
+            blockers.append(f"规则包 {pack_version} 中没有适用于 {row['os_family']} 系统族的规则")
         states: dict[str, str] = {}
         findings: list[dict] = []
-        if probe.reachable:
+        if probe.reachable and host_rules:
             read = ex.read_states(dict(row), host_rules)
             states = read.values
             for rule in host_rules:
@@ -97,6 +125,8 @@ def precheck(order: dict, actor: str) -> dict:
                     item["current"] = "读取失败：" + read.errors[rule["code"]]
                 findings.append(item)
             assets_svc.refresh_compliance(row["id"], pack_version, findings, scan_ref)
+            db.update("assets", "id", row["id"], {"status": "online", "updated_at": db.utcnow()})
+        elif probe.reachable:
             db.update("assets", "id", row["id"], {"status": "online", "updated_at": db.utcnow()})
         else:
             db.update("assets", "id", row["id"], {"status": "offline", "updated_at": db.utcnow()})
@@ -109,6 +139,7 @@ def precheck(order: dict, actor: str) -> dict:
                 "management_ip": row["management_ip"],
                 "os": f"{row['os_name']} {row['os_version']} ({row['arch']})",
                 "os_family": row["os_family"],
+                "credential_ref": row["credential_ref"],
                 "environment": row["environment"],
                 "environment_label": policy.ENV_LABEL.get(row["environment"], row["environment"]),
                 "compat": row["compat"],
@@ -166,7 +197,9 @@ def precheck(order: dict, actor: str) -> dict:
 
 
 def latest_precheck(order_id: str) -> dict | None:
-    row = db.query_one("SELECT payload FROM prechecks WHERE order_id=? ORDER BY created_at DESC LIMIT 1", (order_id,))
+    row = db.query_one(
+        "SELECT payload FROM prechecks WHERE order_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1", (order_id,)
+    )
     return db.dec(row["payload"]) if row else None
 
 
@@ -192,6 +225,7 @@ def build_plan(order: dict, actor: str) -> dict:
 
     bp = bp_svc.get(order["blueprint_id"])
     rules = {r["code"]: r for r in bp_svc.resolve_rules(bp, pre["rules_pack_version"])}
+    catalog = engine.pack_catalog(pre["rules_pack_version"])
     hosts: list[dict] = []
     stats = {"hosts": 0, "changes": 0, "automated": 0, "manual": 0, "check_only": 0,
              "forbidden": 0, "compliant": 0, "restart": 0}
@@ -208,6 +242,7 @@ def build_plan(order: dict, actor: str) -> dict:
             rule = rules.get(finding["code"], {})
             rem = rule.get("remediate") or {}
             mode = finding["mode"]
+            note_extra = ""
             if finding["status"] == "compliant":
                 action = "compliant"
                 stats["compliant"] += 1
@@ -227,6 +262,7 @@ def build_plan(order: dict, actor: str) -> dict:
                     stats["check_only"] += 1
             else:
                 action = _mode_to_action(mode)
+                action, note_extra = _downgrade_unfixable(finding, action, rem, rule, host)
                 if action in ("auto", "confirm"):
                     stats["changes"] += 1
                     stats["automated"] += 1
@@ -256,7 +292,9 @@ def build_plan(order: dict, actor: str) -> dict:
                     "action_label": ACTION_LABEL.get(action, action),
                     "requires_restart": finding["requires_restart"],
                     "rollback": finding["rollback"],
-                    "note": finding["note"],
+                    "note": (finding["note"] + (" " + note_extra if note_extra else "")).strip(),
+                    "standards": engine.format_standards(finding.get("standards"), catalog),
+                    "rationale": finding.get("rationale") or "",
                     "skipped": False,
                 }
             )
@@ -290,6 +328,7 @@ def build_plan(order: dict, actor: str) -> dict:
         "environment": order["environment"],
         "environment_label": env_policy["label"],
         "executor": pre["executor"],
+        "simulated": bool(pre.get("simulated")),
         "risk_level": risk_level,
         "risk_label": SEV_LABEL.get(risk_level, risk_level),
         "concurrency_limit": env_policy["max_concurrency"],
@@ -323,6 +362,8 @@ def plan_digest(plan: dict) -> str:
     body = {
         "plan_id": plan["plan_id"],
         "blueprint": [plan["blueprint_id"], plan["blueprint_version"], plan["rules_pack_version"]],
+        # 执行通道与仿真标记也冻结进指纹：同一份计划不能在另一个通道上被执行/复现
+        "executor": [plan.get("executor"), bool(plan.get("simulated"))],
         "hosts": [
             [h["asset_id"], h["status"],
              [[i["code"], i["expect"], i["action"], bool(i["skipped"])] for i in h["items"]]]
@@ -340,41 +381,10 @@ def get_plan(plan_id: str) -> dict:
 
 
 def latest_plan(order_id: str) -> dict | None:
-    row = db.query_one("SELECT payload FROM plans WHERE order_id=? ORDER BY created_at DESC LIMIT 1", (order_id,))
-    return db.dec(row["payload"]) if row else None
-
-
-def toggle_item(order_id: str, asset_id: str, code: str, skipped: bool, actor: str) -> dict:
-    row = db.query_one("SELECT * FROM plans WHERE order_id=? ORDER BY created_at DESC LIMIT 1", (order_id,))
-    if not row:
-        raise ApiError(E_NOT_FOUND, "还没有变更计划", 404)
-    if row["consumed_at"]:
-        raise ApiError(E_CONFLICT, "计划已执行过，不能再修改", 409, hint="请重新体检并生成新计划")
-    plan = db.dec(row["payload"])
-    target = None
-    for host in plan["hosts"]:
-        if host["asset_id"] != asset_id:
-            continue
-        for item in host["items"]:
-            if item["code"] == code:
-                if item["action"] not in ("auto", "confirm"):
-                    raise ApiError(E_CONFLICT, f"「{item['name']}」不是可执行的变更项，无法跳过", 409)
-                item["skipped"] = bool(skipped)
-                target = item
-    if target is None:
-        raise ApiError(E_NOT_FOUND, "计划中找不到该变更项", 404)
-    plan["digest"] = plan_digest(plan)
-    plan["stats"]["changes"] = sum(
-        1 for h in plan["hosts"] for i in h["items"] if i["action"] in ("auto", "confirm") and not i["skipped"]
+    row = db.query_one(
+        "SELECT payload FROM plans WHERE order_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1", (order_id,)
     )
-    db.execute("UPDATE plans SET digest=?, payload=?, stats=? WHERE id=?",
-               (plan["digest"], json.dumps(plan, ensure_ascii=False),
-                json.dumps(plan["stats"], ensure_ascii=False), plan["plan_id"]))
-    from ..core import audit
-
-    audit.audit(actor, "plan.item_toggled", plan["plan_id"],
-                detail={"asset": asset_id, "code": code, "skipped": bool(skipped), "new_digest": plan["digest"]})
-    return plan
+    return db.dec(row["payload"]) if row else None
 
 
 def _order_assets(order: dict) -> list[str]:

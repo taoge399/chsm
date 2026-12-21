@@ -24,14 +24,22 @@ def version_info() -> dict:
         pack = bp_svc.rule_pack_status()
     except Exception as exc:  # noqa: BLE001
         pack = {"error": str(exc)}
-    patches = []
+    standards = []
+    try:
+        active = pack.get("active") if isinstance(pack, dict) else None
+        if active:
+            standards = [{"id": s["id"], "name": s.get("short") or s.get("name")}
+                         for s in engine.pack_catalog(active).values()]
+    except Exception:  # noqa: BLE001
+        standards = []
     return {
         "platform": info,
         "schema_version": db.schema_version(),
         "executor": {"mode": get_executor().name, "simulated": get_executor().simulated},
         "rules_pack": pack,
+        "standards": standards,
         "mode": {"demo": config.DEMO, "cookie_secure": config.COOKIE_SECURE},
-        "db_path": str(config.DB_PATH),
+        # 匿名可访问的接口不返回服务器绝对路径（db_path 等属内部信息）
     }
 
 
@@ -174,7 +182,7 @@ def dashboard() -> dict:
         "assets": {
             "total": total,
             "by_environment": [{"key": k, "label": policy.ENV_LABEL.get(k, k), "count": v} for k, v in sorted(env_count.items())],
-            "by_provider": [{"key": k, "label": policy.PROVIDER_LABEL.get(k, k), "count": v} for k, v in sorted(provider_count.items())],
+            "by_provider": [{"key": k, "label": policy.DEPLOY_LABEL.get(k, k), "count": v} for k, v in sorted(provider_count.items())],
             "by_os": [{"key": k, "count": v} for k, v in sorted(os_count.items(), key=lambda x: -x[1])],
             "online": sum(1 for a in assets if a["status"] == "online"),
             "offline": sum(1 for a in assets if a["status"] == "offline"),

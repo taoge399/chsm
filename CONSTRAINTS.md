@@ -45,7 +45,7 @@ Last reviewed: 2026-12-15（`slim` 分支：去掉补丁体系与审批后同步
 | 缺口 | 现状 | 影响 |
 |---|---|---|
 | 静态检查无工具链 | 零第三方依赖策略下未引入 tsc/mypy/ruff/gitleaks/osv-scanner/semgrep | 依赖人工评审；`docs/adr/0002` 记录取舍 |
-| SSH 执行器仅验证过一个发行版 | 已在 Ubuntu 26.04 / OpenSSH 10.2 实机跑通体检→下发→复验→失败回滚；麒麟 V10 / openEuler / CentOS 7、`dnf` 装包、SELinux 开启场景未验证 | 这些发行版首次进场仍须逐机核对 `task_steps`（`docs/08` §4） |
+| SSH 执行器仅在七台次真机上验证过四个系统族 | 已在 Ubuntu 26.04 / 22.04、CentOS Linux 8、CentOS 6.8（OpenSSH 5.3 / SysV / 无 os-release）、CTyunOS 4 25.07、openEuler 22.03、openSUSE Leap 16.0 实机跑通体检→下发→复验→失败回滚；`apt-get` 装包已实测，`dnf` / `zypper` 装包、麒麟 V10 / CentOS 7、SELinux 开启场景未验证 | 这些发行版首次进场仍须逐机核对 `task_steps`（`docs/08` §4） |
 | 审计与任务明细无自动归档 | 表长期增长，保留期未定 | 长期运行需人工归档 |
 | `degraded_readonly` 恢复出口未实现 | 仅有备份恢复路径 | 数据库级损坏时只能整体恢复 |
 | 历史表残留 | `approvals`、`applied_patches` 表及审批列仍在迁移里，代码不再读写 | 无功能影响，仅为迁移兼容 |

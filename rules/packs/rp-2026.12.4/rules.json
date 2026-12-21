@@ -1,0 +1,2746 @@
+{
+  "pack_version": "rp-2026.12.4",
+  "schema_version": 1,
+  "released_at": "2026-12-21",
+  "notes": "自研主机安全基线 CHSM-HSB v1.0（L1 基础合规 25 条 / L2 生产加固 61 条），每条规则同时映射等保2.0三级、CIS Linux Benchmark 章节与 ISO/IEC 27001:2022 Annex A 控制项（近似映射）。",
+  "standards": [
+    {
+      "id": "chsm-hsb",
+      "name": "CHSM 主机安全基线 CHSM-HSB v1.0（CHSM Host Security Baseline）",
+      "short": "CHSM-HSB",
+      "version": "1.0",
+      "levels": [
+        {
+          "id": "L1",
+          "name": "基础合规级",
+          "short": "L1 基础合规"
+        },
+        {
+          "id": "L2",
+          "name": "生产加固级",
+          "short": "L2 生产加固"
+        }
+      ]
+    },
+    {
+      "id": "djbh-2-l3",
+      "name": "网络安全等级保护基本要求 三级（GB/T 22239-2019）安全计算环境",
+      "short": "等保2.0三级"
+    },
+    {
+      "id": "cis-linux",
+      "name": "CIS Linux Benchmark（RHEL / Ubuntu 发行版基准）",
+      "short": "CIS Linux"
+    },
+    {
+      "id": "iso27001-2022",
+      "name": "ISO/IEC 27001:2022 信息安全管理体系 Annex A 控制项（参考映射）",
+      "short": "ISO 27001"
+    }
+  ],
+  "rules": [
+    {
+      "code": "SYS-001",
+      "name": "时区与时间同步",
+      "category": "system",
+      "category_label": "系统信息",
+      "severity": "low",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "时间不一致会导致日志无法对齐、证书校验失败、审计追溯失真。",
+      "check": {
+        "kind": "timezone",
+        "key": "Timezone",
+        "expect": "Asia/Shanghai",
+        "display": "时区 {value}",
+        "target_display": "时区 Asia/Shanghai"
+      },
+      "remediate": {
+        "action": "set_timezone",
+        "value": "Asia/Shanghai",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "只改系统时区，不改变业务进程的本地时间计算方式。"
+      },
+      "sim": {
+        "good": "Asia/Shanghai",
+        "bad": [
+          "Etc/UTC",
+          "UTC"
+        ],
+        "weight": 45
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "cis-linux#1",
+        "iso27001-2022#A.8.17"
+      ]
+    },
+    {
+      "code": "SYS-002",
+      "name": "时间同步服务开机自启",
+      "category": "system",
+      "category_label": "系统信息",
+      "severity": "low",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "chronyd 未启用时，主机重启后时间会漂移，影响证书校验与日志对齐。",
+      "check": {
+        "kind": "service_state",
+        "key": "chronyd",
+        "expect": "enabled",
+        "display": "chronyd 开机自启：{value}",
+        "target_display": "chronyd 已启用"
+      },
+      "remediate": {
+        "action": "enable_service",
+        "value": "enabled",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "平台先读取当前状态再决定动作；若目标机使用 systemd-timesyncd，请登记豁免或改规则。"
+      },
+      "sim": {
+        "good": "enabled",
+        "bad": [
+          "disabled",
+          "static"
+        ],
+        "weight": 40
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "cis-linux#2",
+        "iso27001-2022#A.8.17"
+      ]
+    },
+    {
+      "code": "ACCT-001",
+      "name": "UID 0 账户唯一",
+      "category": "account",
+      "category_label": "账户与口令",
+      "severity": "high",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "除 root 外的 UID 0 账户等价于超级用户，通常是后门或误配。",
+      "check": {
+        "kind": "account_check",
+        "key": "uid0_unique",
+        "expect": "root",
+        "display": "UID 0 账户：{value}",
+        "target_display": "仅 root"
+      },
+      "remediate": null,
+      "sim": {
+        "good": "root",
+        "bad": [
+          "root,svc_legacy",
+          "root,admin2"
+        ],
+        "weight": 22
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.1",
+        "cis-linux#5",
+        "iso27001-2022#A.5.18",
+        "iso27001-2022#A.8.2"
+      ]
+    },
+    {
+      "code": "ACCT-002",
+      "name": "无空口令账户",
+      "category": "account",
+      "category_label": "账户与口令",
+      "severity": "critical",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "空口令账户可被直接登录，属于最高风险项。",
+      "check": {
+        "kind": "account_check",
+        "key": "empty_password",
+        "expect": "none",
+        "display": "空口令账户：{value}",
+        "target_display": "无空口令账户"
+      },
+      "remediate": null,
+      "sim": {
+        "good": "none",
+        "bad": [
+          "svc_legacy",
+          "test01"
+        ],
+        "weight": 18
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.1",
+        "cis-linux#5",
+        "iso27001-2022#A.5.17",
+        "iso27001-2022#A.8.5"
+      ]
+    },
+    {
+      "code": "ACCT-003",
+      "name": "/etc/passwd 权限",
+      "category": "account",
+      "category_label": "账户与口令",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "/etc/passwd 权限过宽会让普通用户篡改账户信息。",
+      "check": {
+        "kind": "file_permission",
+        "key": "/etc/passwd",
+        "expect": "644",
+        "op": "eq",
+        "display": "/etc/passwd 权限 {value}",
+        "target_display": "/etc/passwd 权限 644"
+      },
+      "remediate": {
+        "action": "set_file_mode",
+        "value": "644",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "改权限不影响已有会话；回滚按原权限恢复。"
+      },
+      "sim": {
+        "good": "644",
+        "bad": [
+          "666",
+          "664",
+          "600"
+        ],
+        "weight": 22
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.2",
+        "cis-linux#5",
+        "iso27001-2022#A.5.15"
+      ]
+    },
+    {
+      "code": "ACCT-004",
+      "name": "/etc/shadow 权限",
+      "category": "account",
+      "category_label": "账户与口令",
+      "severity": "high",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "/etc/shadow 保存口令哈希，权限不得向其他用户或组开放（标准为 640 root:shadow 或更严格）。",
+      "check": {
+        "kind": "file_permission",
+        "key": "/etc/shadow",
+        "expect": "640",
+        "op": "no_more",
+        "display": "/etc/shadow 权限 {value}",
+        "target_display": "/etc/shadow 权限不宽于 640"
+      },
+      "remediate": {
+        "action": "set_file_mode",
+        "value": "600",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "仅属主可读；修正后请确认 /etc/shadow 属主为 root、属组为 root 或 shadow。"
+      },
+      "sim": {
+        "good": "640",
+        "bad": [
+          "644",
+          "666",
+          "650"
+        ],
+        "weight": 26
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.2",
+        "cis-linux#5",
+        "iso27001-2022#A.5.15",
+        "iso27001-2022#A.5.17"
+      ]
+    },
+    {
+      "code": "ACCT-005",
+      "name": "/etc/group 权限",
+      "category": "account",
+      "category_label": "账户与口令",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "/etc/group 权限过宽可被篡改，用于把账号加入特权组。",
+      "check": {
+        "kind": "file_permission",
+        "key": "/etc/group",
+        "expect": "644",
+        "op": "eq",
+        "display": "/etc/group 权限 {value}",
+        "target_display": "/etc/group 权限 644"
+      },
+      "remediate": {
+        "action": "set_file_mode",
+        "value": "644",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "回滚按原权限恢复。"
+      },
+      "sim": {
+        "good": "644",
+        "bad": [
+          "666",
+          "664"
+        ],
+        "weight": 20
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.2",
+        "cis-linux#5",
+        "iso27001-2022#A.5.15"
+      ]
+    },
+    {
+      "code": "ACCT-006",
+      "name": "/etc/gshadow 权限",
+      "category": "account",
+      "category_label": "账户与口令",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "/etc/gshadow 保存组口令与管理信息，权限不得宽于 640。",
+      "check": {
+        "kind": "file_permission",
+        "key": "/etc/gshadow",
+        "expect": "640",
+        "op": "no_more",
+        "display": "/etc/gshadow 权限 {value}",
+        "target_display": "/etc/gshadow 权限不宽于 640"
+      },
+      "remediate": {
+        "action": "set_file_mode",
+        "value": "600",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "修正后属主为 root、属组为 root 或 shadow。"
+      },
+      "sim": {
+        "good": "640",
+        "bad": [
+          "644",
+          "666"
+        ],
+        "weight": 20
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.2",
+        "cis-linux#5",
+        "iso27001-2022#A.5.15",
+        "iso27001-2022#A.5.17"
+      ]
+    },
+    {
+      "code": "ACCT-007",
+      "name": "GID 0 账户唯一",
+      "category": "account",
+      "category_label": "账户与口令",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "除 root 外拥有 GID 0 的账户同样属于特权组，应清理。",
+      "check": {
+        "kind": "account_check",
+        "key": "gid0_unique",
+        "expect": "root",
+        "display": "GID 0 账户：{value}",
+        "target_display": "仅 root"
+      },
+      "remediate": null,
+      "sim": {
+        "good": "root",
+        "bad": [
+          "root,ops2",
+          "root,app"
+        ],
+        "weight": 18
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.1",
+        "cis-linux#5",
+        "iso27001-2022#A.5.18",
+        "iso27001-2022#A.8.2"
+      ]
+    },
+    {
+      "code": "ACCT-008",
+      "name": "系统账户禁止登录 shell",
+      "category": "account",
+      "category_label": "账户与口令",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "系统内置账户（UID<1000）应使用 nologin/false，避免被用于交互登录或提权。",
+      "check": {
+        "kind": "account_check",
+        "key": "system_shell",
+        "expect": "none",
+        "display": "可登录的系统账户：{value}",
+        "target_display": "系统账户均不可登录"
+      },
+      "remediate": null,
+      "sim": {
+        "good": "none",
+        "bad": [
+          "games,ftp",
+          "daemon"
+        ],
+        "weight": 22
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.1",
+        "cis-linux#5",
+        "iso27001-2022#A.5.18"
+      ]
+    },
+    {
+      "code": "ACCT-009",
+      "name": "口令最长有效期",
+      "category": "account",
+      "category_label": "账户与口令",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "口令长期不更换会放大泄露后的影响面；业界通用基线通常要求不超过 90 天。",
+      "check": {
+        "kind": "config_value",
+        "key": "/etc/login.defs",
+        "param": "PASS_MAX_DAYS",
+        "expect": "90",
+        "op": "le",
+        "display": "PASS_MAX_DAYS = {value}",
+        "target_display": "PASS_MAX_DAYS ≤ 90"
+      },
+      "remediate": {
+        "action": "set_config",
+        "value": "90",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "修改 /etc/login.defs 只影响新建用户与后续 chage 行为；存量账号请执行 chage -M 90 逐一收紧。",
+        "sep": "space"
+      },
+      "sim": {
+        "good": "90",
+        "bad": [
+          "99999",
+          "0",
+          "180"
+        ],
+        "weight": 42
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.1",
+        "cis-linux#5",
+        "iso27001-2022#A.5.17"
+      ]
+    },
+    {
+      "code": "ACCT-010",
+      "name": "口令最短修改间隔",
+      "category": "account",
+      "category_label": "账户与口令",
+      "severity": "low",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "允许立即反复改口令会绕过口令历史策略。",
+      "check": {
+        "kind": "config_value",
+        "key": "/etc/login.defs",
+        "param": "PASS_MIN_DAYS",
+        "expect": "1",
+        "op": "ge",
+        "display": "PASS_MIN_DAYS = {value}",
+        "target_display": "PASS_MIN_DAYS ≥ 1"
+      },
+      "remediate": {
+        "action": "set_config",
+        "value": "1",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "与口令历史配合使用；存量账号需执行 chage -m 1。",
+        "sep": "space"
+      },
+      "sim": {
+        "good": "1",
+        "bad": [
+          "0",
+          "-1"
+        ],
+        "weight": 26
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "cis-linux#5",
+        "iso27001-2022#A.5.17"
+      ]
+    },
+    {
+      "code": "ACCT-011",
+      "name": "口令最短长度",
+      "category": "account",
+      "category_label": "账户与口令",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "过短口令易被暴力破解；等保三级与行业通用基线一般要求至少 8 位。",
+      "check": {
+        "kind": "config_value",
+        "key": "/etc/security/pwquality.conf",
+        "param": "minlen",
+        "expect": "8",
+        "op": "ge",
+        "display": "pwquality minlen = {value}",
+        "target_display": "pwquality minlen ≥ 8"
+      },
+      "remediate": {
+        "action": "set_config",
+        "value": "8",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "需要目标机安装 libpwquality / libpam-pwquality 且 PAM 已引用 pam_pwquality.so；若文件不存在会新建。修改后仅对新设口令生效。",
+        "sep": "equals"
+      },
+      "sim": {
+        "good": "8",
+        "bad": [
+          "5",
+          "6",
+          "missing"
+        ],
+        "weight": 38
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.1",
+        "cis-linux#5",
+        "iso27001-2022#A.5.17"
+      ]
+    },
+    {
+      "code": "ACCT-012",
+      "name": "口令复杂度要求",
+      "category": "account",
+      "category_label": "账户与口令",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "单一字符类型的口令熵不足，通用基线通常要求大写/小写/数字/符号四类中至少三类，等保三级要求更严。",
+      "check": {
+        "kind": "config_value",
+        "key": "/etc/security/pwquality.conf",
+        "param": "minclass",
+        "expect": "4",
+        "op": "ge",
+        "display": "pwquality minclass = {value}",
+        "target_display": "pwquality minclass ≥ 4（或按合同调整为 3）"
+      },
+      "remediate": {
+        "action": "set_config",
+        "value": "4",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "需要 libpwquality / libpam-pwquality 生效；minclass=4 表示四类字符均需包含，如客户合同允许三类可在蓝图 overrides 调整 expect。",
+        "sep": "equals"
+      },
+      "sim": {
+        "good": "4",
+        "bad": [
+          "2",
+          "3",
+          "0"
+        ],
+        "weight": 32
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.1",
+        "cis-linux#5",
+        "iso27001-2022#A.5.17"
+      ]
+    },
+    {
+      "code": "ACCT-013",
+      "name": "root 口令哈希算法",
+      "category": "account",
+      "category_label": "账户与口令",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "MD5/SHA-256 已不推荐用于口令存储，应使用 SHA-512（$6$）或 yescrypt（$y$）。",
+      "check": {
+        "kind": "account_check",
+        "key": "root_hash_algo",
+        "expect": "sha512,yescrypt",
+        "op": "in",
+        "display": "root 口令哈希算法：{value}",
+        "target_display": "sha512 或 yescrypt"
+      },
+      "remediate": null,
+      "sim": {
+        "good": "sha512",
+        "bad": [
+          "md5",
+          "sha256",
+          "locked"
+        ],
+        "weight": 18
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.1",
+        "cis-linux#5",
+        "iso27001-2022#A.5.17",
+        "iso27001-2022#A.8.24"
+      ]
+    },
+    {
+      "code": "SSH-001",
+      "name": "禁止 root 直接登录",
+      "category": "ssh",
+      "category_label": "SSH 配置",
+      "severity": "high",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "root 直接登录放大了口令爆破与密钥泄露的影响面。",
+      "check": {
+        "kind": "sshd_config",
+        "key": "PermitRootLogin",
+        "expect": "no",
+        "display": "PermitRootLogin {value}",
+        "target_display": "PermitRootLogin no"
+      },
+      "remediate": {
+        "action": "set_sshd",
+        "value": "no",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "变更前备份 sshd_config；写入后先 sshd -t / sshd -T 校验，通过才 reload。请确认存在可用的普通运维账号与 sudo。"
+      },
+      "sim": {
+        "good": "no",
+        "bad": [
+          "yes",
+          "prohibit-password"
+        ],
+        "weight": 58
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.2",
+        "cis-linux#5",
+        "iso27001-2022#A.8.2",
+        "iso27001-2022#A.8.5"
+      ]
+    },
+    {
+      "code": "SSH-002",
+      "name": "禁用口令认证（仅密钥）",
+      "category": "ssh",
+      "category_label": "SSH 配置",
+      "severity": "high",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "口令认证是暴力破解的主要入口。",
+      "check": {
+        "kind": "sshd_config",
+        "key": "PasswordAuthentication",
+        "expect": "no",
+        "display": "PasswordAuthentication {value}",
+        "target_display": "PasswordAuthentication no"
+      },
+      "remediate": {
+        "action": "set_sshd",
+        "value": "no",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "高危断连点：执行前必须确认至少一把可用公钥已就位，且存在带外控制台（VNC/串口）。"
+      },
+      "sim": {
+        "good": "no",
+        "bad": [
+          "yes"
+        ],
+        "weight": 62
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.1",
+        "cis-linux#5",
+        "iso27001-2022#A.8.5"
+      ]
+    },
+    {
+      "code": "SSH-003",
+      "name": "SSH 空闲会话超时",
+      "category": "ssh",
+      "category_label": "SSH 配置",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "长期挂起的会话容易被旁人接管；ClientAliveInterval 建议不超过 300 秒。",
+      "check": {
+        "kind": "sshd_config",
+        "key": "ClientAliveInterval",
+        "expect": "300",
+        "op": "le",
+        "display": "ClientAliveInterval {value}",
+        "target_display": "ClientAliveInterval ≤ 300"
+      },
+      "remediate": {
+        "action": "set_sshd",
+        "value": "300",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "仅影响空闲会话回收，不改变认证方式。"
+      },
+      "sim": {
+        "good": "300",
+        "bad": [
+          "0",
+          "unset",
+          "600"
+        ],
+        "weight": 48
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "cis-linux#5",
+        "iso27001-2022#A.8.5"
+      ]
+    },
+    {
+      "code": "SSH-004",
+      "name": "SSH 最大认证尝试次数",
+      "category": "ssh",
+      "category_label": "SSH 配置",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "限制尝试次数可显著降低在线爆破成功率；建议不超过 4 次。",
+      "check": {
+        "kind": "sshd_config",
+        "key": "MaxAuthTries",
+        "expect": "4",
+        "op": "le",
+        "display": "MaxAuthTries {value}",
+        "target_display": "MaxAuthTries ≤ 4"
+      },
+      "remediate": {
+        "action": "set_sshd",
+        "value": "4",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "对正常密钥登录无影响。"
+      },
+      "sim": {
+        "good": "4",
+        "bad": [
+          "6",
+          "unset",
+          "10"
+        ],
+        "weight": 45
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#5",
+        "iso27001-2022#A.8.5"
+      ]
+    },
+    {
+      "code": "SSH-005",
+      "name": "SSH 会话存活探测次数",
+      "category": "ssh",
+      "category_label": "SSH 配置",
+      "severity": "low",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "ClientAliveCountMax 过大时，失联客户端会长时间占用会话；建议不超过 3 次。",
+      "check": {
+        "kind": "sshd_config",
+        "key": "ClientAliveCountMax",
+        "expect": "3",
+        "op": "le",
+        "display": "ClientAliveCountMax {value}",
+        "target_display": "ClientAliveCountMax ≤ 3"
+      },
+      "remediate": {
+        "action": "set_sshd",
+        "value": "3",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "与 ClientAliveInterval 配合使用。"
+      },
+      "sim": {
+        "good": "3",
+        "bad": [
+          "6",
+          "unset",
+          "10"
+        ],
+        "weight": 38
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "cis-linux#5",
+        "iso27001-2022#A.8.5"
+      ]
+    },
+    {
+      "code": "SSH-006",
+      "name": "禁止空口令登录",
+      "category": "ssh",
+      "category_label": "SSH 配置",
+      "severity": "high",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "PermitEmptyPasswords yes 允许空口令账户直接登录。",
+      "check": {
+        "kind": "sshd_config",
+        "key": "PermitEmptyPasswords",
+        "expect": "no",
+        "display": "PermitEmptyPasswords {value}",
+        "target_display": "PermitEmptyPasswords no"
+      },
+      "remediate": {
+        "action": "set_sshd",
+        "value": "no",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "主流发行版默认应为 no；若被改为 yes 需立即纠正。"
+      },
+      "sim": {
+        "good": "no",
+        "bad": [
+          "yes"
+        ],
+        "weight": 30
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.1",
+        "cis-linux#5",
+        "iso27001-2022#A.8.5"
+      ]
+    },
+    {
+      "code": "SSH-007",
+      "name": "禁用 SSH X11 转发",
+      "category": "ssh",
+      "category_label": "SSH 配置",
+      "severity": "low",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "X11 转发会扩大攻击面并可能泄露图形会话数据。",
+      "check": {
+        "kind": "sshd_config",
+        "key": "X11Forwarding",
+        "expect": "no",
+        "display": "X11Forwarding {value}",
+        "target_display": "X11Forwarding no"
+      },
+      "remediate": {
+        "action": "set_sshd",
+        "value": "no",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "服务器通常不需要 X11 转发。"
+      },
+      "sim": {
+        "good": "no",
+        "bad": [
+          "yes"
+        ],
+        "weight": 30
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "cis-linux#5",
+        "iso27001-2022#A.8.9"
+      ]
+    },
+    {
+      "code": "SSH-008",
+      "name": "禁用 TCP 转发",
+      "category": "ssh",
+      "category_label": "SSH 配置",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "允许任意 TCP 转发可被用来绕过网络访问控制、做内网穿透。",
+      "check": {
+        "kind": "sshd_config",
+        "key": "AllowTcpForwarding",
+        "expect": "no",
+        "display": "AllowTcpForwarding {value}",
+        "target_display": "AllowTcpForwarding no"
+      },
+      "remediate": {
+        "action": "set_sshd",
+        "value": "no",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "如运维依赖 SSH 隧道（如跳板、端口转发），请登记豁免或改为 local 限制。"
+      },
+      "sim": {
+        "good": "no",
+        "bad": [
+          "yes",
+          "all"
+        ],
+        "weight": 34
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#5",
+        "iso27001-2022#A.8.20"
+      ]
+    },
+    {
+      "code": "SSH-009",
+      "name": "忽略 rhosts 信任",
+      "category": "ssh",
+      "category_label": "SSH 配置",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "rhosts 基于主机名/IP 信任，可被伪造来源绕过认证。",
+      "check": {
+        "kind": "sshd_config",
+        "key": "IgnoreRhosts",
+        "expect": "yes",
+        "display": "IgnoreRhosts {value}",
+        "target_display": "IgnoreRhosts yes"
+      },
+      "remediate": {
+        "action": "set_sshd",
+        "value": "yes",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "默认为 yes，显式写入避免被覆盖。"
+      },
+      "sim": {
+        "good": "yes",
+        "bad": [
+          "no"
+        ],
+        "weight": 24
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "cis-linux#5",
+        "iso27001-2022#A.8.5"
+      ]
+    },
+    {
+      "code": "SSH-010",
+      "name": "禁用主机基认证",
+      "category": "ssh",
+      "category_label": "SSH 配置",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "HostbasedAuthentication 依赖主机密钥与 rhosts，配置不当易被冒用。",
+      "check": {
+        "kind": "sshd_config",
+        "key": "HostbasedAuthentication",
+        "expect": "no",
+        "display": "HostbasedAuthentication {value}",
+        "target_display": "HostbasedAuthentication no"
+      },
+      "remediate": {
+        "action": "set_sshd",
+        "value": "no",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "与 IgnoreRhosts 配套。"
+      },
+      "sim": {
+        "good": "no",
+        "bad": [
+          "yes"
+        ],
+        "weight": 24
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "cis-linux#5",
+        "iso27001-2022#A.8.5"
+      ]
+    },
+    {
+      "code": "SSH-011",
+      "name": "SSH 日志级别",
+      "category": "ssh",
+      "category_label": "SSH 配置",
+      "severity": "low",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "LogLevel 过低会丢失登录失败、密钥指纹等审计所需信息。",
+      "check": {
+        "kind": "sshd_config",
+        "key": "LogLevel",
+        "expect": "INFO,VERBOSE",
+        "op": "in",
+        "display": "LogLevel {value}",
+        "target_display": "LogLevel 为 INFO 或 VERBOSE"
+      },
+      "remediate": {
+        "action": "set_sshd",
+        "value": "VERBOSE",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "VERBOSE 会记录密钥指纹，便于审计登录来源。"
+      },
+      "sim": {
+        "good": "VERBOSE",
+        "bad": [
+          "QUIET",
+          "ERROR",
+          "FATAL"
+        ],
+        "weight": 28
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.3",
+        "cis-linux#4",
+        "iso27001-2022#A.8.15"
+      ]
+    },
+    {
+      "code": "SYSCTL-001",
+      "name": "关闭 IP 转发",
+      "category": "kernel",
+      "category_label": "内核参数",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "非路由主机开启转发会被用于横向穿透；容器/路由/NAT 主机需登记豁免。",
+      "check": {
+        "kind": "sysctl",
+        "key": "net.ipv4.ip_forward",
+        "expect": "0",
+        "op": "eq",
+        "display": "net.ipv4.ip_forward = {value}",
+        "target_display": "net.ipv4.ip_forward = 0"
+      },
+      "remediate": {
+        "action": "set_sysctl",
+        "value": "0",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "运行时生效并写入 /etc/sysctl.d/99-chsm.conf；回滚同时恢复运行时值与持久化文件。"
+      },
+      "sim": {
+        "good": "0",
+        "bad": [
+          "1",
+          "unset"
+        ],
+        "weight": 36
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#3",
+        "iso27001-2022#A.8.20"
+      ]
+    },
+    {
+      "code": "SYSCTL-002",
+      "name": "忽略所有接口 ICMP 重定向",
+      "category": "kernel",
+      "category_label": "内核参数",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "接受重定向可能被利用篡改路由表。",
+      "check": {
+        "kind": "sysctl",
+        "key": "net.ipv4.conf.all.accept_redirects",
+        "expect": "0",
+        "op": "eq",
+        "display": "net.ipv4.conf.all.accept_redirects = {value}",
+        "target_display": "net.ipv4.conf.all.accept_redirects = 0"
+      },
+      "remediate": {
+        "action": "set_sysctl",
+        "value": "0",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "运行时生效并写入 /etc/sysctl.d/99-chsm.conf；回滚同时恢复运行时值与持久化文件。"
+      },
+      "sim": {
+        "good": "0",
+        "bad": [
+          "1",
+          "unset"
+        ],
+        "weight": 36
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#3",
+        "iso27001-2022#A.8.20"
+      ]
+    },
+    {
+      "code": "SYSCTL-003",
+      "name": "忽略默认接口 ICMP 重定向",
+      "category": "kernel",
+      "category_label": "内核参数",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "新网卡继承默认配置，同样不能接受重定向。",
+      "check": {
+        "kind": "sysctl",
+        "key": "net.ipv4.conf.default.accept_redirects",
+        "expect": "0",
+        "op": "eq",
+        "display": "net.ipv4.conf.default.accept_redirects = {value}",
+        "target_display": "net.ipv4.conf.default.accept_redirects = 0"
+      },
+      "remediate": {
+        "action": "set_sysctl",
+        "value": "0",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "运行时生效并写入 /etc/sysctl.d/99-chsm.conf；回滚同时恢复运行时值与持久化文件。"
+      },
+      "sim": {
+        "good": "0",
+        "bad": [
+          "1",
+          "unset"
+        ],
+        "weight": 36
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#3",
+        "iso27001-2022#A.8.20"
+      ]
+    },
+    {
+      "code": "SYSCTL-004",
+      "name": "禁止发送 ICMP 重定向",
+      "category": "kernel",
+      "category_label": "内核参数",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "主机不应充当路由器发送重定向。",
+      "check": {
+        "kind": "sysctl",
+        "key": "net.ipv4.conf.all.send_redirects",
+        "expect": "0",
+        "op": "eq",
+        "display": "net.ipv4.conf.all.send_redirects = {value}",
+        "target_display": "net.ipv4.conf.all.send_redirects = 0"
+      },
+      "remediate": {
+        "action": "set_sysctl",
+        "value": "0",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "运行时生效并写入 /etc/sysctl.d/99-chsm.conf；回滚同时恢复运行时值与持久化文件。"
+      },
+      "sim": {
+        "good": "0",
+        "bad": [
+          "1",
+          "unset"
+        ],
+        "weight": 36
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#3",
+        "iso27001-2022#A.8.20"
+      ]
+    },
+    {
+      "code": "SYSCTL-005",
+      "name": "禁止接受源路由",
+      "category": "kernel",
+      "category_label": "内核参数",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "源路由可被用于绕过路径上的访问控制。",
+      "check": {
+        "kind": "sysctl",
+        "key": "net.ipv4.conf.all.accept_source_route",
+        "expect": "0",
+        "op": "eq",
+        "display": "net.ipv4.conf.all.accept_source_route = {value}",
+        "target_display": "net.ipv4.conf.all.accept_source_route = 0"
+      },
+      "remediate": {
+        "action": "set_sysctl",
+        "value": "0",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "运行时生效并写入 /etc/sysctl.d/99-chsm.conf；回滚同时恢复运行时值与持久化文件。"
+      },
+      "sim": {
+        "good": "0",
+        "bad": [
+          "1",
+          "unset"
+        ],
+        "weight": 36
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#3",
+        "iso27001-2022#A.8.20"
+      ]
+    },
+    {
+      "code": "SYSCTL-006",
+      "name": "忽略 ICMP 广播请求",
+      "category": "kernel",
+      "category_label": "内核参数",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "避免主机被用作 Smurf 放大攻击的反射源。",
+      "check": {
+        "kind": "sysctl",
+        "key": "net.ipv4.icmp_echo_ignore_broadcasts",
+        "expect": "1",
+        "op": "eq",
+        "display": "net.ipv4.icmp_echo_ignore_broadcasts = {value}",
+        "target_display": "net.ipv4.icmp_echo_ignore_broadcasts = 1"
+      },
+      "remediate": {
+        "action": "set_sysctl",
+        "value": "1",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "运行时生效并写入 /etc/sysctl.d/99-chsm.conf；回滚同时恢复运行时值与持久化文件。"
+      },
+      "sim": {
+        "good": "1",
+        "bad": [
+          "0",
+          "unset"
+        ],
+        "weight": 36
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#3",
+        "iso27001-2022#A.8.20"
+      ]
+    },
+    {
+      "code": "SYSCTL-007",
+      "name": "记录伪造源地址报文",
+      "category": "kernel",
+      "category_label": "内核参数",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "记录源地址不可路由的报文，便于发现地址伪造与扫描。",
+      "check": {
+        "kind": "sysctl",
+        "key": "net.ipv4.conf.all.log_martians",
+        "expect": "1",
+        "op": "eq",
+        "display": "net.ipv4.conf.all.log_martians = {value}",
+        "target_display": "net.ipv4.conf.all.log_martians = 1"
+      },
+      "remediate": {
+        "action": "set_sysctl",
+        "value": "1",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "运行时生效并写入 /etc/sysctl.d/99-chsm.conf；回滚同时恢复运行时值与持久化文件。"
+      },
+      "sim": {
+        "good": "1",
+        "bad": [
+          "0",
+          "unset"
+        ],
+        "weight": 36
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.3",
+        "cis-linux#3",
+        "iso27001-2022#A.8.20"
+      ]
+    },
+    {
+      "code": "SYSCTL-008",
+      "name": "启用严格反向路径校验",
+      "category": "kernel",
+      "category_label": "内核参数",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "丢弃源地址与路由不一致的报文，缓解 IP 伪造。",
+      "check": {
+        "kind": "sysctl",
+        "key": "net.ipv4.conf.all.rp_filter",
+        "expect": "1",
+        "op": "eq",
+        "display": "net.ipv4.conf.all.rp_filter = {value}",
+        "target_display": "net.ipv4.conf.all.rp_filter = 1"
+      },
+      "remediate": {
+        "action": "set_sysctl",
+        "value": "1",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "运行时生效并写入 /etc/sysctl.d/99-chsm.conf；回滚同时恢复运行时值与持久化文件。"
+      },
+      "sim": {
+        "good": "1",
+        "bad": [
+          "0",
+          "unset"
+        ],
+        "weight": 36
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#3",
+        "iso27001-2022#A.8.20"
+      ]
+    },
+    {
+      "code": "SYSCTL-009",
+      "name": "启用 SYN Cookie 防护",
+      "category": "kernel",
+      "category_label": "内核参数",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "在 SYN 队列耗尽时仍能维持服务，缓解 SYN Flood。",
+      "check": {
+        "kind": "sysctl",
+        "key": "net.ipv4.tcp_syncookies",
+        "expect": "1",
+        "op": "eq",
+        "display": "net.ipv4.tcp_syncookies = {value}",
+        "target_display": "net.ipv4.tcp_syncookies = 1"
+      },
+      "remediate": {
+        "action": "set_sysctl",
+        "value": "1",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "运行时生效并写入 /etc/sysctl.d/99-chsm.conf；回滚同时恢复运行时值与持久化文件。"
+      },
+      "sim": {
+        "good": "1",
+        "bad": [
+          "0",
+          "unset"
+        ],
+        "weight": 36
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#3",
+        "iso27001-2022#A.8.20"
+      ]
+    },
+    {
+      "code": "SYSCTL-010",
+      "name": "启用地址空间布局随机化",
+      "category": "kernel",
+      "category_label": "内核参数",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "ASLR 增加内存破坏类漏洞的利用难度。",
+      "check": {
+        "kind": "sysctl",
+        "key": "kernel.randomize_va_space",
+        "expect": "2",
+        "op": "eq",
+        "display": "kernel.randomize_va_space = {value}",
+        "target_display": "kernel.randomize_va_space = 2"
+      },
+      "remediate": {
+        "action": "set_sysctl",
+        "value": "2",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "运行时生效并写入 /etc/sysctl.d/99-chsm.conf；回滚同时恢复运行时值与持久化文件。"
+      },
+      "sim": {
+        "good": "2",
+        "bad": [
+          "0",
+          "unset"
+        ],
+        "weight": 36
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#1",
+        "iso27001-2022#A.8.9"
+      ]
+    },
+    {
+      "code": "SYSCTL-011",
+      "name": "禁用 suid 进程核心转储",
+      "category": "kernel",
+      "category_label": "内核参数",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "特权进程 core dump 可能泄露敏感内存数据。",
+      "check": {
+        "kind": "sysctl",
+        "key": "fs.suid_dumpable",
+        "expect": "0",
+        "op": "eq",
+        "display": "fs.suid_dumpable = {value}",
+        "target_display": "fs.suid_dumpable = 0"
+      },
+      "remediate": {
+        "action": "set_sysctl",
+        "value": "0",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "运行时生效并写入 /etc/sysctl.d/99-chsm.conf；回滚同时恢复运行时值与持久化文件。"
+      },
+      "sim": {
+        "good": "0",
+        "bad": [
+          "1",
+          "unset"
+        ],
+        "weight": 36
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#1",
+        "iso27001-2022#A.8.9"
+      ]
+    },
+    {
+      "code": "SYSCTL-012",
+      "name": "限制 dmesg 访问",
+      "category": "kernel",
+      "category_label": "内核参数",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "内核日志可能泄露地址与驱动信息，仅允许 root 读取。",
+      "check": {
+        "kind": "sysctl",
+        "key": "kernel.dmesg_restrict",
+        "expect": "1",
+        "op": "eq",
+        "display": "kernel.dmesg_restrict = {value}",
+        "target_display": "kernel.dmesg_restrict = 1"
+      },
+      "remediate": {
+        "action": "set_sysctl",
+        "value": "1",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "运行时生效并写入 /etc/sysctl.d/99-chsm.conf；回滚同时恢复运行时值与持久化文件。"
+      },
+      "sim": {
+        "good": "1",
+        "bad": [
+          "0",
+          "unset"
+        ],
+        "weight": 36
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#1",
+        "iso27001-2022#A.8.9"
+      ]
+    },
+    {
+      "code": "SYSCTL-013",
+      "name": "隐藏内核指针",
+      "category": "kernel",
+      "category_label": "内核参数",
+      "severity": "low",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "避免 /proc/kallsyms 向普通用户暴露内核地址。",
+      "check": {
+        "kind": "sysctl",
+        "key": "kernel.kptr_restrict",
+        "expect": "1",
+        "op": "ge",
+        "display": "kernel.kptr_restrict = {value}",
+        "target_display": "kernel.kptr_restrict = ≥ 1"
+      },
+      "remediate": {
+        "action": "set_sysctl",
+        "value": "1",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "运行时生效并写入 /etc/sysctl.d/99-chsm.conf；回滚同时恢复运行时值与持久化文件。"
+      },
+      "sim": {
+        "good": "1",
+        "bad": [
+          "0",
+          "unset"
+        ],
+        "weight": 36
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#1",
+        "iso27001-2022#A.8.9"
+      ]
+    },
+    {
+      "code": "SYSCTL-014",
+      "name": "限制 ptrace 附加范围",
+      "category": "kernel",
+      "category_label": "内核参数",
+      "severity": "low",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "防止低权限进程附加调试其它进程；部分内核未启用 yama 时读数未知，不判不合规。",
+      "check": {
+        "kind": "sysctl",
+        "key": "kernel.yama.ptrace_scope",
+        "expect": "1",
+        "op": "ge",
+        "display": "kernel.yama.ptrace_scope = {value}",
+        "target_display": "kernel.yama.ptrace_scope = ≥ 1"
+      },
+      "remediate": {
+        "action": "set_sysctl",
+        "value": "1",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "运行时生效并写入 /etc/sysctl.d/99-chsm.conf；回滚同时恢复运行时值与持久化文件。"
+      },
+      "sim": {
+        "good": "1",
+        "bad": [
+          "0",
+          "unset"
+        ],
+        "weight": 36
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#1",
+        "iso27001-2022#A.8.9"
+      ]
+    },
+    {
+      "code": "SVC-001",
+      "name": "停用明文远程服务 telnet",
+      "category": "service",
+      "category_label": "系统服务",
+      "severity": "high",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "telnet 明文传输凭据；不存在该服务视为满足。",
+      "check": {
+        "kind": "service_state",
+        "key": "telnet.socket",
+        "expect": "disabled",
+        "display": "telnet.socket：{value}",
+        "target_display": "telnet.socket 已停用"
+      },
+      "remediate": {
+        "action": "disable_service",
+        "value": "disabled",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "停用前记录原 enable 状态，回滚可恢复；不会影响 sshd。目标机不存在该 unit 时视为无操作，不计入已变更。"
+      },
+      "sim": {
+        "good": "disabled",
+        "bad": [
+          "enabled",
+          "active"
+        ],
+        "weight": 28
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#2",
+        "iso27001-2022#A.8.9"
+      ]
+    },
+    {
+      "code": "SVC-002",
+      "name": "停用明文远程服务 rsh",
+      "category": "service",
+      "category_label": "系统服务",
+      "severity": "high",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "rsh/rlogin 明文且基于主机信任，风险极高。",
+      "check": {
+        "kind": "service_state",
+        "key": "rsh.socket",
+        "expect": "disabled",
+        "display": "rsh.socket：{value}",
+        "target_display": "rsh.socket 已停用"
+      },
+      "remediate": {
+        "action": "disable_service",
+        "value": "disabled",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "不存在该 unit 时视为无操作，不触发回滚。"
+      },
+      "sim": {
+        "good": "disabled",
+        "bad": [
+          "enabled",
+          "active"
+        ],
+        "weight": 22
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#2",
+        "iso27001-2022#A.8.9"
+      ]
+    },
+    {
+      "code": "SVC-003",
+      "name": "停用 TFTP 服务",
+      "category": "service",
+      "category_label": "系统服务",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "TFTP 无认证且明文，常被用于内网横向传输载荷。",
+      "check": {
+        "kind": "service_state",
+        "key": "tftp.socket",
+        "expect": "disabled",
+        "display": "tftp.socket：{value}",
+        "target_display": "tftp.socket 已停用"
+      },
+      "remediate": {
+        "action": "disable_service",
+        "value": "disabled",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "不存在该 unit 时视为无操作。"
+      },
+      "sim": {
+        "good": "disabled",
+        "bad": [
+          "enabled",
+          "active"
+        ],
+        "weight": 22
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#2",
+        "iso27001-2022#A.8.9"
+      ]
+    },
+    {
+      "code": "SVC-004",
+      "name": "停用 avahi 零配置服务",
+      "category": "service",
+      "category_label": "系统服务",
+      "severity": "low",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "avahi-daemon 广播主机信息并暴露 mDNS 端口，服务器通常不需要。",
+      "check": {
+        "kind": "service_state",
+        "key": "avahi-daemon",
+        "expect": "disabled",
+        "display": "avahi-daemon：{value}",
+        "target_display": "avahi-daemon 已停用"
+      },
+      "remediate": {
+        "action": "disable_service",
+        "value": "disabled",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "若主机依赖 mDNS 发现服务请登记豁免。"
+      },
+      "sim": {
+        "good": "disabled",
+        "bad": [
+          "enabled",
+          "active"
+        ],
+        "weight": 24
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "cis-linux#2",
+        "iso27001-2022#A.8.9"
+      ]
+    },
+    {
+      "code": "SVC-005",
+      "name": "停用打印服务 cups",
+      "category": "service",
+      "category_label": "系统服务",
+      "severity": "low",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "服务器不应运行打印服务，减少不必要的监听端口与本地提权面。",
+      "check": {
+        "kind": "service_state",
+        "key": "cups",
+        "expect": "disabled",
+        "display": "cups：{value}",
+        "target_display": "cups 已停用"
+      },
+      "remediate": {
+        "action": "disable_service",
+        "value": "disabled",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "若主机兼作打印服务器请登记豁免。"
+      },
+      "sim": {
+        "good": "disabled",
+        "bad": [
+          "enabled",
+          "active"
+        ],
+        "weight": 22
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "cis-linux#2",
+        "iso27001-2022#A.8.9"
+      ]
+    },
+    {
+      "code": "FW-001",
+      "name": "主机防火墙启用（firewalld）",
+      "category": "network",
+      "category_label": "网络安全",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "firewalld 是 RHEL/openSUSE 系默认防火墙；Debian/Ubuntu 默认用 ufw，由 FW-002 覆盖。",
+      "check": {
+        "kind": "firewall_state",
+        "key": "firewalld",
+        "expect": "active",
+        "display": "firewalld：{value}",
+        "target_display": "firewalld 运行中"
+      },
+      "remediate": {
+        "action": "enable_firewall",
+        "value": "active",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "高危断连点：启用前必须确认管理网段与业务端口已在放行列表内，否则会切断 SSH。"
+      },
+      "sim": {
+        "good": "active",
+        "bad": [
+          "inactive",
+          "failed"
+        ],
+        "weight": 45
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#3",
+        "iso27001-2022#A.8.20"
+      ]
+    },
+    {
+      "code": "FW-002",
+      "name": "主机防火墙启用（ufw/nftables）",
+      "category": "network",
+      "category_label": "网络安全",
+      "severity": "medium",
+      "applies_to": [
+        "debian"
+      ],
+      "rationale": "未启用主机防火墙时，端口暴露完全依赖上游安全组；Debian/Ubuntu 可能使用 ufw 或 nftables，平台只报告不擅自切换。",
+      "check": {
+        "kind": "firewall_state",
+        "key": "ufw",
+        "expect": "active",
+        "display": "ufw：{value}",
+        "target_display": "ufw 运行中"
+      },
+      "remediate": {
+        "action": null,
+        "mode": "manual",
+        "requires_restart": false,
+        "rollback": "manual",
+        "note": "Debian/Ubuntu 可能使用 ufw 或 nftables；启用哪种由客户决定，避免与现网策略冲突。启用前确认管理网段已放行。"
+      },
+      "sim": {
+        "good": "active",
+        "bad": [
+          "inactive",
+          "not-installed"
+        ],
+        "weight": 30
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#3",
+        "iso27001-2022#A.8.20"
+      ]
+    },
+    {
+      "code": "FW-003",
+      "name": "SELinux 强制模式",
+      "category": "network",
+      "category_label": "网络安全",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "kylin"
+      ],
+      "rationale": "SELinux 处于 enforcing 才能提供强制访问控制；permissive/disabled 等于未生效。",
+      "check": {
+        "kind": "config_value",
+        "key": "/etc/selinux/config",
+        "param": "SELINUX",
+        "expect": "enforcing",
+        "display": "SELINUX={value}",
+        "target_display": "SELINUX=enforcing"
+      },
+      "remediate": {
+        "action": null,
+        "mode": "manual",
+        "requires_restart": true,
+        "rollback": "manual",
+        "note": "修改 /etc/selinux/config 后需重启生效；先确认业务域策略不会阻断，建议在维护窗口切换并准备回退。"
+      },
+      "sim": {
+        "good": "enforcing",
+        "bad": [
+          "permissive",
+          "disabled"
+        ],
+        "weight": 24
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.2",
+        "cis-linux#1",
+        "iso27001-2022#A.8.9"
+      ]
+    },
+    {
+      "code": "FW-004",
+      "name": "AppArmor 启用",
+      "category": "network",
+      "category_label": "网络安全",
+      "severity": "medium",
+      "applies_to": [
+        "debian",
+        "suse"
+      ],
+      "rationale": "Ubuntu/Debian/openSUSE 默认使用 AppArmor 做强制访问控制，服务应处于启用状态。",
+      "check": {
+        "kind": "service_state",
+        "key": "apparmor",
+        "expect": "enabled",
+        "display": "apparmor：{value}",
+        "target_display": "apparmor 已启用"
+      },
+      "remediate": {
+        "action": null,
+        "mode": "manual",
+        "requires_restart": true,
+        "rollback": "manual",
+        "note": "若系统未安装 AppArmor 请先安装 apparmor 并加载 profile；修改后需重启或 reload。"
+      },
+      "sim": {
+        "good": "enabled",
+        "bad": [
+          "disabled",
+          "inactive",
+          "not-found"
+        ],
+        "weight": 22
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.2",
+        "cis-linux#1",
+        "iso27001-2022#A.8.9"
+      ]
+    },
+    {
+      "code": "LOG-001",
+      "name": "审计服务 auditd 运行中",
+      "category": "audit",
+      "category_label": "日志审计",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "缺少审计服务时无法满足事后追溯要求。",
+      "check": {
+        "kind": "service_state",
+        "key": "auditd",
+        "expect": "enabled",
+        "display": "auditd：{value}",
+        "target_display": "auditd 已启用"
+      },
+      "remediate": {
+        "action": "enable_service",
+        "value": "enabled",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "启用审计服务会增加磁盘写入，容量规划需确认。"
+      },
+      "sim": {
+        "good": "enabled",
+        "bad": [
+          "disabled",
+          "inactive"
+        ],
+        "weight": 35
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.3",
+        "cis-linux#4",
+        "iso27001-2022#A.8.15"
+      ]
+    },
+    {
+      "code": "LOG-002",
+      "name": "系统日志服务 rsyslog 启用",
+      "category": "audit",
+      "category_label": "日志审计",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "rsyslog 负责把认证、sudo、计划任务等日志落盘；未启用会丢失关键审计信息。",
+      "check": {
+        "kind": "service_state",
+        "key": "rsyslog",
+        "expect": "enabled",
+        "display": "rsyslog：{value}",
+        "target_display": "rsyslog 已启用"
+      },
+      "remediate": {
+        "action": "enable_service",
+        "value": "enabled",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "若目标机未安装 rsyslog，请先安装对应软件包；纯 journald 方案需登记豁免并确保日志持久化。"
+      },
+      "sim": {
+        "good": "enabled",
+        "bad": [
+          "disabled",
+          "inactive"
+        ],
+        "weight": 30
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.3",
+        "cis-linux#4",
+        "iso27001-2022#A.8.15"
+      ]
+    },
+    {
+      "code": "LOG-003",
+      "name": "auditd 单文件容量上限",
+      "category": "audit",
+      "category_label": "日志审计",
+      "severity": "low",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "audit.log 容量过小会过早轮转覆盖，影响事件追溯；建议单文件不小于 8 MB。",
+      "check": {
+        "kind": "config_value",
+        "key": "/etc/audit/auditd.conf",
+        "param": "max_log_file",
+        "expect": "8",
+        "op": "ge",
+        "display": "max_log_file = {value}",
+        "target_display": "max_log_file ≥ 8（MB）"
+      },
+      "remediate": {
+        "action": "set_config",
+        "value": "8",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "修改 /etc/audit/auditd.conf 后需 systemctl restart auditd 生效；请同时确认 max_log_file_action 为 rotate。",
+        "sep": "equals"
+      },
+      "sim": {
+        "good": "8",
+        "bad": [
+          "5",
+          "6",
+          "missing"
+        ],
+        "weight": 24
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.3",
+        "cis-linux#4",
+        "iso27001-2022#A.8.15"
+      ]
+    },
+    {
+      "code": "LOG-004",
+      "name": "journald 日志持久化",
+      "category": "audit",
+      "category_label": "日志审计",
+      "severity": "low",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "Storage=auto 在部分环境下会退化为内存日志，重启即丢失。",
+      "check": {
+        "kind": "config_value",
+        "key": "/etc/systemd/journald.conf",
+        "param": "Storage",
+        "expect": "persistent",
+        "display": "Storage={value}",
+        "target_display": "Storage=persistent"
+      },
+      "remediate": {
+        "action": null,
+        "mode": "manual",
+        "requires_restart": false,
+        "rollback": "manual",
+        "note": "设置 Storage=persistent 后执行 mkdir -p /var/log/journal && systemctl restart systemd-journald；需预留磁盘空间。"
+      },
+      "sim": {
+        "good": "persistent",
+        "bad": [
+          "auto",
+          "volatile",
+          "missing"
+        ],
+        "weight": 20
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.3",
+        "cis-linux#4",
+        "iso27001-2022#A.8.15"
+      ]
+    },
+    {
+      "code": "LOG-005",
+      "name": "/etc/crontab 权限",
+      "category": "audit",
+      "category_label": "日志审计",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "计划任务配置可被非特权用户修改会导致持久化提权。",
+      "check": {
+        "kind": "file_permission",
+        "key": "/etc/crontab",
+        "expect": "600",
+        "op": "no_more",
+        "display": "/etc/crontab 权限 {value}",
+        "target_display": "/etc/crontab 权限不宽于 600"
+      },
+      "remediate": {
+        "action": "set_file_mode",
+        "value": "600",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "只允许 root 读写。"
+      },
+      "sim": {
+        "good": "600",
+        "bad": [
+          "644",
+          "666"
+        ],
+        "weight": 26
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.2",
+        "cis-linux#5",
+        "iso27001-2022#A.8.15"
+      ]
+    },
+    {
+      "code": "LOG-006",
+      "name": "/etc/cron.d 目录权限",
+      "category": "audit",
+      "category_label": "日志审计",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "cron.d 目录可被普通用户写入等同于任意 root 计划任务。",
+      "check": {
+        "kind": "file_permission",
+        "key": "/etc/cron.d",
+        "expect": "700",
+        "op": "no_more",
+        "display": "/etc/cron.d 权限 {value}",
+        "target_display": "/etc/cron.d 权限不宽于 700"
+      },
+      "remediate": {
+        "action": "set_file_mode",
+        "value": "700",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "只允许 root 访问。"
+      },
+      "sim": {
+        "good": "700",
+        "bad": [
+          "755",
+          "777",
+          "missing"
+        ],
+        "weight": 24
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.2",
+        "cis-linux#5",
+        "iso27001-2022#A.8.15"
+      ]
+    },
+    {
+      "code": "MNT-001",
+      "name": "/tmp 挂载加固",
+      "category": "filesystem",
+      "category_label": "文件系统",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "可执行位的临时目录常被用于投放提权载荷。",
+      "check": {
+        "kind": "mount_option",
+        "key": "/tmp",
+        "expect": "noexec,nodev,nosuid",
+        "display": "/tmp 挂载选项 {value}",
+        "target_display": "含 noexec,nodev,nosuid"
+      },
+      "remediate": {
+        "action": "set_mount_option",
+        "value": "noexec,nodev,nosuid",
+        "mode": "manual",
+        "requires_restart": true,
+        "rollback": "manual",
+        "note": "需改 /etc/fstab 并重新挂载，可能影响依赖 /tmp 执行的程序，必须人工确认维护窗口。"
+      },
+      "sim": {
+        "good": "rw,nosuid,nodev,noexec,relatime",
+        "bad": [
+          "rw,relatime",
+          "rw,nosuid,nodev,relatime"
+        ],
+        "weight": 48
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#1",
+        "iso27001-2022#A.8.9"
+      ]
+    },
+    {
+      "code": "MNT-002",
+      "name": "/var/tmp 挂载加固",
+      "category": "filesystem",
+      "category_label": "文件系统",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "/var/tmp 同样应禁止执行设备文件与 setuid。",
+      "check": {
+        "kind": "mount_option",
+        "key": "/var/tmp",
+        "expect": "noexec,nodev,nosuid",
+        "display": "/var/tmp 挂载选项 {value}",
+        "target_display": "含 noexec,nodev,nosuid"
+      },
+      "remediate": {
+        "action": null,
+        "mode": "manual",
+        "requires_restart": true,
+        "rollback": "manual",
+        "note": "未单独挂载 /var/tmp 时需改为 bind 挂载到 /tmp 或在 /etc/fstab 配置独立分区，需维护窗口人工处理。"
+      },
+      "sim": {
+        "good": "rw,nosuid,nodev,noexec,relatime",
+        "bad": [
+          "rw,relatime",
+          "unmounted"
+        ],
+        "weight": 34
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.2",
+        "cis-linux#1",
+        "iso27001-2022#A.8.9"
+      ]
+    },
+    {
+      "code": "MNT-003",
+      "name": "/dev/shm 挂载加固",
+      "category": "filesystem",
+      "category_label": "文件系统",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "共享内存可被写入并执行恶意载荷，应禁止执行设备文件与 setuid。",
+      "check": {
+        "kind": "mount_option",
+        "key": "/dev/shm",
+        "expect": "noexec,nodev,nosuid",
+        "display": "/dev/shm 挂载选项 {value}",
+        "target_display": "含 noexec,nodev,nosuid"
+      },
+      "remediate": {
+        "action": null,
+        "mode": "manual",
+        "requires_restart": true,
+        "rollback": "manual",
+        "note": "修改 /etc/fstab 中 /dev/shm 的挂载选项并重新挂载；需维护窗口人工处理。"
+      },
+      "sim": {
+        "good": "rw,nosuid,nodev,noexec",
+        "bad": [
+          "rw,nosuid,nodev",
+          "rw,relatime"
+        ],
+        "weight": 34
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.2",
+        "cis-linux#1",
+        "iso27001-2022#A.8.9"
+      ]
+    },
+    {
+      "code": "MOD-001",
+      "name": "禁用无用文件系统模块",
+      "category": "filesystem",
+      "category_label": "文件系统",
+      "severity": "low",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "cramfs/freevxfs/jffs2/hfs/hfsplus/udf 等模块在服务器上几乎不用，加载面越小越安全。",
+      "check": {
+        "kind": "kernel_module",
+        "key": "cramfs,freevxfs,jffs2,hfs,hfsplus,udf",
+        "expect": "absent",
+        "display": "已加载的无用模块：{value}",
+        "target_display": "均未加载"
+      },
+      "remediate": {
+        "action": "disable_module",
+        "value": "disabled",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "写入 /etc/modprobe.d/chsm-disable.conf 禁止加载，并卸载当前已加载模块；若模块仍被挂载点占用会中止并恢复配置。"
+      },
+      "sim": {
+        "good": "none",
+        "bad": [
+          "loaded:cramfs",
+          "loaded:udf,hfs",
+          "loaded:jffs2"
+        ],
+        "weight": 30
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#1",
+        "iso27001-2022#A.8.9"
+      ]
+    },
+    {
+      "code": "PKG-001",
+      "name": "基础运维工具齐全",
+      "category": "package",
+      "category_label": "软件管理",
+      "severity": "low",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "缺少基础工具会导致后续巡检、排障与回滚验证无法执行。",
+      "check": {
+        "kind": "package_state",
+        "key": "curl,vim,chrony",
+        "expect": "installed",
+        "display": "基础工具：{value}",
+        "target_display": "curl / vim / chrony 已安装"
+      },
+      "remediate": {
+        "action": "install_packages",
+        "value": null,
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "none",
+        "note": "只安装指定包，绝不执行全量 upgrade；卸载不做回滚（已装包通常无害）。"
+      },
+      "sim": {
+        "good": "installed",
+        "bad": [
+          "missing:vim,chrony",
+          "missing:chrony"
+        ],
+        "weight": 36
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "cis-linux#1",
+        "iso27001-2022#A.8.9"
+      ]
+    },
+    {
+      "code": "KERN-001",
+      "name": "内核安全更新",
+      "category": "patch",
+      "category_label": "系统补丁",
+      "severity": "high",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "内核漏洞通常需要重启才能修复；平台不自动升级内核（需要引导回退预案与维护窗口）。",
+      "check": {
+        "kind": "advisory",
+        "key": "kernel",
+        "expect": "up-to-date",
+        "display": "内核安全更新：{value}",
+        "target_display": "内核为最新安全版本"
+      },
+      "remediate": {
+        "action": null,
+        "mode": "forbidden",
+        "requires_restart": true,
+        "rollback": "none",
+        "note": "平台不提供内核升级的远程自动执行：需要重启、需要引导回退预案，必须独立维护窗口人工处理。"
+      },
+      "sim": {
+        "good": "up-to-date",
+        "bad": [
+          "3 个待安装安全更新"
+        ],
+        "weight": 62
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#1",
+        "iso27001-2022#A.8.8"
+      ]
+    }
+  ]
+}

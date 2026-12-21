@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import json
 import re
 
 from ..core import config, db
@@ -28,6 +29,26 @@ def _md_table(headers: list[str], rows: list[list[str]]) -> str:
     return "\n".join(out)
 
 
+def _item_result(host: dict, item: dict, host_result: dict | None) -> str:
+    """报告里的「结果」只能写真实发生过的事：计划里有 ≠ 已执行。"""
+    if item.get("skipped"):
+        return "已跳过"
+    if item["action"] not in ("auto", "confirm"):
+        return "—"
+    if not host_result:
+        return "未执行"
+    status = host_result.get("status")
+    if status == "success":
+        return "已执行"
+    if status == "failed":
+        return "失败（已回滚）" if host_result.get("rolled_back") else "失败（回滚未完成，需人工）"
+    if status == "skipped":
+        return "未执行（急停/未下发）"
+    if status in ("pending", "running"):
+        return "未执行"
+    return "未执行"
+
+
 def build(order_id: str, actor: str) -> dict:
     order = orders_svc.get(order_id)
     if not order.get("plan"):
@@ -36,10 +57,38 @@ def build(order_id: str, actor: str) -> dict:
     plan = order["plan"]
     verify = order.get("verify") or {}
     task = order.get("task") or {}
-    ex = get_executor()
+    cur_ex = get_executor()
+    # 执行通道以本次运行冻结在计划里的为准，而不是"现在"的进程执行器：
+    # 切换执行器后不能把当年的仿真运行写成 SSH 真实执行。
+    executor = plan.get("executor") or cur_ex.name
+    simulated = bool(plan["simulated"]) if "simulated" in plan else (executor == "simulate" or bool(cur_ex.simulated))
 
-    report_no = f"RPT-{order['id'].split('-')[-1]}-{db.utcnow()[:10].replace('-', '')}"
     generated_at = db.utcnow()
+    conclusion = order.get("verify_conclusion") or ""
+    host_result = {h["asset_id"]: h for h in (task.get("hosts") or [])} if task else {}
+
+    # 报告按「运行状态指纹」幂等：同一状态重复获取返回同一份文件与同一 sha256，
+    # 状态变化（重新复验、又跑了任务）才生成新编号，不再覆盖旧报告文件。
+    state_hash = hashlib.sha256(json.dumps({
+        "plan": plan["plan_id"], "digest": plan["digest"],
+        "task": [task.get("id"), task.get("status"), task.get("finished_at")],
+        "verify": verify.get("verified_at"), "conclusion": conclusion,
+    }, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:8]
+    report_no = f"RPT-{order['id'].split('-')[-1]}-{generated_at[:10].replace('-', '')}-{state_hash}"
+    cached = db.dec(db.setting(f"report:{order_id}"), {}) or {}
+    if cached.get("state_hash") == state_hash:
+        md_path = cached.get("md_file")
+        html_path = cached.get("html_file")
+        if md_path and html_path and config.REPORT_DIR.joinpath(md_path).is_file() and config.REPORT_DIR.joinpath(html_path).is_file():
+            return {
+                "report_no": cached["report_no"],
+                "markdown": config.REPORT_DIR.joinpath(md_path).read_text(encoding="utf-8"),
+                "sha256": cached["sha256"],
+                "generated_at": cached["generated_at"],
+                "md_file": str(config.REPORT_DIR / md_path),
+                "html_file": str(config.REPORT_DIR / html_path),
+                "cached": True,
+            }
 
     lines: list[str] = []
     add = lines.append
@@ -53,10 +102,9 @@ def build(order_id: str, actor: str) -> dict:
     add(f"- 蓝图：{order['blueprint_name']} `{order['blueprint_version']}`")
     add(f"- 规则包：`{plan['rules_pack_version']}`")
     add(f"- 变更计划：`{plan['plan_id']}` 指纹 `{plan['digest']}`")
-    add(f"- 执行通道：{'仿真（未连接真实主机）' if ex.simulated else 'SSH 真实执行'}")
+    add(f"- 执行通道：{'仿真（未连接真实主机）' if simulated else 'SSH 真实执行'}（{executor}）")
     add("")
 
-    conclusion = order.get("verify_conclusion") or ""
     add("## 一、结论")
     add("")
     if verify:
@@ -82,7 +130,8 @@ def build(order_id: str, actor: str) -> dict:
     rows = []
     for host in plan["hosts"]:
         bad = next((h for h in (verify.get("still_bad") or []) if h["asset_id"] == host["asset_id"]), None)
-        executed = sum(1 for i in host["items"] if i["action"] in ("auto", "confirm") and not i["skipped"])
+        hr = host_result.get(host["asset_id"])
+        executed = sum(1 for i in host["items"] if _item_result(host, i, hr) == "已执行")
         manual = sum(1 for i in host["items"] if i["action"] == "manual")
         forbidden = sum(1 for i in host["items"] if i["action"] == "forbidden")
         rows.append([
@@ -90,7 +139,7 @@ def build(order_id: str, actor: str) -> dict:
             "已隔离" if host["status"] == "blocked" else "可执行",
             executed, manual, forbidden, bad["name"] if bad else "—",
         ])
-    add(_md_table(["主机", "管理 IP", "操作系统", "环境", "状态", "已变更项", "人工项", "禁止项", "未达标项"], rows))
+    add(_md_table(["主机", "管理 IP", "操作系统", "环境", "状态", "已执行变更项", "人工项", "禁止项", "未达标项"], rows))
     add("")
 
     add("## 三、变更明细")
@@ -102,17 +151,18 @@ def build(order_id: str, actor: str) -> dict:
             add(f"该主机被隔离，未下发任何变更。原因：{host['reason']}")
             add("")
             continue
+        hr = host_result.get(host["asset_id"])
         rows = []
         for item in host["items"]:
             rows.append([
                 item["code"], item["name"], item["severity"],
                 item["current"], item["target"], item["action_label"],
+                "；".join(item.get("standards") or []) or "—",
                 "是" if item["requires_restart"] else "否",
                 {"auto": "自动回滚", "manual": "人工回滚", "none": "不可回滚"}.get(item["rollback"], item["rollback"]),
-                "已跳过" if item["skipped"] else
-                ("—" if item["action"] in ("compliant", "check", "forbidden", "manual") else "已执行"),
+                _item_result(host, item, hr),
             ])
-        add(_md_table(["编号", "检查项", "风险", "变更前", "目标", "处理方式", "需重启", "回滚方式", "结果"], rows))
+        add(_md_table(["编号", "检查项", "风险", "变更前", "目标", "处理方式", "标准依据", "需重启", "回滚方式", "结果"], rows))
         add("")
 
     add("## 四、遗留风险")
@@ -162,7 +212,7 @@ def build(order_id: str, actor: str) -> dict:
     add("")
     add("- 本报告只覆盖报告列出的检查项，不等同于等保测评或渗透测试结论。")
     add("- 平台不承诺所有操作都能自动回滚；内核升级、文件系统改动等按设计仅提供人工方案。")
-    if ex.simulated:
+    if simulated:
         add("- **本次执行使用仿真执行器，未连接真实主机**；结论仅用于功能演示与流程演练。")
     add("")
     add("## 八、客户验收")
@@ -180,6 +230,10 @@ def build(order_id: str, actor: str) -> dict:
     html_path = config.REPORT_DIR / f"{safe}.html"
     md_path.write_text(markdown, encoding="utf-8")
     html_path.write_text(_to_html(markdown, report_no, digest), encoding="utf-8")
+    db.set_setting(f"report:{order_id}", json.dumps({
+        "state_hash": state_hash, "report_no": report_no, "sha256": digest,
+        "generated_at": generated_at, "md_file": md_path.name, "html_file": html_path.name,
+    }, ensure_ascii=False))
 
     from ..core import audit
 
@@ -191,6 +245,7 @@ def build(order_id: str, actor: str) -> dict:
         "generated_at": generated_at,
         "md_file": str(md_path),
         "html_file": str(html_path),
+        "cached": False,
     }
 
 

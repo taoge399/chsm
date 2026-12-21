@@ -336,6 +336,87 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
             "ALTER TABLE assets ADD COLUMN privilege TEXT NOT NULL DEFAULT 'none'",
         ],
     ),
+    (
+        5,
+        [
+            # 自定义脚本库：source=content 时脚本内容存库；source=path 时只记平台
+            # 所在服务器上的绝对路径，每次执行时读取文件内容（改文件即生效）。
+            """
+            CREATE TABLE scripts (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT,
+                category TEXT NOT NULL DEFAULT 'deploy',
+                source TEXT NOT NULL DEFAULT 'content',
+                path TEXT,
+                content TEXT,
+                shell TEXT NOT NULL DEFAULT 'bash',
+                default_args TEXT,
+                timeout INTEGER NOT NULL DEFAULT 300,
+                builtin INTEGER NOT NULL DEFAULT 0,
+                created_by TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                deleted_at TEXT
+            )
+            """,
+            """
+            CREATE TABLE script_runs (
+                id TEXT PRIMARY KEY,
+                script_id TEXT,
+                script_name TEXT NOT NULL,
+                args TEXT,
+                status TEXT NOT NULL,
+                stop_requested INTEGER NOT NULL DEFAULT 0,
+                created_by TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                finished_at TEXT,
+                summary TEXT
+            )
+            """,
+            "CREATE INDEX idx_script_runs_created ON script_runs(created_at DESC)",
+            """
+            CREATE TABLE script_run_hosts (
+                id TEXT PRIMARY KEY,
+                run_id TEXT NOT NULL REFERENCES script_runs(id),
+                asset_id TEXT NOT NULL,
+                hostname TEXT NOT NULL,
+                status TEXT NOT NULL,
+                exit_code INTEGER,
+                duration_ms INTEGER,
+                output TEXT,
+                error TEXT,
+                started_at TEXT,
+                finished_at TEXT,
+                seq INTEGER NOT NULL DEFAULT 0
+            )
+            """,
+            "CREATE INDEX idx_script_run_hosts_run ON script_run_hosts(run_id, seq)",
+            """
+            CREATE TABLE vuln_scans (
+                id TEXT PRIMARY KEY,
+                created_by TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                payload TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX idx_vuln_scans_created ON vuln_scans(created_at DESC)",
+        ],
+    ),
+    (
+        6,
+        [
+            # 去厂商化：assets.provider 列名保留，语义改为「部署形态」
+            # （public_cloud 公有云 / private_cloud 私有云 / idc IDC 机房 / virtualization 虚拟化平台 / other 其他）。
+            # 旧版云厂商与虚拟化产品取值就地归并；历史 CSV 导入路径也会在服务层做同样的别名映射。
+            "UPDATE assets SET provider='public_cloud' WHERE provider IN ('aliyun','huawei','ctyun','tencent','aws')",
+            "UPDATE assets SET provider='virtualization' WHERE provider IN ('vmware','kvm')",
+            "UPDATE assets SET provider='other' WHERE provider NOT IN ('public_cloud','private_cloud','idc','virtualization','other')",
+            # 厂商专用蓝图已移除，历史订单统一归并到 CHSM-HSB L2 生产加固蓝图（规则包快照仍保留在原版本）。
+            "UPDATE orders SET blueprint_id='bp-hardened-linux' "
+            "WHERE blueprint_id IN ('bp-aliyun-linux','bp-huawei-linux','bp-ctyun-linux','bp-tencent-cvm')",
+        ],
+    ),
 ]
 
 

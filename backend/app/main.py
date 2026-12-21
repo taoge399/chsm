@@ -21,6 +21,7 @@ from .rules import engine
 from .services import assets as assets_svc
 from .services import blueprints as bp_svc
 from .services import execution as exec_svc
+from .services import scripts as scripts_svc
 from .services import system
 
 
@@ -31,6 +32,7 @@ def bootstrap() -> dict:
     packs = engine.sync_packs()
     bp_svc.invalidate()
     seeded = assets_svc.seed_assets()
+    scripts_svc.ensure_builtin()
     pack = engine.active_pack()
     for row in db.query("SELECT * FROM assets WHERE deleted_at IS NULL"):
         simulate.ensure_states(row, engine.rules_for(pack["pack_version"], row))

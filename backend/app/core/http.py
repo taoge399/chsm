@@ -76,9 +76,9 @@ class Handler(BaseHTTPRequestHandler):
     def _headers(self, extra: dict | None = None) -> dict:
         head = {
             "X-Content-Type-Options": "nosniff",
-            "X-Frame-Options": "DENY",
+            "X-Frame-Options": "SAMEORIGIN",
             "Referrer-Policy": "same-origin",
-            "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'",
+            "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; object-src 'none'",
         }
         head.update(extra or {})
         return head
@@ -173,7 +173,16 @@ class Handler(BaseHTTPRequestHandler):
         token = bearer or cookie_token
 
         body: dict = {}
-        length = int(headers.get("content-length") or 0)
+        raw_length = headers.get("content-length")
+        try:
+            length = int(raw_length) if raw_length not in (None, "") else 0
+        except (TypeError, ValueError):
+            self._send_json(400, fail(ApiError(E_PARAM, "Content-Length 非法", 400), rid))
+            return
+        if length < 0:
+            # 负数长度会被 rfile.read(-1) 当成"读到 EOF"，在 keep-alive 连接上阻塞线程
+            self._send_json(400, fail(ApiError(E_PARAM, "Content-Length 非法", 400), rid))
+            return
         if length > MAX_BODY:
             self._send_json(413, fail(ApiError(E_PARAM, "请求体过大", 413), rid))
             return

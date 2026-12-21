@@ -14,6 +14,8 @@ from ..services import blueprints as bp_svc
 from ..services import execution as exec_svc
 from ..services import orders as orders_svc
 from ..services import reports, system
+from ..services import scripts as scripts_svc
+from ..services import vulnscan as vuln_svc
 
 # ---------------------------------------------------------------- 认证
 
@@ -83,6 +85,18 @@ def users(ctx):
 # ---------------------------------------------------------------- 系统
 
 
+def _int_arg(value, name: str, default: int, lo: int, hi: int) -> int:
+    if value in (None, ""):
+        return default
+    try:
+        num = int(str(value).strip())
+    except (TypeError, ValueError):
+        raise ApiError(E_PARAM, f"参数 {name} 必须是整数", 422)
+    if num < lo or num > hi:
+        raise ApiError(E_PARAM, f"参数 {name} 超出范围（{lo}-{hi}）", 422)
+    return num
+
+
 @route("GET", r"/api/v1/health/version")
 def health(ctx):
     return {"code": 0, "message": "success", "data": system.version_info(), "request_id": ctx["rid"]}
@@ -103,7 +117,7 @@ def dashboard(ctx):
 @route("GET", r"/api/v1/system/audit")
 def audit_list(ctx):
     auth.require(ctx["user"], "audit.read", "查看操作日志")
-    limit = int(ctx["query"].get("limit") or 100)
+    limit = _int_arg(ctx["query"].get("limit"), "limit", 100, 1, 5000)
     return {"code": 0, "message": "success", "data": system.audit_export(limit), "request_id": ctx["rid"]}
 
 
@@ -122,6 +136,7 @@ def reload_rules(ctx):
 def rules(ctx):
     auth.require(ctx["user"], "asset.read", "查看规则库")
     pack = engine.active_pack()
+    catalog = engine.pack_catalog(pack["pack_version"])
     data = []
     for rule in engine.pack_rules(pack["pack_version"]):
         mode = (rule.get("remediate") or {}).get("mode", "check")
@@ -139,9 +154,13 @@ def rules(ctx):
             "rollback": (rule.get("remediate") or {}).get("rollback", "none"),
             "note": (rule.get("remediate") or {}).get("note", ""),
             "rationale": rule.get("rationale", ""),
+            "standards": engine.format_standards(rule.get("standards"), catalog),
+            "standard_refs": rule.get("standards") or [],
         })
     return {"code": 0, "message": "success",
             "data": {"pack": bp_svc.rule_pack_status(), "rules": data,
+                     "standards": [{"id": s["id"], "name": s.get("name"), "short": s.get("short") or s.get("name")}
+                                   for s in catalog.values()],
                      "executor": system.version_info()["executor"]},
             "request_id": ctx["rid"]}
 
@@ -168,7 +187,7 @@ def asset_import(ctx):
     text = ctx["body"].get("csv") or ""
     if not text.strip():
         raise ApiError(E_PARAM, "没有可导入的内容", 422, hint="请上传 CSV 文件或粘贴表格内容")
-    result = assets_svc.import_assets(text, ctx["user"]["username"])
+    result = assets_svc.import_assets(text, ctx["user"])
     for row in db.query("SELECT id FROM assets WHERE deleted_at IS NULL"):
         try:
             assets_svc.init_states(row["id"])
@@ -182,7 +201,7 @@ def asset_template(ctx):
     csv_text = (
         "hostname,management_ip,business_ip,provider,environment,os_family,os_name,os_version,arch,"
         "credential_ref,ssh_port,business,owner\n"
-        "demo-host-01,10.0.0.11,,ctyun,delivery,rhel,Rocky Linux,9.4,x86_64,root,22,示例业务,张伟\n"
+        "demo-host-01,10.0.0.11,,public_cloud,delivery,rhel,Rocky Linux,9.4,x86_64,root,22,示例业务,张伟\n"
     )
     return {"__raw__": True, "body": csv_text.encode("utf-8-sig"), "content_type": "text/csv; charset=utf-8",
             "filename": "chsm-assets-template.csv"}
@@ -190,7 +209,8 @@ def asset_template(ctx):
 
 @route("POST", r"/api/v1/assets")
 def asset_create(ctx):
-    data = assets_svc.create_asset(ctx["body"], ctx["user"]["username"])
+    auth.require(ctx["user"], "asset.write", "新增主机")
+    data = assets_svc.create_asset(ctx["body"], ctx["user"])
     assets_svc.init_states(data["id"])
     return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
 
@@ -221,7 +241,13 @@ def asset_test(ctx, asset_id: str):
 
 @route("POST", r"/api/v1/assets/(?P<asset_id>[^/]+)/trust-host")
 def asset_trust(ctx, asset_id: str):
-    return {"code": 0, "message": "success", "data": assets_svc.trust_host(asset_id, ctx["user"]),
+    body = ctx["body"] or {}
+    confirm = bool(body.get("confirm"))
+    fingerprint = body.get("fingerprint")
+    if fingerprint is not None and not isinstance(fingerprint, str):
+        raise ApiError(E_PARAM, "fingerprint 必须是字符串", 422)
+    return {"code": 0, "message": "success",
+            "data": assets_svc.trust_host(asset_id, ctx["user"], confirm=confirm, fingerprint=fingerprint),
             "request_id": ctx["rid"]}
 
 
@@ -284,11 +310,19 @@ def asset_verify(ctx, asset_id: str):
 @route("GET", r"/api/v1/assets/(?P<asset_id>[^/]+)/report")
 def asset_report(ctx, asset_id: str):
     auth.require(ctx["user"], "report.read", "生成报告")
-    row = orders_svc.latest_run(asset_id)
-    if not row:
-        raise ApiError(E_CONFLICT, "请先体检", 409)
+    # 先解析目标运行：显式 run_id 优先校验归属（避免拿别的主机的运行出报告），
+    # 未指定时才回退到该主机最近一次运行。
+    run_id = ctx["query"].get("run_id")
+    if run_id:
+        run = orders_svc.get(run_id)
+        if asset_id not in run.get("asset_ids", []):
+            raise ApiError(E_PARAM, "运行记录与主机不匹配", 422)
+    else:
+        row = orders_svc.latest_run(asset_id)
+        if not row:
+            raise ApiError(E_CONFLICT, "请先体检", 409)
+        run_id = row["id"]
     fmt = (ctx["query"].get("format") or "json").lower()
-    run_id = ctx["query"].get("run_id") or row["id"]
     data = reports.build(run_id, ctx["user"]["username"])
     if fmt == "md":
         return {"__raw__": True, "body": data["markdown"].encode("utf-8"),
@@ -333,6 +367,115 @@ def task_stop(ctx, task_id: str):
             "request_id": ctx["rid"]}
 
 
+# ---------------------------------------------------------------- 批量体检
+
+
+@route("POST", r"/api/v1/checks")
+def batch_check(ctx):
+    """一次体检多台主机（每台各自生成一次运行记录，单台失败互不影响）。"""
+    body = ctx["body"] or {}
+    bp_id = body.get("blueprint_id")
+    if bp_id is not None and not isinstance(bp_id, str):
+        raise ApiError(E_PARAM, "blueprint_id 必须是字符串", 422)
+    data = orders_svc.batch_check(body.get("asset_ids"), ctx["user"], (bp_id or "").strip() or None)
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
+# ---------------------------------------------------------------- 脚本部署
+
+
+@route("GET", r"/api/v1/scripts")
+def script_list(ctx):
+    auth.require(ctx["user"], "asset.read", "查看脚本")
+    return {"code": 0, "message": "success", "data": scripts_svc.list_scripts(), "request_id": ctx["rid"]}
+
+
+@route("POST", r"/api/v1/scripts")
+def script_create(ctx):
+    data = scripts_svc.create_script(ctx["body"] or {}, ctx["user"])
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
+@route("GET", r"/api/v1/scripts/(?P<script_id>[^/]+)")
+def script_detail(ctx, script_id: str):
+    auth.require(ctx["user"], "asset.read", "查看脚本")
+    return {"code": 0, "message": "success", "data": scripts_svc.get_script(script_id),
+            "request_id": ctx["rid"]}
+
+
+@route("POST", r"/api/v1/scripts/(?P<script_id>[^/]+)")
+def script_update(ctx, script_id: str):
+    data = scripts_svc.update_script(script_id, ctx["body"] or {}, ctx["user"])
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
+@route("DELETE", r"/api/v1/scripts/(?P<script_id>[^/]+)")
+def script_delete(ctx, script_id: str):
+    scripts_svc.delete_script(script_id, ctx["user"])
+    return {"code": 0, "message": "success", "data": None, "request_id": ctx["rid"]}
+
+
+@route("POST", r"/api/v1/scripts/(?P<script_id>[^/]+)/run")
+def script_run(ctx, script_id: str):
+    body = ctx["body"] or {}
+    data = scripts_svc.run_script(script_id, body.get("asset_ids"), body.get("args", ""), ctx["user"])
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
+@route("GET", r"/api/v1/script-runs")
+def script_runs(ctx):
+    auth.require(ctx["user"], "asset.read", "查看脚本执行记录")
+    limit = _int_arg(ctx["query"].get("limit"), "limit", 20, 1, 100)
+    return {"code": 0, "message": "success", "data": scripts_svc.list_runs(limit), "request_id": ctx["rid"]}
+
+
+@route("GET", r"/api/v1/script-runs/(?P<run_id>[^/]+)")
+def script_run_detail(ctx, run_id: str):
+    auth.require(ctx["user"], "asset.read", "查看脚本执行记录")
+    return {"code": 0, "message": "success", "data": scripts_svc.get_run(run_id), "request_id": ctx["rid"]}
+
+
+@route("POST", r"/api/v1/script-runs/(?P<run_id>[^/]+)/stop")
+def script_run_stop(ctx, run_id: str):
+    return {"code": 0, "message": "success", "data": scripts_svc.stop_run(run_id, ctx["user"]),
+            "request_id": ctx["rid"]}
+
+
+# ---------------------------------------------------------------- 漏洞扫描
+
+
+@route("GET", r"/api/v1/vuln/db")
+def vuln_db(ctx):
+    auth.require(ctx["user"], "asset.read", "查看漏洞特征库")
+    return {"code": 0, "message": "success", "data": vuln_svc.db_info(), "request_id": ctx["rid"]}
+
+
+@route("POST", r"/api/v1/vuln/sync")
+def vuln_sync(ctx):
+    data = vuln_svc.start_sync(ctx["user"])
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
+@route("POST", r"/api/v1/vuln/scan")
+def vuln_scan(ctx):
+    body = ctx["body"] or {}
+    data = vuln_svc.scan(body.get("asset_ids"), ctx["user"])
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
+@route("GET", r"/api/v1/vuln/scans")
+def vuln_scans(ctx):
+    auth.require(ctx["user"], "asset.read", "查看漏洞扫描记录")
+    limit = _int_arg(ctx["query"].get("limit"), "limit", 20, 1, 100)
+    return {"code": 0, "message": "success", "data": vuln_svc.list_scans(limit), "request_id": ctx["rid"]}
+
+
+@route("GET", r"/api/v1/vuln/scans/(?P<scan_id>[^/]+)")
+def vuln_scan_detail(ctx, scan_id: str):
+    auth.require(ctx["user"], "asset.read", "查看漏洞扫描结果")
+    return {"code": 0, "message": "success", "data": vuln_svc.get_scan(scan_id), "request_id": ctx["rid"]}
+
+
 # ---------------------------------------------------------------- 演示
 
 
@@ -341,7 +484,8 @@ def demo_drift(ctx):
     if not config.DEMO:
         raise ApiError(E_CONFLICT, "演示模式已关闭", 409)
     body = ctx["body"]
-    data = assets_svc.drift(body.get("asset_id"), int(body.get("count") or 3), ctx["user"])
+    count = _int_arg(body.get("count"), "count", 3, 1, 50)
+    data = assets_svc.drift(body.get("asset_id"), count, ctx["user"])
     return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
 
 

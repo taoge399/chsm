@@ -1,11 +1,14 @@
 /* CHSM 前端（内部精简版）
-   单文件 SPA：登录 / 首页 / 主机管理 / 体检与修复 / 安全报告 / 设置
+   单文件 SPA：登录 / 首页 / 主机管理 / 体检与修复 / 漏洞扫描 / 脚本部署 / 安全报告 / 设置
    无第三方依赖，所有图标为内联 SVG。 */
 
 const S = {
   user: null, csrf: '', page: 'home', assets: [], bps: [],
   ver: null, demo: null, dash: null,
   hostId: null, state: null, task: null, poll: null, checkTab: 'all', bpId: '',
+  selHosts: [], batch: null, batchView: 'single', fromBatch: false, batchSel: [],
+  scripts: [], scriptRuns: [], scriptRun: null, scriptPoll: null, scriptHostSel: [], scriptRunScriptId: null,
+  vuln: null, vulnDb: null, vulnSel: [], vulnInit: false, vulnHistory: [], vulnBusy: false, vulnSyncPoll: null,
   report: null, hostQ: '', hostEnv: 'all', confirmCb: null,
 };
 
@@ -126,6 +129,9 @@ const ICONS = {
   dot: '<circle cx="12" cy="12" r="3.5" fill="currentColor" stroke="none"/>',
   layers: '<path d="M12 2l10 5-10 5L2 7l10-5z"/><path d="M2 12l10 5 10-5"/><path d="M2 17l10 5 10-5"/>',
   eye: '<path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/>',
+  terminal: '<path d="M4 17l6-6-6-6"/><path d="M12 19h8"/>',
+  bug: '<path d="M8 6l-2-2M16 6l2-2M9 4h6"/><path d="M7 10h10v5a5 5 0 0 1-10 0v-5z"/><path d="M4 13h3M17 13h3M5 19l2.2-1.6M19 19l-2.2-1.6"/>',
+  chevronLeft: '<path d="M15 18l-6-6 6-6"/>',
 };
 
 function ico(name, cls = '') {
@@ -173,7 +179,15 @@ const TASK_STATUS = {
 
 const ACTIONS = {
   'run.checked': ['完成体检', 'shield', 'green'],
+  'run.batch_checked': ['批量体检', 'shield', 'green'],
   'run.verified': ['完成复验', 'checkCircle', 'green'],
+  'script.created': ['新增脚本', 'terminal', 'blue'],
+  'script.updated': ['修改脚本', 'terminal', 'slate'],
+  'script.deleted': ['删除脚本', 'trash', 'red'],
+  'script.run_started': ['执行脚本', 'play', 'blue'],
+  'script.run_finished': ['脚本执行结束', 'terminal', 'green'],
+  'script.run_stopped': ['急停脚本任务', 'stop', 'amber'],
+  'vuln.scan': ['漏洞扫描', 'bug', 'amber'],
   'order.plan_built': ['生成修复计划', 'fileText', 'slate'],
   'order.precheck': ['执行预检', 'search', 'slate'],
   'task.created': ['创建修复任务', 'tool', 'blue'],
@@ -217,7 +231,7 @@ function go(page) {
 function pageFromHash() {
   const m = (location.hash || '').match(/^#\/([a-z]+)/);
   const p = m ? m[1] : 'home';
-  return ['home', 'hosts', 'check', 'report', 'settings'].includes(p) ? p : 'home';
+  return ['home', 'hosts', 'check', 'vuln', 'scripts', 'report', 'settings'].includes(p) ? p : 'home';
 }
 
 window.addEventListener('hashchange', () => {
@@ -235,10 +249,12 @@ const NAV_MAIN = [
   { id: 'home', icon: 'home', label: '安全总览' },
   { id: 'hosts', icon: 'server', label: '主机管理' },
   { id: 'check', icon: 'shield', label: '体检与修复' },
+  { id: 'vuln', icon: 'bug', label: '漏洞扫描' },
+  { id: 'scripts', icon: 'terminal', label: '脚本部署' },
   { id: 'report', icon: 'fileText', label: '安全报告' },
 ];
 const NAV_SYS = [{ id: 'settings', icon: 'sliders', label: '系统设置' }];
-const TITLES = { home: '安全总览', hosts: '主机管理', check: '体检与修复', report: '安全报告', settings: '系统设置' };
+const TITLES = { home: '安全总览', hosts: '主机管理', check: '体检与修复', vuln: '漏洞扫描', scripts: '脚本部署', report: '安全报告', settings: '系统设置' };
 
 function navLink(n) {
   return `<a href="#/${n.id}" class="${S.page === n.id ? 'active' : ''}" title="${n.label}">${ico(n.icon)}<span class="txt">${n.label}</span></a>`;
@@ -294,9 +310,13 @@ function render() {
   const app = document.getElementById('app');
   if (!S.user) { app.innerHTML = loginView(); return; }
   if (S.page !== 'check') stopPoll();
+  if (S.page !== 'scripts') stopScriptPoll();
+  if (S.page !== 'vuln') stopVulnSyncPoll();
   if (S.page === 'home') return renderHome();
   if (S.page === 'hosts') return renderHosts();
   if (S.page === 'check') return renderCheck();
+  if (S.page === 'vuln') return renderVuln();
+  if (S.page === 'scripts') return renderScripts();
   if (S.page === 'report') return renderReport();
   if (S.page === 'settings') return renderSettings();
   renderHome();
@@ -780,6 +800,8 @@ function clearHostFilter() {
 
 function openCheck(assetId) {
   S.hostId = assetId;
+  S.selHosts = [assetId];
+  S.fromBatch = false;
   try { localStorage.setItem('chsm_host', assetId); } catch (_) { /* ignore */ }
   S.state = null; S.task = null; S.checkTab = 'all';
   go('check');
@@ -800,8 +822,36 @@ async function hostAction(assetId, action) {
           </dl>
         </div>
         <div class="modal-foot"><button class="btn primary" onclick="closeModal()">知道了</button></div>`);
-    } else {
-      toast('已登记主机指纹');
+      await renderHosts();
+      return;
+    }
+    if (action === 'trust-host') {
+      if (r.ok === false) { toast(r.detail || '未能登记主机指纹', true); return; }
+      if (r.pending) {
+        const host = S.assets.find((x) => x.id === assetId) || {};
+        confirmDialog({
+          title: '核对并登记主机指纹',
+          sub: host.hostname || assetId,
+          danger: false,
+          okText: '指纹一致，确认登记',
+          html: `<div class="banner warn">${ico('key')}<div>请与云控制台 / 机房登记的指纹逐字核对，<b>一致才确认</b>；不一致说明可能被中间人替换。</div></div>
+            <dl class="kv mt16">
+              <dt>扫描到的指纹</dt><dd class="mono" style="word-break:break-all">${esc(r.fingerprint || '—')}</dd>
+              <dt>公钥条数</dt><dd>${esc(r.keys ?? '—')}</dd>
+              <dt>说明</dt><dd>${esc(r.detail || '')}</dd>
+            </dl>`,
+          onOk: async () => {
+            const cr = await api('POST', `/api/v1/assets/${assetId}/trust-host`, { confirm: true, fingerprint: r.fingerprint });
+            if (cr.ok === false) { toast(cr.detail || '指纹登记失败', true); return; }
+            toast('指纹已核对并登记');
+            await renderHosts();
+          },
+        });
+        return;
+      }
+      toast('指纹已登记');
+      await renderHosts();
+      return;
     }
     await renderHosts();
   } catch (e) { showErr(e); }
@@ -827,7 +877,7 @@ function openHostModal() {
     ${modalHead('新增主机', '录入一台需要体检与修复的主机')}
     <div class="modal-body">
       <div class="form-grid">
-        <div class="field"><label>主机名 *</label><input id="f_hostname" placeholder="ctyun-test-01"></div>
+        <div class="field"><label>主机名 *</label><input id="f_hostname" placeholder="web-test-01"></div>
         <div class="field"><label>管理 IP *</label><input id="f_ip" placeholder="10.0.0.21"></div>
         <div class="field"><label>操作系统名称 *</label><input id="f_os_name" placeholder="Ubuntu / Rocky Linux"></div>
         <div class="field"><label>系统版本 *</label><input id="f_os_version" placeholder="24.04 / 9.4"></div>
@@ -911,6 +961,32 @@ function stopPoll() {
   if (S.poll) { clearInterval(S.poll); S.poll = null; }
 }
 
+function hostPickHtml(sel, fnName) {
+  if (!S.assets.length) return '<div class="pick-empty">还没有纳管主机</div>';
+  return S.assets.map((a) => {
+    const on = sel.includes(a.id);
+    const st = statusMeta(a.status);
+    const os = a.os_label || ((a.os_name || '') + ' ' + (a.os_version || '')).trim();
+    return `<div class="pick ${on ? 'on' : ''}" role="checkbox" aria-checked="${on}" onclick="${fnName}('${esc(a.id)}')">
+      <span class="pick-box">${ico('check')}</span>
+      <div class="pick-main">
+        <div class="host-name">${esc(a.hostname)}</div>
+        <div class="pick-sub">${esc(a.management_ip)} · ${esc(a.environment_label || a.environment || '')} · ${esc(os)}</div>
+      </div>
+      <span class="badge ${st.cls}"><span class="dot"></span>${esc(st.label)}</span>
+    </div>`;
+  }).join('');
+}
+
+function currentBpValue() {
+  const el = document.getElementById('selBp');
+  return el ? el.value : (S.bpId || '');
+}
+
+function checkBtnLabel() {
+  return S.selHosts.length > 1 ? `批量体检（${S.selHosts.length} 台）` : '一键体检';
+}
+
 async function renderCheck() {
   const app = document.getElementById('app');
   app.innerHTML = shell(skeletonPage('体检与修复', '选择主机与蓝图，执行体检 → 修复 → 复验'));
@@ -920,48 +996,243 @@ async function renderCheck() {
   } catch (e) { showErr(e); return; }
 
   if (!S.hostId) { try { S.hostId = localStorage.getItem('chsm_host'); } catch (_) { S.hostId = null; } }
-  if (!S.assets.some((a) => a.id === S.hostId)) {
+  const valid = new Set(S.assets.map((a) => a.id));
+  if (!valid.has(S.hostId)) {
     S.hostId = S.assets.length ? S.assets[0].id : null;
   }
+  S.selHosts = (S.selHosts || []).filter((id) => valid.has(id));
+  if (!S.selHosts.length && S.hostId) S.selHosts = [S.hostId];
+  if (S.selHosts.length === 1) S.hostId = S.selHosts[0];
 
-  const hostOpts = S.assets.map((a) =>
-    `<option value="${esc(a.id)}" ${a.id === S.hostId ? 'selected' : ''}>${esc(a.hostname)} · ${esc(a.management_ip)}（${esc(a.environment_label)}）</option>`
-  ).join('');
-  const bpOpts = `<option value="">自动（按系统推荐）</option>` + S.bps.map((b) =>
-    `<option value="${esc(b.blueprint_id)}" ${b.blueprint_id === S.bpId ? 'selected' : ''}>${esc(b.name)}</option>`).join('');
-
-  const canRun = can('order.write');
   const html = `
     ${pageHead('体检与修复', '选择主机与蓝图，执行体检 → 修复 → 复验', `
-      <button class="btn" title="刷新状态" onclick="loadState()">${ico('refresh')}刷新</button>`)}
+      <button class="btn" title="刷新状态" onclick="renderCheck()">${ico('refresh')}刷新</button>`)}
     ${S.assets.length ? `
-    <div class="card pad">
-      <div class="check-bar">
-        <div class="field"><label>选择主机</label><select id="selHost">${hostOpts}</select></div>
-        <div class="field"><label>体检蓝图</label><select id="selBp">${bpOpts}</select></div>
-        <button class="btn ok lg" id="btnCheck" onclick="doCheck()" ${canRun ? '' : 'disabled'}>${ico('play')}一键体检</button>
-      </div>
-    </div>
+    <div class="card pad" id="checkPicks"></div>
+    <div id="batchBack"></div>
     <div id="checkBody" class="mt16"></div>` : `
     <div class="card pad"><div class="empty" style="padding:56px 20px">
       <div class="empty-ico">${ico('server')}</div><div class="empty-title">还没有纳管主机</div>
       <div class="empty-text">先到「主机管理」新增或导入一台主机，再回来做体检。</div>
       <button class="btn primary" onclick="go('hosts')">${ico('plus')}去添加主机</button></div></div>`}`;
   app.innerHTML = shell(html);
+  if (!S.assets.length) return;
 
-  const sel = document.getElementById('selHost');
-  if (sel) {
-    sel.onchange = () => {
-      S.hostId = sel.value;
-      try { localStorage.setItem('chsm_host', S.hostId); } catch (_) { /* ignore */ }
-      S.state = null; S.task = null; S.checkTab = 'all';
-      stopPoll();
-      loadState();
-    };
+  paintCheckPicks();
+  paintBatchBack();
+  const n = S.selHosts.length;
+  if (n === 1) {
+    try { localStorage.setItem('chsm_host', S.hostId); } catch (_) { /* ignore */ }
+    await loadState();
+  } else if (n > 1) {
+    S.fromBatch = false;
+    paintBatchBack();
+    renderBatchBody();
+  } else {
+    paintCheckEmptyBody();
   }
+}
+
+function paintCheckPicks() {
+  const box = document.getElementById('checkPicks');
+  if (!box) return;
+  const n = S.selHosts.length;
+  const canRun = can('order.write');
+  const bpOpts = `<option value="">自动（按系统推荐）</option>` + S.bps.map((b) =>
+    `<option value="${esc(b.blueprint_id)}" ${b.blueprint_id === S.bpId ? 'selected' : ''}>${esc(b.name)}</option>`).join('');
+  box.innerHTML = `
+    <div class="row-between" style="margin-bottom:10px;gap:10px;flex-wrap:wrap">
+      <div><h3 class="card-title">${ico('server')}选择主机 <span class="tag">已选 ${n} / ${S.assets.length}</span></h3>
+        <p class="card-desc">可单选一台做体检与修复，也可多选后批量体检；体检只读，不改动主机</p></div>
+      <div class="row">
+        <button class="btn sm ghost" onclick="pickAllHosts()">全选</button>
+        <button class="btn sm ghost" onclick="pickNoHosts()">清空</button>
+      </div>
+    </div>
+    <div class="pick-grid" id="pickGrid">${hostPickHtml(S.selHosts, 'toggleHostPick')}</div>
+    <div class="pick-bar">
+      <div class="field"><label>体检蓝图${n > 1 ? '（多选时统一使用）' : ''}</label><select id="selBp">${bpOpts}</select></div>
+      <button class="btn ok lg" id="btnCheck" onclick="doCheckOrBatch()" ${canRun && n >= 1 ? '' : 'disabled'}>${ico('play')}${checkBtnLabel()}</button>
+    </div>
+    <div id="bpInfo" class="small muted" style="margin-top:8px"></div>`;
   const selBp = document.getElementById('selBp');
-  if (selBp) selBp.onchange = () => { S.bpId = selBp.value; };
-  if (S.assets.length) await loadState();
+  if (selBp) selBp.onchange = () => { S.bpId = selBp.value; paintBpInfo(); };
+  paintBpInfo();
+}
+
+function paintCheckEmptyBody() {
+  const body = document.getElementById('checkBody');
+  if (!body) return;
+  body.innerHTML = `<div class="card pad"><div class="empty" style="padding:44px 20px">
+    <div class="empty-ico">${ico('shield')}</div><div class="empty-title">请选择要体检的主机</div>
+    <div class="empty-text">在上方主机卡片中勾选一台或多台，再点击体检按钮。体检为只读检查，不会改动主机配置。</div></div></div>`;
+}
+
+function toggleHostPick(id) {
+  const idx = S.selHosts.indexOf(id);
+  if (idx >= 0) S.selHosts.splice(idx, 1);
+  else {
+    if (S.selHosts.length >= 50) { toast('一次最多体检 50 台主机', true); return; }
+    S.selHosts.push(id);
+  }
+  afterCheckSelectionChange();
+}
+
+function pickAllHosts() {
+  S.selHosts = S.assets.slice(0, 50).map((a) => a.id);
+  if (S.assets.length > 50) toast('一次最多体检 50 台，已选中前 50 台', true);
+  afterCheckSelectionChange();
+}
+
+function pickNoHosts() {
+  S.selHosts = [];
+  afterCheckSelectionChange();
+}
+
+function afterCheckSelectionChange() {
+  S.fromBatch = false;
+  const n = S.selHosts.length;
+  stopPoll();
+  if (n === 1) {
+    const id = S.selHosts[0];
+    if (id !== S.hostId || !S.state) {
+      S.hostId = id;
+      S.state = null; S.task = null; S.checkTab = 'all';
+      try { localStorage.setItem('chsm_host', id); } catch (_) { /* ignore */ }
+      paintCheckPicks();
+      paintBatchBack();
+      loadState();
+    } else {
+      paintCheckPicks();
+      paintBatchBack();
+    }
+  } else if (n > 1) {
+    S.state = null; S.task = null;
+    paintCheckPicks();
+    paintBatchBack();
+    renderBatchBody();
+  } else {
+    S.state = null; S.task = null;
+    paintCheckPicks();
+    paintBatchBack();
+    paintCheckEmptyBody();
+  }
+}
+
+function paintBatchBack() {
+  const el = document.getElementById('batchBack');
+  if (!el) return;
+  if (S.fromBatch && S.batch) {
+    el.innerHTML = `<div class="mt12"><button class="btn sm ghost" onclick="backToBatch()">${ico('chevronLeft')}返回批量体检结果</button>
+      <span class="small muted" style="margin-left:8px">正在查看单机详情，可继续修复与复验</span></div>`;
+  } else el.innerHTML = '';
+}
+
+function backToBatch() {
+  if (S.batchSel && S.batchSel.length) S.selHosts = S.batchSel.slice();
+  else if (S.batch && S.batch.results) S.selHosts = S.batch.results.map((r) => r.asset_id);
+  S.fromBatch = false;
+  if (S.selHosts.length > 1) {
+    S.state = null; S.task = null;
+    stopPoll();
+    paintCheckPicks();
+    paintBatchBack();
+    renderBatchBody();
+  } else {
+    afterCheckSelectionChange();
+  }
+}
+
+function openBatchHost(id) {
+  S.fromBatch = true;
+  S.selHosts = [id];
+  S.hostId = id;
+  S.state = null; S.task = null; S.checkTab = 'all';
+  try { localStorage.setItem('chsm_host', id); } catch (_) { /* ignore */ }
+  stopPoll();
+  paintCheckPicks();
+  paintBatchBack();
+  window.scrollTo(0, 0);
+  loadState();
+}
+
+function assetName(id) {
+  const a = S.assets.find((x) => x.id === id);
+  return a ? a.hostname : id;
+}
+
+function renderBatchBody() {
+  const el = document.getElementById('checkBody');
+  if (!el) return;
+  const n = S.selHosts.length;
+  const b = S.batch;
+  if (!b) {
+    el.innerHTML = `<div class="card pad"><div class="empty" style="padding:44px 20px">
+      <div class="empty-ico">${ico('shield')}</div>
+      <div class="empty-title">已选择 ${n} 台主机</div>
+      <div class="empty-text">点击上方「批量体检（${n} 台）」，将逐台执行只读体检并各自生成记录；单台失败不会影响其它主机。体检完成后可逐台查看详情再修复与复验。</div>
+    </div></div>`;
+    return;
+  }
+  const sm = b.summary || {};
+  const results = b.results || [];
+  const rows = results.map((r) => {
+    if (!r.ok) {
+      return `<div class="run-host failed">
+        <div class="run-host-head">
+          <span class="host-name">${esc(r.hostname || assetName(r.asset_id))}</span>
+          ${badge('err', '体检失败')}
+          <span class="small muted">${esc(r.asset_id || '')}</span>
+        </div>
+        <div class="small" style="color:var(--danger-ink);margin-top:6px">${esc(r.error || '体检失败')}${r.hint ? '：' + esc(r.hint) : ''}</div>
+      </div>`;
+    }
+    const s = r.summary || {};
+    const rate = r.rate;
+    const rs = RUN_STATUS[r.status] || { cls: 'slate', label: r.status_label || r.status };
+    return `<div class="run-host">
+      <div class="run-host-head">
+        <span class="host-name">${esc(r.hostname || assetName(r.asset_id))}</span>
+        ${badge(rs.cls, r.status_label || rs.label)}
+        ${r.blueprint_name ? `<span class="tag blue">${esc(r.blueprint_name)}</span>` : ''}
+        <span class="grow"></span>
+        <span class="small muted">${esc(fmtTime(r.created_at))}</span>
+        <button class="btn sm soft" onclick="openBatchHost('${esc(r.asset_id)}')">${ico('arrowRight')}查看详情</button>
+      </div>
+      <div class="chip-grid" style="margin-top:8px">
+        <div class="stat-chip"><b>${s.total ?? 0}</b>检查项</div>
+        <div class="stat-chip ok"><b>${s.compliant ?? 0}</b>通过</div>
+        <div class="stat-chip warn"><b>${s.fixable ?? 0}</b>待修复</div>
+        <div class="stat-chip"><b>${s.manual ?? 0}</b>需人工</div>
+        <div class="stat-chip err"><b>${s.forbidden ?? 0}</b>禁止自动</div>
+        <div class="stat-chip"><b>${rate == null ? '—' : rate + '%'}</b>合规率</div>
+      </div>
+    </div>`;
+  }).join('');
+  el.innerHTML = `<div class="card pad">
+    <div class="row-between" style="gap:10px;flex-wrap:wrap">
+      <div><h3 class="card-title">${ico('layers')}批量体检结果</h3>
+        <p class="card-desc">体检于 ${esc(fmtTime(b.checked_at, true))} · 共 ${sm.total ?? results.length} 台 · 成功 ${sm.ok ?? 0} 台 · 失败 ${sm.failed ?? 0} 台 · 有待修复项 ${sm.with_fixable ?? 0} 台</p></div>
+    </div>
+    <div class="mt12">${rows || '<div class="empty"><div class="empty-title">没有结果</div></div>'}</div>
+  </div>`;
+}
+
+function paintBpInfo() {
+  const box = document.getElementById('bpInfo');
+  if (!box) return;
+  const cur = S.selHosts.length === 1 ? S.assets.find((a) => a.id === S.selHosts[0]) : null;
+  const auto = cur && cur.recommended_blueprint;
+  const id = S.bpId || auto;
+  const bp = S.bps.find((b) => b.blueprint_id === id);
+  if (!bp) {
+    box.textContent = S.selHosts.length > 1 ? '未指定蓝图：每台主机按各自系统自动推荐；指定后可统一按同一蓝图体检。' : '';
+    return;
+  }
+  const std = (bp.aligned_standards || []).map((s) => s.name + (s.clause ? ' ' + s.clause : '')).join('；');
+  const autoTxt = !S.bpId && auto ? '（按主机自动推荐）' : (S.selHosts.length > 1 ? '（已选蓝图，批量统一使用）' : '');
+  box.innerHTML = `${ico('layers')} ${esc(bp.name)}${esc(autoTxt)} · ${esc(bp.rule_count)} 条规则`
+    + (std ? ` · 对齐标准：<b>${esc(std)}</b>` : '');
 }
 
 async function loadState() {
@@ -976,8 +1247,14 @@ async function loadState() {
   } catch (e) { showErr(e); }
 }
 
-function itemStatus(it) {
+function itemStatus(it, run) {
   if (it.action === 'compliant') return { cls: 'ok', label: '通过' };
+  const v = run && run.verify;
+  if (run && run.status === 'verified' && v) {
+    if ((v.still_bad || []).some((x) => x.code === it.code)) return { cls: 'err', label: '仍未达标' };
+    if ((v.residual || []).some((x) => x.code === it.code)) return { cls: 'violet', label: '遗留项' };
+    if (it.action === 'auto' || it.action === 'confirm') return { cls: 'ok', label: '已达标' };
+  }
   if (it.action === 'auto' || it.action === 'confirm') {
     return it.skipped ? { cls: 'slate', label: '已跳过' } : { cls: 'warn', label: '待修复' };
   }
@@ -1023,9 +1300,10 @@ function renderCheckBody(keepScroll) {
   const items = host.items || [];
   const stats = plan.stats || {};
   const busy = run.status === 'executing' || (S.task && S.task.status === 'running');
+  const verified = run.status === 'verified';
   const canRun = can('order.write');
 
-  const fixable = items.filter((i) => (i.action === 'auto' || i.action === 'confirm') && !i.skipped);
+  const fixable = verified ? [] : items.filter((i) => (i.action === 'auto' || i.action === 'confirm') && !i.skipped);
   const compliantCount = items.filter((i) => i.action === 'compliant').length;
   const otherCount = items.length - fixable.length - compliantCount;
   const rate = items.length ? Math.round(compliantCount * 100 / items.length) : 0;
@@ -1060,6 +1338,7 @@ function renderCheckBody(keepScroll) {
         <button class="btn" id="btnVerify" ${busy ? 'disabled' : ''} onclick="doVerify(false)">${ico('refresh')}复验</button>
         <button class="btn ghost" onclick="go('report')">${ico('fileText')}查看报告</button>
       </div>
+      ${verified ? '<div class="small muted" style="text-align:center;margin-top:6px">已复验：如需继续修复，请先重新体检生成新计划</div>' : ''}
     </div>
   </div>`;
 
@@ -1069,10 +1348,10 @@ function renderCheckBody(keepScroll) {
   // 检查项筛选
   const tab = S.checkTab || 'all';
   const filtered = items.filter((it) => {
-    const isFix = (it.action === 'auto' || it.action === 'confirm') && !it.skipped;
+    const isFix = !verified && (it.action === 'auto' || it.action === 'confirm') && !it.skipped;
     if (tab === 'todo') return isFix;
-    if (tab === 'ok') return it.action === 'compliant';
-    if (tab === 'other') return !isFix && it.action !== 'compliant';
+    if (tab === 'ok') return it.action === 'compliant' || (verified && itemStatus(it, run).cls === 'ok');
+    if (tab === 'other') return !isFix && it.action !== 'compliant' && !(verified && itemStatus(it, run).cls === 'ok');
     return true;
   });
   const tabs = [
@@ -1083,8 +1362,8 @@ function renderCheckBody(keepScroll) {
   ].map(([k, label, n]) => `<button class="${tab === k ? 'on' : ''}" onclick="setCheckTab('${k}')">${label} <span class="cnt">${n}</span></button>`).join('');
 
   const rows = filtered.map((it) => {
-    const stt = itemStatus(it);
-    const canFix = (it.action === 'auto' || it.action === 'confirm') && !it.skipped;
+    const stt = itemStatus(it, run);
+    const canFix = !verified && (it.action === 'auto' || it.action === 'confirm') && !it.skipped;
     const sev = it.severity ? `<span class="sev ${esc(it.severity)}">${esc(sevLabel(it.severity))}</span>` : '';
     const same = it.action === 'compliant' || String(it.current) === String(it.target);
     const valHtml = same
@@ -1097,6 +1376,7 @@ function renderCheckBody(keepScroll) {
         <div class="item-meta"><span class="tag">${esc(it.code)}</span>${it.category_label ? `<span class="small muted">${esc(it.category_label)}</span>` : ''}
           ${it.skipped ? '<span class="tag">已跳过</span>' : ''}</div>
         ${it.note ? `<div class="item-note">${esc(it.note)}</div>` : ''}
+        ${(it.standards && it.standards.length) ? `<div class="item-note small muted">${ico('layers')} 标准依据：${esc(it.standards.join('；'))}</div>` : ''}
       </td>
       <td data-label="当前值 → 目标值">${valHtml}</td>
       <td class="nowrap" data-label="处理方式">${it.action === 'compliant' ? '' : `<span class="small">${esc(it.action_label || '')}</span>`}</td>
@@ -1200,10 +1480,21 @@ function renderVerifyHtml(v) {
   </div>`;
 }
 
+function doCheckOrBatch() {
+  if (S.selHosts.length > 1) return doBatchCheck();
+  return doCheck();
+}
+
+function resetCheckButton() {
+  const btn2 = document.getElementById('btnCheck');
+  if (!btn2) return;
+  btn2.disabled = !can('order.write') || !S.selHosts.length;
+  btn2.innerHTML = `${ico('play')}${checkBtnLabel()}`;
+}
+
 async function doCheck() {
   if (!S.hostId) return;
-  const selBp = document.getElementById('selBp');
-  const bp = selBp ? selBp.value : '';
+  const bp = currentBpValue();
   const btn = document.getElementById('btnCheck');
   if (btn) { btn.disabled = true; btn.innerHTML = `${ico('refresh')}体检中…`; }
   try {
@@ -1215,8 +1506,31 @@ async function doCheck() {
     toast(changes ? `体检完成：发现 ${changes} 项待修复` : '体检完成：未发现待修复项');
     renderCheckBody(false);
   } catch (e) { showErr(e); }
-  const btn2 = document.getElementById('btnCheck');
-  if (btn2) { btn2.disabled = false; btn2.innerHTML = `${ico('play')}一键体检`; }
+  resetCheckButton();
+}
+
+async function doBatchCheck() {
+  const ids = S.selHosts.slice();
+  if (!ids.length) return;
+  const bp = currentBpValue();
+  const btn = document.getElementById('btnCheck');
+  if (btn) { btn.disabled = true; btn.innerHTML = `${ico('refresh')}批量体检中（${ids.length} 台）…`; }
+  try {
+    const body = { asset_ids: ids };
+    if (bp) body.blueprint_id = bp;
+    const res = await api('POST', '/api/v1/checks', body);
+    S.batch = res;
+    S.batchSel = ids.slice();
+    S.fromBatch = false;
+    const sm = res.summary || {};
+    toast(`批量体检完成：成功 ${sm.ok ?? 0} 台，失败 ${sm.failed ?? 0} 台`, !!(sm.failed));
+    if (S.page === 'check') {
+      paintCheckPicks();
+      paintBatchBack();
+      renderBatchBody();
+    }
+  } catch (e) { showErr(e); }
+  resetCheckButton();
 }
 
 async function doFix(codes) {
@@ -1412,7 +1726,8 @@ async function renderSettings() {
       <div class="kv-card"><div class="k">平台版本</div><div class="v">${esc(p.version || '—')} <span class="tag" style="margin-left:4px">${esc(p.commit || p.build || 'dev')}</span></div></div>
       <div class="kv-card"><div class="k">数据库 schema</div><div class="v mono">v${esc(ver ? ver.schema_version : '—')}</div></div>
       <div class="kv-card"><div class="k">执行通道</div><div class="v">${ex.simulated ? badge('warn', '仿真（不连真实主机）') : badge('ok', 'SSH 真实执行（' + (ex.mode || '') + '）')}</div></div>
-      <div class="kv-card"><div class="k">规则包</div><div class="v">${esc(pack.active || '—')} <span class="small muted">· ${pack.rule_count ?? '—'} 条规则</span></div></div>
+      <div class="kv-card"><div class="k">规则包</div><div class="v">${esc(pack.active || '—')} <span class="small muted">· ${pack.rule_count ?? '—'} 条规则</span>
+        ${(ver && ver.standards && ver.standards.length) ? `<div class="small muted" style="margin-top:4px;font-weight:500">对齐标准：${esc(ver.standards.map((s) => s.name).join(' / '))}</div>` : ''}</div></div>
     </div>
     ${isAdmin ? `
       <div class="divider"></div>
@@ -1512,6 +1827,743 @@ async function runSelfCheck() {
     if (box) box.innerHTML = selfCheckHtml(sc);
     toast(sc.ok ? '自检通过，未发现错误' : `自检发现 ${sc.errors} 个错误`, !sc.ok);
   } catch (e) { showErr(e); }
+}
+
+/* ---------------- 漏洞扫描 ---------------- */
+
+function sevTag(sev, label) {
+  const s = sev || 'info';
+  return `<span class="sev ${esc(s)}">${esc(label || sevLabel(s) || s)}</span>`;
+}
+
+async function renderVuln() {
+  const app = document.getElementById('app');
+  app.innerHTML = shell(skeletonPage('漏洞扫描', '基于离线漏洞特征库，对主机已装软件包版本与对外监听端口做只读扫描'));
+  try {
+    await loadAssets();
+    S.vulnDb = await api('GET', '/api/v1/vuln/db');
+  } catch (e) {
+    showErr(e);
+    app.innerHTML = shell(pageHead('漏洞扫描', '') + `<div class="card pad"><div class="banner err">${ico('alert')}<div>加载失败：${esc(e.message)}${e.hint ? '（' + esc(e.hint) + '）' : ''}</div></div></div>`);
+    return;
+  }
+  try { S.vulnHistory = await api('GET', '/api/v1/vuln/scans?limit=20'); } catch (_) { S.vulnHistory = S.vulnHistory || []; }
+  const valid = new Set(S.assets.map((a) => a.id));
+  if (!S.vulnInit) {
+    S.vulnSel = S.assets.map((a) => a.id);
+    S.vulnInit = true;
+  }
+  S.vulnSel = S.vulnSel.filter((id) => valid.has(id));
+
+  const db = S.vulnDb || {};
+  const syn = db.synced || null;
+  const sync = db.sync || {};
+  const syncedDistros = syn ? Object.entries(syn.distros || {}) : [];
+  const dbSub = syn
+    ? `同步库 ${esc(syn.db_version || '')} · ${esc(syn.records || 0)} 条通告记录 · 覆盖 ${syncedDistros.length} 个发行版 · ${(Number(syn.size_bytes || 0) / 1048576).toFixed(1)} MB · 构建于 ${esc(String(syn.built_at || '').replace('T', ' ').slice(0, 16))}`
+    : `内置示例特征：CVE ${esc(db.cve_count ?? 0)} 条 · 高危端口规则 ${esc(db.port_count ?? 0)} 条（尚未同步发行版漏洞库）`;
+  const distroTags = syncedDistros.map(([k, rels]) =>
+    `<span class="tag" title="${esc((rels || []).join(', '))}">${esc(k)} · ${esc((rels || []).length)} 版</span>`).join('');
+  const builtinTags = (db.cves || []).slice(0, 6).map((c) => `<span class="tag" title="${esc(c.title || '')}">${esc(c.id || '')}</span>`).join('');
+  const canSync = can('system.admin');
+  const html = `
+    ${pageHead('漏洞扫描', '对主机已装软件包版本做发行版修复版本比对，并检查对外监听的高危端口（只读采集）', `
+      <button class="btn" title="刷新" onclick="reloadVuln()">${ico('refresh')}刷新</button>`)}
+    <div class="card pad">
+      <div class="row-between" style="align-items:flex-start;gap:12px">
+        <div>
+          <h3 class="card-title">${ico('bug')}漏洞库 <span class="tag ${syn ? 'blue' : 'amber'}">${esc(db.version || '—')}</span>${syn ? '<span class="tag green">发行版同步库</span>' : '<span class="tag amber">仅内置示例</span>'}</h3>
+          <p class="card-desc">${dbSub}</p>
+        </div>
+        <div class="row" style="gap:5px;flex-wrap:wrap;justify-content:flex-end">${syn ? distroTags : builtinTags}</div>
+      </div>
+      ${db.notes ? `<div class="banner ${syn ? 'info' : 'warn'}" style="margin-top:10px">${ico('info')}<div>${esc(db.notes)}</div></div>` : ''}
+      ${syn ? '' : `<div class="banner warn" style="margin-top:10px">${ico('alert')}<div>当前只有内置演示特征，覆盖面很小。${canSync ? '点击下方「同步漏洞库」，从 OSV / Ubuntu OVAL 拉取各发行版官方安全通告的修复版本并生成本地紧凑库（首次约几分钟；库文件存放在数据目录，不随软件分发）。' : '请联系管理员同步漏洞库。'}</div></div>`}
+      ${canSync ? `<div class="row-between" style="margin-top:10px;gap:10px;flex-wrap:wrap">
+        <div class="small muted" id="vulnSyncState">${sync.running ? esc(sync.progress || '正在同步…') : esc(sync.message || '')}</div>
+        <button class="btn" id="btnVulnSync" onclick="doVulnSync()" ${sync.running ? 'disabled' : ''}>${ico('refresh')}${sync.running ? '同步中…' : '同步漏洞库'}</button>
+      </div>` : ''}
+    </div>
+    ${S.assets.length ? `
+    <div class="card pad mt16">
+      <div class="row-between" style="margin-bottom:10px;gap:10px;flex-wrap:wrap">
+        <div><h3 class="card-title">${ico('server')}选择扫描主机 <span class="tag" id="vulnSelCount"></span></h3>
+          <p class="card-desc">只读采集：已安装软件包版本、内核版本、监听端口；不会改动主机</p></div>
+        <div class="row">
+          <button class="btn sm ghost" onclick="vulnPickAll()">全选</button>
+          <button class="btn sm ghost" onclick="vulnPickNone()">清空</button>
+          <button class="btn ok" id="btnVulnScan" onclick="doVulnScan()">${ico('bug')}开始扫描</button>
+        </div>
+      </div>
+      <div class="pick-grid" id="vulnPickGrid"></div>
+    </div>` : `
+    <div class="card pad mt16"><div class="empty" style="padding:40px 20px">
+      <div class="empty-ico">${ico('server')}</div><div class="empty-title">还没有纳管主机</div>
+      <div class="empty-text">先到「主机管理」新增主机后再做漏洞扫描。</div>
+      <button class="btn primary" onclick="go('hosts')">${ico('plus')}去添加主机</button></div></div>`}
+    <div id="vulnResult" class="mt16"></div>
+    <div class="card pad mt16">
+      <h3 class="card-title">${ico('clock')}扫描历史</h3>
+      <div id="vulnHistory" class="mt12"></div>
+    </div>`;
+  app.innerHTML = shell(html);
+  paintVulnPicks();
+  paintVulnResult();
+  paintVulnHistory();
+  if (sync.running) startVulnSyncPoll();
+}
+
+function reloadVuln() {
+  S.vulnDb = null;
+  S.vulnHistory = [];
+  renderVuln();
+}
+
+function stopVulnSyncPoll() {
+  if (S.vulnSyncPoll) { clearInterval(S.vulnSyncPoll); S.vulnSyncPoll = null; }
+}
+
+async function doVulnSync() {
+  const btn = document.getElementById('btnVulnSync');
+  const hint = document.getElementById('vulnSyncState');
+  if (btn) { btn.disabled = true; btn.innerHTML = `${ico('refresh')}同步中…`; }
+  if (hint) hint.textContent = '同步已启动：正在下载并解析各发行版安全通告（首次约需几分钟）…';
+  try {
+    await api('POST', '/api/v1/vuln/sync', {});
+    startVulnSyncPoll();
+  } catch (e) {
+    showErr(e);
+    if (btn) { btn.disabled = false; btn.innerHTML = `${ico('refresh')}同步漏洞库`; }
+    if (hint) hint.textContent = '';
+  }
+}
+
+function startVulnSyncPoll() {
+  stopVulnSyncPoll();
+  S.vulnSyncPoll = setInterval(async () => {
+    if (S.page !== 'vuln') { stopVulnSyncPoll(); return; }
+    let d;
+    try { d = await api('GET', '/api/v1/vuln/db'); } catch (_) { return; }
+    S.vulnDb = d;
+    const st = d.sync || {};
+    const hint = document.getElementById('vulnSyncState');
+    if (st.running) {
+      if (hint) hint.textContent = st.progress || '正在同步…';
+      return;
+    }
+    stopVulnSyncPoll();
+    toast(st.message || (st.ok ? '漏洞库同步完成' : '漏洞库同步失败'), st.ok === false);
+    if (S.page === 'vuln') renderVuln();
+  }, 1500);
+}
+
+function toggleVulnPick(id) {
+  const idx = S.vulnSel.indexOf(id);
+  if (idx >= 0) S.vulnSel.splice(idx, 1);
+  else {
+    if (S.vulnSel.length >= 50) { toast('一次最多扫描 50 台主机', true); return; }
+    S.vulnSel.push(id);
+  }
+  paintVulnPicks();
+}
+
+function vulnPickAll() {
+  S.vulnSel = S.assets.slice(0, 50).map((a) => a.id);
+  if (S.assets.length > 50) toast('一次最多扫描 50 台，已选中前 50 台', true);
+  paintVulnPicks();
+}
+
+function vulnPickNone() {
+  S.vulnSel = [];
+  paintVulnPicks();
+}
+
+function paintVulnPicks() {
+  const grid = document.getElementById('vulnPickGrid');
+  if (grid) grid.innerHTML = hostPickHtml(S.vulnSel, 'toggleVulnPick');
+  const cnt = document.getElementById('vulnSelCount');
+  if (cnt) cnt.textContent = `已选 ${S.vulnSel.length} / ${S.assets.length}`;
+  const btn = document.getElementById('btnVulnScan');
+  if (btn) {
+    btn.disabled = S.vulnBusy || !S.vulnSel.length || !can('order.write');
+    btn.innerHTML = S.vulnBusy ? `${ico('refresh')}扫描中…` : `${ico('bug')}开始扫描${S.vulnSel.length > 1 ? '（' + S.vulnSel.length + ' 台）' : ''}`;
+  }
+}
+
+async function doVulnScan() {
+  if (S.vulnBusy) return;
+  if (!S.vulnSel.length) { toast('请先选择要扫描的主机', true); return; }
+  S.vulnBusy = true;
+  paintVulnPicks();
+  try {
+    const res = await api('POST', '/api/v1/vuln/scan', { asset_ids: S.vulnSel.slice() });
+    S.vuln = res;
+    const sm = res.summary || {};
+    toast(`扫描完成：${sm.hosts ?? 0} 台主机，发现 ${sm.findings ?? 0} 项疑似风险（${sm.hosts_with_findings ?? 0} 台命中）`, !!(sm.findings));
+    try { S.vulnHistory = await api('GET', '/api/v1/vuln/scans?limit=20'); } catch (_) { /* ignore */ }
+    if (S.page === 'vuln') { paintVulnResult(); paintVulnHistory(); }
+  } catch (e) { showErr(e); }
+  S.vulnBusy = false;
+  if (S.page === 'vuln') paintVulnPicks();
+}
+
+async function openVulnScan(id) {
+  try {
+    S.vuln = await api('GET', `/api/v1/vuln/scans/${id}`);
+    if (S.page === 'vuln') {
+      paintVulnResult();
+      paintVulnHistory();
+      const box = document.getElementById('vulnResult');
+      if (box) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  } catch (e) { showErr(e); }
+}
+
+function paintVulnHistory() {
+  const el = document.getElementById('vulnHistory');
+  if (!el) return;
+  const items = S.vulnHistory || [];
+  if (!items.length) {
+    el.innerHTML = `<div class="empty" style="padding:26px 12px"><div class="empty-text">还没有扫描记录，选择主机后点击「开始扫描」。</div></div>`;
+    return;
+  }
+  const curId = S.vuln && S.vuln.id;
+  el.innerHTML = items.map((it) => {
+    const sm = it.summary || {};
+    const sev = sm.by_severity || {};
+    const active = it.id === curId;
+    return `<div class="run-host" style="${active ? 'border-color:var(--brand);background:var(--brand-soft);' : ''}cursor:pointer" onclick="openVulnScan('${esc(it.id)}')">
+      <div class="run-host-head">
+        <span class="mono" style="font-weight:600">${esc(it.id)}</span>
+        ${badge((sm.findings || 0) > 0 ? 'warn' : 'ok', (sm.findings || 0) > 0 ? `发现 ${sm.findings} 项` : '未发现风险')}
+        <span class="small muted">${esc(fmtTime(it.created_at, true))} · ${esc(it.created_by || '')} · 特征库 ${esc(it.db_version || '—')}</span>
+        <span class="grow"></span>
+        <span class="small muted">${sm.hosts ?? 0} 台${sm.hosts_failed ? ' · 失败 ' + sm.hosts_failed : ''}${active ? ' · 当前查看' : ''}</span>
+      </div>
+      <div class="small muted" style="margin-top:5px">严重 ${sev.critical || 0} · 高危 ${sev.high || 0} · 中危 ${sev.medium || 0} · 低危 ${sev.low || 0}</div>
+    </div>`;
+  }).join('');
+}
+
+function paintVulnResult() {
+  const el = document.getElementById('vulnResult');
+  if (!el) return;
+  const v = S.vuln;
+  if (!v) {
+    el.innerHTML = `<div class="card pad"><div class="empty" style="padding:38px 20px">
+      <div class="empty-ico">${ico('bug')}</div><div class="empty-title">还没有扫描结果</div>
+      <div class="empty-text">选择主机后点击「开始扫描」，只读采集软件包版本与监听端口，对照离线特征库给出疑似风险项；也可点击下方历史记录回看。</div>
+    </div></div>`;
+    return;
+  }
+  const sm = v.summary || {};
+  const by = sm.by_severity || {};
+  const hosts = v.hosts || [];
+  const hostCards = hosts.map((h) => {
+    if (!h.ok) {
+      return `<div class="card vuln-host failed mt12">
+        <div class="vuln-host-head">
+          <div class="row" style="gap:8px;flex-wrap:wrap"><b class="host-name">${esc(h.hostname || h.asset_id)}</b>
+            ${badge('err', '扫描失败')}<span class="small muted mono">${esc(h.management_ip || '')}</span></div>
+        </div>
+        <div class="banner err mt12">${ico('alert')}<div>${esc(h.error || '采集失败')}</div></div>
+      </div>`;
+    }
+    const counts = h.counts || {};
+    const facts = h.facts || {};
+    const findings = h.findings || [];
+    const listHtml = findings.length ? findings.map((f) => {
+      const sev = f.severity || 'medium';
+      const refHtml = f.ref ? ` · <a href="${esc(f.ref)}" target="_blank" rel="noopener noreferrer">参考链接</a>` : '';
+      const confTitle = f.kind === 'exposure' ? '依据主机监听端口判定'
+        : (f.confidence === '高' ? '依据发行版官方安全通告的修复版本比对' : '基于版本区间 / 监听端口的离线匹配，发行版回移植补丁可能导致误报');
+      return `<div class="finding ${esc(sev)}">
+        <div class="finding-top">
+          ${sevTag(sev, f.severity_label)}
+          <span class="tag">${f.kind === 'exposure' ? '暴露端口' : 'CVE'}</span>
+          <span class="mono small muted">${esc(f.id || '')}</span>
+          <span class="finding-title">${esc(f.title || '')}</span>
+          <span class="tag amber" title="${confTitle}">置信度：${esc(f.confidence || '中')}</span>
+        </div>
+        <div class="finding-meta">
+          <span>组件：<span class="mono">${esc(f.component || '—')}</span></span>
+          ${f.fixed ? `<span>修复版本：<span class="mono">${esc(f.fixed)}</span></span>` : ''}
+          <span>依据：${esc(f.evidence || '')}</span>
+        </div>
+        ${f.advice ? `<div class="finding-advice">处置建议：${esc(f.advice)}</div>` : ''}
+        ${(f.note || f.ref) ? `<div class="finding-note">${esc(f.note || '')}${refHtml}</div>` : ''}
+      </div>`;
+    }).join('') : `<div class="banner ok mt12">${ico('checkCircle')}<div>在当前漏洞库比对范围内未发现命中项（${esc(facts.package_count ?? 0)} 个软件包，${esc(facts.listening_total ?? 0)} 个监听端口）。${h.scope ? '比对基线：' + esc(h.scope) : ''}</div></div>`;
+    return `<div class="card vuln-host mt12">
+      <div class="vuln-host-head">
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <b class="host-name">${esc(h.hostname || h.asset_id)}</b>
+          ${badge(envBadgeCls(h.environment), h.environment_label || h.environment || '')}
+          <span class="small muted mono">${esc(h.management_ip || '')}${h.os_label ? ' · ' + esc(h.os_label) : ''}</span>
+        </div>
+        <div class="row" style="gap:5px;flex-wrap:wrap">
+          ${counts.critical ? `<span class="sev critical">严重 ${counts.critical}</span>` : ''}
+          ${counts.high ? `<span class="sev high">高危 ${counts.high}</span>` : ''}
+          ${counts.medium ? `<span class="sev medium">中危 ${counts.medium}</span>` : ''}
+          ${counts.low ? `<span class="sev low">低危 ${counts.low}</span>` : ''}
+          ${findings.length ? '' : '<span class="sev info">无命中</span>'}
+        </div>
+      </div>
+      <div class="small muted" style="margin-top:6px">内核 ${esc(facts.kernel || '—')} · 软件包 ${esc(facts.package_count ?? 0)} 个 · 监听端口 ${esc(facts.listening_total ?? 0)} 个（对外 ${(facts.listening_exposed || []).length} 个）${h.scope ? ' · 比对基线：' + esc(h.scope) : ''}</div>
+      ${listHtml}
+    </div>`;
+  }).join('');
+  el.innerHTML = `
+    <div class="card pad">
+      <div class="row-between" style="gap:10px;flex-wrap:wrap">
+        <div>
+          <h3 class="card-title">${ico('bug')}扫描结果 <span class="tag blue">${esc(v.id || '')}</span>${v.simulated ? '<span class="tag amber">仿真读数</span>' : ''}</h3>
+          <p class="card-desc">扫描于 ${esc(fmtTime(v.created_at, true))} · 操作人 ${esc(v.created_by || '—')} · 通道 ${esc(v.executor || '—')}${v.simulated ? '（仿真）' : ''} · 特征库 ${esc(v.db_version || (v.db && v.db.version) || '—')}</p>
+        </div>
+        <div class="chip-grid" style="margin-top:0">
+          <div class="stat-chip"><b>${sm.hosts ?? 0}</b>主机</div>
+          <div class="stat-chip ${sm.hosts_failed ? 'err' : ''}"><b>${sm.hosts_failed ?? 0}</b>失败</div>
+          <div class="stat-chip warn"><b>${sm.hosts_with_findings ?? 0}</b>命中主机</div>
+          <div class="stat-chip err"><b>${sm.findings ?? 0}</b>风险项</div>
+        </div>
+      </div>
+      <div class="chip-grid" style="margin-top:10px">
+        <div class="stat-chip err"><b>${by.critical || 0}</b>严重</div>
+        <div class="stat-chip err"><b>${by.high || 0}</b>高危</div>
+        <div class="stat-chip warn"><b>${by.medium || 0}</b>中危</div>
+        <div class="stat-chip"><b>${by.low || 0}</b>低危</div>
+      </div>
+    </div>
+    ${hostCards || '<div class="card pad mt12"><div class="empty"><div class="empty-text">本次扫描没有主机结果</div></div></div>'}
+    <div class="small muted" style="margin-top:10px">${ico('info')} ${v.db && v.db.mode === 'synced'
+      ? '命中项依据各发行版官方安全通告的修复版本比对（dpkg/rpm/apk 版本语义），不依赖上游版本区间；模块流、ESM 等定制通道与未收录的发行版请结合人工复核。'
+      : '当前使用内置示例特征（版本区间匹配），发行版回移植补丁可能不体现为版本号变化，处置前请人工复核；建议先同步发行版漏洞库。'}</div>`;
+}
+
+/* ---------------- 脚本部署 ---------------- */
+
+function scriptStatusMeta(st) {
+  if (st === 'pending') return { cls: 'slate', label: '等待中' };
+  return TASK_STATUS[st] || { cls: 'slate', label: st || '未知' };
+}
+
+function stopScriptPoll() {
+  if (S.scriptPoll) { clearInterval(S.scriptPoll); S.scriptPoll = null; }
+}
+
+function startScriptPoll(runId) {
+  stopScriptPoll();
+  S.scriptPoll = setInterval(async () => {
+    if (S.page !== 'scripts') { stopScriptPoll(); return; }
+    try {
+      const r = await api('GET', `/api/v1/script-runs/${runId}`);
+      if (!S.scriptRun || S.scriptRun.id !== runId) return;
+      S.scriptRun = r;
+      paintScriptRun();
+      if (r.status !== 'running') {
+        stopScriptPoll();
+        const st = scriptStatusMeta(r.status);
+        toast('脚本执行结束：' + st.label, r.status === 'failed');
+        await loadScriptRunList();
+        if (S.page === 'scripts') { paintScriptRunHistory(); paintScriptRun(); }
+      }
+    } catch (e) { stopScriptPoll(); showErr(e); }
+  }, 900);
+}
+
+async function loadScriptRunList() {
+  try { S.scriptRuns = await api('GET', '/api/v1/script-runs?limit=20'); } catch (_) { /* ignore */ }
+}
+
+async function loadScriptsLib() {
+  S.scripts = await api('GET', '/api/v1/scripts');
+  if (!S.scripts.some((s) => s.id === S.scriptRunScriptId)) {
+    S.scriptRunScriptId = S.scripts.length ? S.scripts[0].id : null;
+  }
+}
+
+async function renderScripts() {
+  const app = document.getElementById('app');
+  app.innerHTML = shell(skeletonPage('脚本部署', '执行自定义脚本部署应用（如 AnyLink、fail2ban）；脚本副作用不会自动回滚'));
+  try {
+    await loadAssets();
+    await loadScriptsLib();
+    S.scriptRuns = await api('GET', '/api/v1/script-runs?limit=20');
+  } catch (e) {
+    showErr(e);
+    app.innerHTML = shell(pageHead('脚本部署', '') + `<div class="card pad"><div class="banner err">${ico('alert')}<div>加载失败：${esc(e.message)}</div></div></div>`);
+    return;
+  }
+  const valid = new Set(S.assets.map((a) => a.id));
+  S.scriptHostSel = (S.scriptHostSel || []).filter((id) => valid.has(id));
+  const canWrite = can('order.write');
+  const html = `
+    ${pageHead('脚本部署', '执行自定义脚本部署应用（如 AnyLink、fail2ban）；脚本在目标主机上直接执行，副作用不会自动回滚', `
+      <button class="btn" title="刷新" onclick="renderScripts()">${ico('refresh')}刷新</button>
+      ${canWrite ? `<button class="btn primary" onclick="openScriptModal()">${ico('plus')}新建脚本</button>` : ''}`)}
+    <div class="card pad">
+      <div class="row-between" style="margin-bottom:4px">
+        <div><h3 class="card-title">${ico('terminal')}脚本库 <span class="tag" id="scriptCount"></span></h3>
+          <p class="card-desc">支持「内容存库」或「路径引用」：路径引用在每次执行时重新读取平台服务器上的脚本文件，改文件即生效；不接受 URL</p></div>
+      </div>
+      <div id="scriptList"></div>
+    </div>
+    <div class="card pad mt16">
+      <h3 class="card-title">${ico('play')}执行脚本</h3>
+      <div id="scriptRunForm" class="mt12"></div>
+    </div>
+    <div class="card pad mt16">
+      <h3 class="card-title">${ico('clock')}执行记录</h3>
+      <div id="scriptRunPanel" class="mt12"></div>
+      <div id="scriptRunHistory" class="mt12"></div>
+    </div>`;
+  app.innerHTML = shell(html);
+  paintScriptList();
+  paintScriptRunForm();
+  paintScriptRun();
+  paintScriptRunHistory();
+  if (S.scriptRun && S.scriptRun.status === 'running') startScriptPoll(S.scriptRun.id);
+}
+
+function paintScriptList() {
+  const el = document.getElementById('scriptList');
+  if (!el) return;
+  const cnt = document.getElementById('scriptCount');
+  if (cnt) cnt.textContent = `${S.scripts.length} 个`;
+  if (!S.scripts.length) {
+    el.innerHTML = `<div class="empty" style="padding:26px 12px"><div class="empty-title">还没有脚本</div>
+      <div class="empty-text">点击右上角「新建脚本」，填写脚本内容或引用平台服务器上的脚本路径。</div></div>`;
+    return;
+  }
+  const canWrite = can('order.write');
+  const canRun = can('task.run');
+  el.innerHTML = S.scripts.map((s) => {
+    const isPath = s.source === 'path';
+    const sel = s.id === S.scriptRunScriptId;
+    const size = s.content ? new Blob([s.content]).size : 0;
+    return `<div class="script-item">
+      <div class="script-ico">${ico('terminal')}</div>
+      <div style="flex:1;min-width:0">
+        <div class="script-name">${esc(s.name)}
+          ${s.builtin ? '<span class="tag blue">内置模板</span>' : ''}
+          ${isPath ? '<span class="tag amber">路径引用</span>' : '<span class="tag">内容存库</span>'}
+          ${sel ? '<span class="tag green">当前选中</span>' : ''}
+        </div>
+        <div class="script-desc">${esc(s.description || '（无描述）')}</div>
+        <div class="script-meta small muted">
+          <span class="tag mono">${esc(s.shell)}</span>
+          <span class="tag">超时 ${esc(s.timeout)}s</span>
+          ${isPath ? `<span class="mono" style="word-break:break-all">${esc(s.path)}</span>` : `<span>${esc(size)} 字节</span>`}
+          ${s.default_args ? `<span>默认参数 <span class="mono">${esc(s.default_args)}</span></span>` : ''}
+        </div>
+      </div>
+      <div class="script-acts">
+        ${canRun ? `<button class="btn sm soft" onclick="selectScriptToRun('${esc(s.id)}')">${ico('play')}执行</button>` : ''}
+        ${canWrite ? `<button class="btn sm" onclick="openScriptModal('${esc(s.id)}')">${ico('tool')}编辑</button>
+          ${s.builtin ? '' : `<button class="btn sm icon danger" title="删除脚本" aria-label="删除脚本" onclick="deleteScript('${esc(s.id)}')">${ico('trash')}</button>`}` : ''}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function selectScriptToRun(id) {
+  S.scriptRunScriptId = id;
+  paintScriptList();
+  paintScriptRunForm();
+  const box = document.getElementById('scriptRunForm');
+  if (box) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+function onRunScriptChange(id) {
+  S.scriptRunScriptId = id;
+  paintScriptList();
+  paintScriptRunForm();
+}
+
+function paintScriptRunForm() {
+  const el = document.getElementById('scriptRunForm');
+  if (!el) return;
+  const canRun = can('task.run');
+  const cur = S.scripts.find((s) => s.id === S.scriptRunScriptId) || S.scripts[0] || null;
+  if (!cur) {
+    el.innerHTML = `<div class="empty" style="padding:24px 12px"><div class="empty-text">请先新建一个脚本。</div></div>`;
+    return;
+  }
+  S.scriptRunScriptId = cur.id;
+  const scriptOpts = S.scripts.map((s) => `<option value="${esc(s.id)}" ${s.id === cur.id ? 'selected' : ''}>${esc(s.name)}（${esc(s.shell)}）</option>`).join('');
+  const srcInfo = cur.source === 'path'
+    ? `路径引用：执行时读取平台服务器上的 <span class="mono">${esc(cur.path)}</span>`
+    : `内容存库：${new Blob([cur.content || '']).size} 字节${cur.builtin ? ' · 内置模板' : ''}`;
+  el.innerHTML = `
+    <div class="form-grid">
+      <div class="field"><label>选择脚本</label><select id="runScriptSel" onchange="onRunScriptChange(this.value)">${scriptOpts}</select></div>
+      <div class="field"><label>脚本参数（可选，空格分隔，支持引号）</label><input id="runScriptArgs" value="${esc(cur.default_args || '')}" placeholder="例如：5 1h"></div>
+    </div>
+    <div class="small muted" style="margin-top:2px">${srcInfo}${cur.description ? ' · ' + esc(cur.description) : ''}</div>
+    <div class="banner warn" style="margin-top:10px">${ico('alert')}<div><b>脚本副作用不会自动回滚</b>：脚本以目标主机配置的执行账号（sudo -n 提权）直接运行；执行前请确认脚本内容与参数，先在测试主机验证。每台输出最多保留 16000 字符。</div></div>
+    <div class="row-between" style="margin:12px 0 8px;gap:8px;flex-wrap:wrap">
+      <div class="small muted">目标主机 <span id="scriptHostCount"></span></div>
+      <div class="row"><button class="btn sm ghost" onclick="scriptPickAll()">全选</button><button class="btn sm ghost" onclick="scriptPickNone()">清空</button></div>
+    </div>
+    <div class="pick-grid" id="scriptPickGrid"></div>
+    <div class="pick-bar">
+      <button class="btn ok lg" id="btnRunScript" onclick="doRunScript()" ${canRun ? '' : 'disabled'}>${ico('play')}执行脚本</button>
+      <span class="small muted" id="scriptPickHint"></span>
+    </div>`;
+  paintScriptPickGrid();
+}
+
+function paintScriptPickGrid() {
+  const grid = document.getElementById('scriptPickGrid');
+  if (grid) grid.innerHTML = hostPickHtml(S.scriptHostSel, 'toggleScriptHostPick');
+  const cnt = document.getElementById('scriptHostCount');
+  if (cnt) cnt.textContent = `已选 ${S.scriptHostSel.length} / ${S.assets.length}`;
+  const hint = document.getElementById('scriptPickHint');
+  if (hint) hint.textContent = S.scriptHostSel.length ? `已选 ${S.scriptHostSel.length} 台主机` : '请至少选择一台目标主机';
+  const btn = document.getElementById('btnRunScript');
+  if (btn) {
+    btn.disabled = !can('task.run') || !S.scriptHostSel.length || !S.scriptRunScriptId;
+    btn.innerHTML = `${ico('play')}执行脚本${S.scriptHostSel.length ? '（' + S.scriptHostSel.length + ' 台）' : ''}`;
+  }
+}
+
+function toggleScriptHostPick(id) {
+  const idx = S.scriptHostSel.indexOf(id);
+  if (idx >= 0) S.scriptHostSel.splice(idx, 1);
+  else {
+    if (S.scriptHostSel.length >= 50) { toast('一次最多执行 50 台主机', true); return; }
+    S.scriptHostSel.push(id);
+  }
+  paintScriptPickGrid();
+}
+
+function scriptPickAll() {
+  S.scriptHostSel = S.assets.slice(0, 50).map((a) => a.id);
+  if (S.assets.length > 50) toast('一次最多执行 50 台，已选中前 50 台', true);
+  paintScriptPickGrid();
+}
+
+function scriptPickNone() {
+  S.scriptHostSel = [];
+  paintScriptPickGrid();
+}
+
+async function doRunScript() {
+  const sid = S.scriptRunScriptId;
+  if (!sid) { toast('请先选择脚本', true); return; }
+  if (!S.scriptHostSel.length) { toast('请至少选择一台目标主机', true); return; }
+  const argsEl = document.getElementById('runScriptArgs');
+  const args = argsEl ? argsEl.value.trim() : '';
+  const btn = document.getElementById('btnRunScript');
+  if (btn) { btn.disabled = true; btn.innerHTML = `${ico('refresh')}下发中…`; }
+  try {
+    const run = await api('POST', `/api/v1/scripts/${sid}/run`, { asset_ids: S.scriptHostSel.slice(), args });
+    S.scriptRun = run;
+    toast(`已下发到 ${run.hosts ? run.hosts.length : S.scriptHostSel.length} 台主机，执行中…`);
+    paintScriptRun();
+    paintScriptRunHistory();
+    startScriptPoll(run.id);
+    await loadScriptRunList();
+    paintScriptRunHistory();
+    const panel = document.getElementById('scriptRunPanel');
+    if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch (e) { showErr(e); }
+  paintScriptPickGrid();
+}
+
+async function openScriptRun(id) {
+  try {
+    S.scriptRun = await api('GET', `/api/v1/script-runs/${id}`);
+    if (S.page === 'scripts') {
+      paintScriptRun();
+      paintScriptRunHistory();
+      if (S.scriptRun.status === 'running') startScriptPoll(id); else stopScriptPoll();
+      const panel = document.getElementById('scriptRunPanel');
+      if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  } catch (e) { showErr(e); }
+}
+
+async function stopScriptRun(id) {
+  try {
+    const r = await api('POST', `/api/v1/script-runs/${id}/stop`, {});
+    S.scriptRun = r;
+    toast('已请求急停：当前主机执行结束后不再继续');
+    if (S.page === 'scripts') paintScriptRun();
+  } catch (e) { showErr(e); }
+}
+
+function paintScriptRun() {
+  const el = document.getElementById('scriptRunPanel');
+  if (!el) return;
+  const r = S.scriptRun;
+  if (!r) {
+    el.innerHTML = '<div class="small muted">还没有本次会话的执行详情，可在下方历史记录中点击查看。</div>';
+    return;
+  }
+  const sm = r.summary || {};
+  const st = scriptStatusMeta(r.status);
+  const canRun = can('task.run');
+  const running = r.status === 'running';
+  const hosts = r.hosts || [];
+  const hostHtml = hosts.map((h) => {
+    const hst = scriptStatusMeta(h.status);
+    const dur = h.duration_ms != null
+      ? (h.duration_ms >= 1000 ? (h.duration_ms / 1000).toFixed(2) + 's' : h.duration_ms + 'ms')
+      : '';
+    const out = h.output || '';
+    return `<div class="run-host ${h.status === 'failed' ? 'failed' : ''}">
+      <div class="run-host-head">
+        <span class="host-name">${esc(h.hostname || h.asset_id)}</span>
+        ${badge(hst.cls, hst.label)}
+        ${h.exit_code != null ? `<span class="tag mono">退出码 ${esc(h.exit_code)}</span>` : ''}
+        ${dur ? `<span class="tag">耗时 ${esc(dur)}</span>` : ''}
+        <span class="grow"></span>
+        ${h.finished_at ? `<span class="small muted">${esc(fmtTime(h.finished_at, true))}</span>` : (h.started_at ? `<span class="small muted">开始于 ${esc(fmtTime(h.started_at, true))}</span>` : '')}
+      </div>
+      ${h.error ? `<div class="small" style="color:var(--danger-ink);margin-top:6px">${esc(h.error)}</div>` : ''}
+      ${out ? `<pre class="log">${esc(out)}</pre>` : (h.status === 'success' ? '<div class="small muted" style="margin-top:6px">（脚本无输出）</div>' : '')}
+    </div>`;
+  }).join('');
+  el.innerHTML = `<div class="card pad" style="background:#fbfcfe">
+    <div class="row-between" style="gap:10px;flex-wrap:wrap">
+      <div>
+        <h3 class="card-title">${ico('terminal')}${esc(r.script_name || '')} <span class="tag blue">${esc(r.id || '')}</span></h3>
+        <p class="card-desc">发起人 ${esc(r.created_by || '—')} · ${esc(fmtTime(r.created_at, true))}${r.args ? ' · 参数 <span class="mono">' + esc(r.args) + '</span>' : ''}</p>
+      </div>
+      <div class="row" style="gap:6px;flex-wrap:wrap">
+        ${badge(st.cls, st.label)}
+        ${running && canRun ? `<button class="btn sm danger" id="btnStopScript" onclick="stopScriptRun('${esc(r.id)}')">${ico('stop')}急停</button>` : ''}
+      </div>
+    </div>
+    <div class="chip-grid">
+      <div class="stat-chip ok"><b>${sm.success ?? 0}</b>成功</div>
+      <div class="stat-chip err"><b>${sm.failed ?? 0}</b>失败</div>
+      <div class="stat-chip"><b>${sm.skipped ?? 0}</b>跳过</div>
+      <div class="stat-chip"><b>${sm.total ?? hosts.length ?? 0}</b>主机</div>
+    </div>
+    ${running ? `<div class="small muted" style="margin-top:8px">${ico('info')} 急停在「当前主机执行结束」后生效：剩余主机将标记为跳过。</div>` : ''}
+    ${hostHtml}
+  </div>`;
+}
+
+function paintScriptRunHistory() {
+  const el = document.getElementById('scriptRunHistory');
+  if (!el) return;
+  const runs = S.scriptRuns || [];
+  if (!runs.length) {
+    el.innerHTML = '<div class="small muted">暂无执行记录。</div>';
+    return;
+  }
+  const curId = S.scriptRun && S.scriptRun.id;
+  el.innerHTML = `<div class="small muted" style="margin-bottom:6px">最近 ${runs.length} 条（点击查看详情）</div>` + runs.map((r) => {
+    const st = scriptStatusMeta(r.status);
+    const sm = r.summary || {};
+    const active = r.id === curId;
+    return `<div class="run-host" style="${active ? 'border-color:var(--brand);background:var(--brand-soft);' : ''}cursor:pointer" onclick="openScriptRun('${esc(r.id)}')">
+      <div class="run-host-head">
+        <span class="mono" style="font-weight:600">${esc(r.id)}</span>
+        <span class="host-name">${esc(r.script_name || '')}</span>
+        ${badge(st.cls, st.label)}
+        <span class="small muted">成功 ${sm.success ?? 0} · 失败 ${sm.failed ?? 0}${sm.skipped ? ' · 跳过 ' + sm.skipped : ''}</span>
+        <span class="grow"></span>
+        <span class="small muted">${esc(r.created_by || '')} · ${esc(fmtTime(r.created_at, true))}</span>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function openScriptModal(scriptId) {
+  const s = scriptId ? S.scripts.find((x) => x.id === scriptId) : null;
+  if (scriptId && !s) { toast('脚本不存在，请刷新列表', true); return; }
+  const isPath = s ? s.source === 'path' : false;
+  const shells = ['bash', 'sh', 'python3'];
+  const html = `
+    ${modalHead(s ? '编辑脚本' : '新建脚本', s && s.builtin ? '内置模板可修改名称、描述、内容与默认参数（不可删除）' : '脚本将在目标主机上以所选解释器执行，副作用不会自动回滚')}
+    <div class="modal-body">
+      <div class="form-grid">
+        <div class="field"><label>脚本名称 *</label><input id="s_name" value="${esc(s ? s.name : '')}" placeholder="例如：部署 fail2ban"></div>
+        <div class="field"><label>解释器</label><select id="s_shell">
+          ${shells.map((x) => `<option value="${x}" ${(s ? s.shell : 'bash') === x ? 'selected' : ''}>${x}</option>`).join('')}
+        </select></div>
+        <div class="field"><label>来源</label><select id="s_source" onchange="onScriptSourceChange()">
+          <option value="content" ${isPath ? '' : 'selected'}>内容存库（直接填写脚本内容）</option>
+          <option value="path" ${isPath ? 'selected' : ''}>路径引用（平台服务器上的脚本绝对路径）</option>
+        </select></div>
+        <div class="field"><label>超时（秒，5–3600）</label><input id="s_timeout" type="number" min="5" max="3600" value="${esc(s ? s.timeout : 300)}"></div>
+      </div>
+      <div class="field" style="margin-top:10px"><label>描述</label><input id="s_desc" value="${esc(s ? s.description : '')}" placeholder="用途、影响范围与注意事项"></div>
+      <div class="field" style="margin-top:10px"><label>默认参数（可选）</label><input id="s_args" value="${esc(s ? s.default_args : '')}" placeholder="执行时可修改；例如：5 1h"></div>
+      <div class="field" id="s_content_wrap" style="margin-top:10px;${isPath ? 'display:none' : ''}"><label>脚本内容</label>
+        <textarea id="s_content" class="mono" style="min-height:220px" placeholder="#!/bin/bash&#10;set -euo pipefail&#10;...">${esc(s ? (s.content || '') : '')}</textarea></div>
+      <div class="field" id="s_path_wrap" style="margin-top:10px;${isPath ? '' : 'display:none'}"><label>脚本路径（平台服务器上的绝对路径）*</label>
+        <input id="s_path" class="mono" value="${esc(s ? s.path : '')}" placeholder="/opt/chsm/scripts/deploy-app.sh">
+        <div class="small muted" style="margin-top:5px">每次执行时重新读取该文件，修改文件后无需改脚本库；不接受 URL，文件必须存在于平台所在服务器。</div></div>
+      <div class="banner warn" style="margin-top:12px">${ico('alert')}<div>脚本会以目标主机配置的执行账号直接运行，<b>产生的副作用不会自动回滚</b>；请确认脚本来源可信并先在测试主机验证。</div></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn primary" onclick="submitScript('${esc(scriptId || '')}')">${ico('check')}保存脚本</button>
+    </div>`;
+  openModal(html, true);
+}
+
+function onScriptSourceChange() {
+  const src = (document.getElementById('s_source') || {}).value || 'content';
+  const cw = document.getElementById('s_content_wrap');
+  const pw = document.getElementById('s_path_wrap');
+  if (cw) cw.style.display = src === 'path' ? 'none' : '';
+  if (pw) pw.style.display = src === 'path' ? '' : 'none';
+}
+
+async function submitScript(scriptId) {
+  const val = (id) => (document.getElementById(id) || {}).value || '';
+  const source = val('s_source');
+  const payload = {
+    name: val('s_name').trim(),
+    description: val('s_desc').trim(),
+    source,
+    shell: val('s_shell'),
+    timeout: parseInt(val('s_timeout') || '300', 10),
+    default_args: val('s_args').trim(),
+  };
+  if (!payload.name) { toast('请填写脚本名称', true); return; }
+  if (!Number.isFinite(payload.timeout) || payload.timeout < 5 || payload.timeout > 3600) {
+    toast('超时需在 5–3600 秒之间', true);
+    return;
+  }
+  if (source === 'path') {
+    payload.path = val('s_path').trim();
+    if (!payload.path) { toast('请填写平台服务器上的脚本绝对路径', true); return; }
+  } else {
+    payload.content = val('s_content');
+    if (!payload.content.trim()) { toast('请填写脚本内容', true); return; }
+  }
+  try {
+    if (scriptId) await api('POST', `/api/v1/scripts/${scriptId}`, payload);
+    else await api('POST', '/api/v1/scripts', payload);
+    closeModal();
+    toast(scriptId ? '脚本已保存' : '脚本已新建');
+    await loadScriptsLib();
+    if (S.page === 'scripts') { paintScriptList(); paintScriptRunForm(); }
+  } catch (e) { showErr(e); }
+}
+
+function deleteScript(scriptId) {
+  const s = S.scripts.find((x) => x.id === scriptId) || {};
+  confirmDialog({
+    title: '删除脚本',
+    sub: s.name || scriptId,
+    html: `<div class="banner err">${ico('alert')}<div>确认删除脚本 <b>${esc(s.name || scriptId)}</b>？删除后不可再执行；历史执行记录会保留。${s.source === 'path' ? '<br>仅移除脚本库中的引用，不会删除平台服务器上的脚本文件。' : ''}</div></div>`,
+    okText: '确认删除',
+    onOk: async () => {
+      await api('DELETE', `/api/v1/scripts/${scriptId}`);
+      toast('脚本已删除');
+      if (S.scriptRunScriptId === scriptId) S.scriptRunScriptId = null;
+      await loadScriptsLib();
+      if (S.page === 'scripts') { paintScriptList(); paintScriptRunForm(); }
+    },
+  });
 }
 
 /* ---------------- 启动 ---------------- */

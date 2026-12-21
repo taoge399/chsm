@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import pathlib
 import sys
 
@@ -182,6 +183,836 @@ check("apply 保留其它 sysctl 项", "tcp_syncookies=1" in ex2.files[ssh.SYSCT
 rb2 = ex2.rollback(asset, sysctl_rule, res2.before, res2.rollback_ref)
 check("回滚还原持久化文件原内容", ex2.files[ssh.SYSCTL_PERSIST] == "net.ipv4.tcp_syncookies=1\n" and rb2.ok, str(ex2.files))
 check("回滚后运行时值恢复", ex2.runtime["net.ipv4.ip_forward"] == "1")
+
+
+print("== 比较运算 op ==")
+check("le 数值比较通过", engine.compare("config_value", "90", "90", "le") is True)
+check("le 数值比较失败", engine.compare("config_value", "180", "90", "le") is False)
+check("ge 非数字判不合规", engine.compare("config_value", "missing", "8", "ge") is False)
+check("in 取值集合命中", engine.compare("account_check", "sha512", "sha512,yescrypt", "in") is True)
+check("in 取值集合未命中", engine.compare("account_check", "md5", "sha512,yescrypt", "in") is False)
+check("ne 不等", engine.compare("sysctl", "0", "1", "ne") is True)
+check("file_permission no_more 允许更严格", engine.compare("file_permission", "600", "640", "no_more") is True)
+check("file_permission no_more 拒绝更宽松", engine.compare("file_permission", "644", "640", "no_more") is False)
+check("kernel_module absent=none 合规", engine.compare("kernel_module", "none", "absent") is True)
+check("kernel_module 已加载不合规", engine.compare("kernel_module", "loaded:udf", "absent") is False)
+r_le = rule(kind="config_value", expect="90")
+r_le["check"].update({"param": "PASS_MAX_DAYS", "op": "le", "key": "/etc/login.defs"})
+check("evaluate 按 op 判定", engine.evaluate(r_le, "180")["status"] == "noncompliant"
+      and engine.evaluate(r_le, "60")["status"] == "compliant")
+check("config_value 状态键区分参数",
+      engine.state_key(r_le) != engine.state_key({**r_le, "check": {**r_le["check"], "param": "PASS_MIN_DAYS"}}))
+
+print("== 配置文件改写与解析 ==")
+conf = "# c\nPASS_MAX_DAYS 99999\nPASS_MAX_DAYS 30\n"
+out_conf = ssh.conf_set(conf, "PASS_MAX_DAYS", "90")
+lines = [l for l in out_conf.splitlines() if l.strip()]
+check("conf_set 保留注释并替换首行", lines[1] == "PASS_MAX_DAYS 90" and lines[2].startswith("#"), str(lines))
+check("conf_set 去重后首值生效", ssh.conf_get(out_conf, "PASS_MAX_DAYS") == "90")
+eq = ssh.conf_set("max_log_file = 5\n", "max_log_file", "8", "equals")
+check("conf_set 保留原行 Tab 分隔符", ssh.conf_set("PASS_MAX_DAYS\t99999\n", "PASS_MAX_DAYS", "90").splitlines()[0] == "PASS_MAX_DAYS\t90",
+      repr(ssh.conf_set("PASS_MAX_DAYS\t99999\n", "PASS_MAX_DAYS", "90").splitlines()[0]))
+check("conf_set 等号风格", eq.strip() == "max_log_file = 8", eq)
+check("conf_set 新建等号行", ssh.conf_set("", "minlen", "8", "equals").strip() == "minlen = 8")
+check("conf_get 缺失返回 unset", ssh.conf_get("", "minlen") == "unset")
+check("rpm 精确匹配防子串", ssh.parse_rpm_listing("bash-completion;", ["bash"]).startswith("missing"))
+check("rpm 精确命中", ssh.parse_rpm_listing("curl;vim;chrony;", ["curl", "vim"]) == "installed")
+check("哈希算法 sha512", ssh.parse_hash_algo("$6$") == "sha512")
+check("哈希算法 yescrypt", ssh.parse_hash_algo("$y$") == "yescrypt")
+check("哈希算法 md5", ssh.parse_hash_algo("$1$") == "md5")
+check("哈希算法 已锁定", ssh.parse_hash_algo("!") == "locked")
+check("lsmod 解析", ssh.parse_loaded_modules("Module Size Used\nudf 1 0\ncramfs 2 0\n") == {"udf", "cramfs"})
+
+print("== 新规则包与标准映射（自研 CHSM-HSB + 行业标准） ==")
+raw_packs = {p["pack_version"]: p for p in engine.load_pack_files()}
+new_pack = raw_packs.get("rp-2026.12.4")
+check("新规则包 rp-2026.12.4 存在", new_pack is not None)
+if new_pack:
+    errs = engine.validate_pack(json.loads(json.dumps(new_pack)))
+    check("新规则包通过校验", not errs, "; ".join(errs[:3]))
+    catalog_ids = {s["id"] for s in new_pack["standards"]}
+    check("标准目录为 CHSM-HSB + 等保三级 + CIS + ISO 27001",
+          catalog_ids == {"chsm-hsb", "djbh-2-l3", "cis-linux", "iso27001-2022"}, sorted(catalog_ids))
+    check("标准目录不含任何厂商基线", not (catalog_ids & {"aliyun-ecs", "huawei-hss", "ctyun-host", "tencent-cvm"}))
+    rules_new = new_pack["rules"]
+    check("每条规则都带标准映射", all(r.get("standards") for r in rules_new))
+    check("每条规则首项挂 CHSM-HSB 等级", all(r["standards"][0].startswith("chsm-hsb#L") for r in rules_new))
+    l1_codes = {r["code"] for r in rules_new if "chsm-hsb#L1" in r["standards"]}
+    check("L1 基础合规 25 条且同时属于 L2",
+          len(l1_codes) == 25 and all("chsm-hsb#L2" in r["standards"]
+                                      for r in rules_new if r["code"] in l1_codes), len(l1_codes))
+    check("所有规则均属于 L2，非 L1 规则只挂 L2",
+          all("chsm-hsb#L2" in r["standards"] for r in rules_new)
+          and all("chsm-hsb#L1" not in r["standards"] for r in rules_new if r["code"] not in l1_codes))
+    check("每条规则至少对齐两项行业标准（等保/CIS/ISO）",
+          all(sum(1 for x in r["standards"] if x.split("#")[0] in ("djbh-2-l3", "cis-linux", "iso27001-2022")) >= 1
+              for r in rules_new)
+          and all(len({x.split("#")[0] for x in r["standards"]} - {"chsm-hsb"}) >= 2 for r in rules_new))
+    check("ISO 27001 参考映射为控制项级",
+          all(any(x.startswith("iso27001-2022#A.") for x in r["standards"]) for r in rules_new))
+    check("规则数量覆盖完整基线 61 条", len(rules_new) == 61, len(rules_new))
+    check("新检查器 config_value/kernel_module 已出现",
+          any(r["check"]["kind"] == "config_value" for r in rules_new)
+          and any(r["check"]["kind"] == "kernel_module" for r in rules_new))
+
+print("== 蓝图与推荐 ==")
+bps = {b["blueprint_id"]: b for b in (json.loads(p.read_text("utf-8"))
+                                      for p in (ROOT / "rules" / "blueprints").glob("bp-*.json"))}
+check("蓝图仅保留 3 套中性蓝图",
+      set(bps) == {"bp-std-linux", "bp-hardened-linux", "bp-check-linux"}, sorted(bps))
+check("三套蓝图均对齐 CHSM-HSB 与行业标准",
+      all(bps[k].get("aligned_standards")
+          and all(x.startswith("chsm-hsb#") for x in bps[k]["aligned_standards"][:1])
+          and {"djbh-2-l3", "cis-linux", "iso27001-2022"} <= {x.split("#")[0] for x in bps[k]["aligned_standards"]}
+          for k in bps))
+check("三套蓝图均指向 rp-2026.12.4", all(b.get("rules_pack") == "rp-2026.12.4" for b in bps.values()))
+from app.services import blueprints as bp_svc  # noqa: E402
+
+bp_svc.invalidate()
+check("生产环境推荐 CHSM-HSB L2（与部署形态/旧 provider 无关）",
+      bp_svc.recommend({"compat": "verified", "provider": "aliyun", "environment": "production"}) == "bp-hardened-linux"
+      and bp_svc.recommend({"compat": "verified", "provider": "public_cloud", "environment": "production"}) == "bp-hardened-linux")
+check("预生产推荐 L2，测试与初始交付推荐 L1",
+      bp_svc.recommend({"compat": "verified", "provider": "idc", "environment": "staging"}) == "bp-hardened-linux"
+      and bp_svc.recommend({"compat": "verified", "provider": "public_cloud", "environment": "test"}) == "bp-std-linux"
+      and bp_svc.recommend({"compat": "verified", "provider": "virtualization", "environment": "delivery"}) == "bp-std-linux")
+check("L2 与只读核查展开为全量 61 条，L1 为 25 条",
+      len(bp_svc.get("bp-hardened-linux")["rule_codes"]) == len(new_pack["rules"])
+      and len(bp_svc.get("bp-check-linux")["rule_codes"]) == len(new_pack["rules"])
+      and len(bp_svc.get("bp-std-linux")["rule_codes"]) == 25)
+check("兼容性未验证只推荐只读核查",
+      bp_svc.recommend({"compat": "pending", "provider": "public_cloud", "environment": "production"}) == "bp-check-linux")
+
+print("== 部署形态去厂商化 ==")
+from app.services import assets as assets_svc  # noqa: E402
+
+check("部署形态新取值合法", all(assets_svc._check_provider(v) == v
+                          for v in ("public_cloud", "private_cloud", "idc", "virtualization", "other")))
+check("旧厂商/虚拟化取值导入时归并为部署形态",
+      assets_svc._check_provider("aliyun") == "public_cloud"
+      and assets_svc._check_provider("ctyun") == "public_cloud"
+      and assets_svc._check_provider("vmware") == "virtualization"
+      and assets_svc._check_provider("kvm") == "virtualization")
+try:
+    assets_svc._check_provider("unknown-x")
+    bad_provider = False
+except Exception:
+    bad_provider = True
+check("未知部署形态被拒绝", bad_provider)
+
+print("== 校验器拒绝错误包 ==")
+bad_pack = json.loads(json.dumps(new_pack)) if new_pack else None
+if bad_pack:
+    bad_pack["rules"][0]["standards"] = ["unknown-std"]
+    bad_pack["rules"][1]["check"]["op"] = "bogus"
+    be = engine.validate_pack(bad_pack)
+    check("拒绝未声明标准与非法 op", any("未声明的标准" in e for e in be) and any("check.op 非法" in e for e in be), str(be[:3]))
+
+print("== 执行器失败自愈与无操作识别 ==")
+
+
+class FakeSSHD(ssh.SSHExecutor):
+    """模拟远端：文件字典 + 可配置 sshd -T 输出。"""
+
+    def __init__(self, files=None, sshd_out="PermitRootLogin yes\n", has_dropin=False):
+        self.files = dict(files or {})
+        self.sshd_out = sshd_out
+        self.has_dropin = has_dropin
+
+    def _run(self, asset, argv, stdin_text=None, timeout=None):
+        if argv[:2] == ["mkdir", "-p"]:
+            return 0, "", ""
+        if argv[0] == "cat":
+            return (0, self.files[argv[1]], "") if argv[1] in self.files else (1, "", "No such file or directory")
+        if argv[0] == "tee" and stdin_text is not None:
+            self.files[argv[1]] = stdin_text
+            return 0, stdin_text, ""
+        if argv[:2] == ["cp", "-a"]:
+            src, dst = argv[2], argv[3]
+            if src not in self.files:
+                return 1, "", "No such file"
+            self.files[dst] = self.files[src]
+            return 0, "", ""
+        if argv[:2] == ["rm", "-f"]:
+            self.files.pop(argv[2], None)
+            return 0, "", ""
+        if argv[:2] == ["sshd", "-T"]:
+            return 0, self.sshd_out, ""
+        return 127, "", "unsupported in fake"
+
+
+sshd_rule = {
+    "code": "SSH-001", "name": "禁止 root 登录", "check": {"kind": "sshd_config", "key": "PermitRootLogin", "expect": "no"},
+    "remediate": {"action": "set_sshd", "value": "no", "mode": "confirm", "rollback": "auto"},
+}
+# 主配置无 drop-in：写入后回读生效值仍是 yes（被更早设置压过）→ 必须恢复原文件
+orig_main = "PermitRootLogin yes\n"
+exs = FakeSSHD(files={ssh.SSHD_CONFIG: orig_main}, sshd_out="PermitRootLogin yes\n")
+res = exs.apply({"id": "AST-1", "privilege": "none"}, sshd_rule, "yes")
+check("set_sshd 回读不符判失败", res.ok is False and "恢复" in res.detail, res.detail)
+check("set_sshd 失败后不留残留", exs.files[ssh.SSHD_CONFIG] == orig_main, str(exs.files.get(ssh.SSHD_CONFIG)))
+# 写入后回读为 no → 成功
+exs2 = FakeSSHD(files={ssh.SSHD_CONFIG: orig_main}, sshd_out="PermitRootLogin no\n")
+res2 = exs2.apply({"id": "AST-1", "privilege": "none"}, sshd_rule, "yes")
+check("set_sshd 回读一致判成功", res2.ok is True and "PermitRootLogin no" in exs2.files[ssh.SSHD_CONFIG])
+
+
+class FakeServiceSSH(ssh.SSHExecutor):
+    def __init__(self):
+        self.calls = []
+
+    def _unit_exists(self, asset, unit):
+        return False, "not-found"
+
+    def _run(self, asset, argv, stdin_text=None, timeout=None):
+        self.calls.append(argv)
+        return 0, "", ""
+
+
+fs = FakeServiceSSH()
+ds_rule = {"code": "SVC-001", "name": "停用 telnet", "check": {"kind": "service_state", "key": "telnet.socket", "expect": "disabled"},
+           "remediate": {"action": "disable_service", "value": "disabled", "mode": "auto", "rollback": "auto"}}
+dres = fs.apply({"id": "AST-1"}, ds_rule, "disabled")
+check("disable_service 不存在的 unit 记为无操作", dres.ok is True and dres.changed is False, str(dres))
+rb = fs.rollback({"id": "AST-1"}, ds_rule, "not-found", None)
+check("disable_service 无操作回滚不发 systemctl", rb.ok is True and not fs.calls, str(fs.calls))
+
+print("== 状态读取：缺失/未挂载不是读取失败 ==")
+
+
+class FakeReadSSH(ssh.SSHExecutor):
+    def __init__(self, replies):
+        self.replies = replies
+
+    def _run(self, asset, argv, stdin_text=None, timeout=None):
+        for k, res in self.replies.items():
+            if tuple(argv[:len(k)]) == k:
+                return res
+        return 127, "", "unsupported in fake"
+
+
+fp_rule = {"code": "LOG-005", "name": "cron 配置权限", "category": "account", "category_label": "账户",
+           "severity": "medium",
+           "check": {"kind": "file_permission", "key": "/etc/crontab", "expect": "600", "op": "no_more",
+                     "display": "/etc/crontab 权限 {value}", "target_display": "/etc/crontab 权限不宽于 600"},
+           "remediate": {"action": "set_file_mode", "value": "600", "mode": "confirm", "rollback": "auto"}}
+auditd_rule = {"code": "LOG-003", "name": "审计日志上限", "category": "audit", "category_label": "日志",
+               "severity": "low",
+               "check": {"kind": "config_value", "key": "/etc/audit/auditd.conf", "param": "max_log_file",
+                         "expect": "8", "op": "ge",
+                         "display": "max_log_file = {value}", "target_display": "max_log_file ≥ 8"},
+               "remediate": {"action": "set_config", "value": "8", "mode": "confirm", "rollback": "auto"}}
+pwq_rule = {"code": "ACCT-011", "name": "口令复杂度", "category": "account", "category_label": "账户",
+            "severity": "medium",
+            "check": {"kind": "config_value", "key": "/etc/security/pwquality.conf", "param": "minlen",
+                      "expect": "8", "op": "ge",
+                      "display": "pwquality minlen = {value}", "target_display": "pwquality minlen ≥ 8"},
+            "remediate": {"action": "set_config", "value": "8", "mode": "confirm", "rollback": "auto"}}
+mnt_rule = {"code": "MNT-002", "name": "/var/tmp 挂载加固", "category": "filesystem", "category_label": "文件系统",
+            "severity": "medium",
+            "check": {"kind": "mount_option", "key": "/var/tmp", "expect": "noexec,nodev,nosuid",
+                      "display": "/var/tmp 挂载选项 {value}", "target_display": "含 noexec,nodev,nosuid"},
+            "remediate": {"action": None, "mode": "manual", "rollback": "manual"}}
+exr = FakeReadSSH({
+    ("stat", "-c", "%a", "/etc/crontab"): (1, "", "stat: cannot statx '/etc/crontab': No such file or directory"),
+    ("cat", "/etc/audit/auditd.conf"): (1, "", "cat: /etc/audit/auditd.conf: No such file or directory"),
+    ("test", "-d", "/etc/audit"): (1, "", ""),
+    ("cat", "/etc/security/pwquality.conf"): (1, "", "cat: /etc/security/pwquality.conf: No such file or directory"),
+    ("test", "-d", "/etc/security"): (0, "", ""),
+    ("findmnt", "-no", "OPTIONS", "/var/tmp"): (1, "", ""),
+})
+asset_r = {"id": "AST-R", "privilege": "none"}
+read = exr.read_states(asset_r, [fp_rule, auditd_rule, pwq_rule, mnt_rule])
+check("缺文件/未挂载不记为读取错误", read.errors == {}, str(read.errors))
+check("file_permission 缺文件返回 missing", read.values[engine.state_key(fp_rule)] == "missing", str(read.values))
+check("缺文件的权限项按不适用视为合规", engine.evaluate(fp_rule, read.values[engine.state_key(fp_rule)])["status"] == "compliant")
+check("配置目录缺失返回 missing-dir", read.values[engine.state_key(auditd_rule)] == "missing-dir", str(read.values))
+check("missing-dir 按未知处理（不自动新建孤立配置）", engine.evaluate(auditd_rule, "missing-dir")["status"] == "unknown")
+check("目录存在时缺配置返回 missing", read.values[engine.state_key(pwq_rule)] == "missing", str(read.values))
+check("缺配置文件的合法项仍判不合规可修", engine.evaluate(pwq_rule, "missing")["status"] == "noncompliant")
+check("未挂载的挂载点返回 unmounted", read.values[engine.state_key(mnt_rule)] == "unmounted", str(read.values))
+check("unmounted 判不合规（人工项）", engine.evaluate(mnt_rule, "unmounted")["status"] == "noncompliant")
+check("非 1 的 findmnt 错误仍算读取失败",
+      exr._read_one(asset_r, {**mnt_rule, "check": {**mnt_rule["check"], "key": "/nope"}}, {})[0] == "unknown")
+
+print("== RHEL 系真机兼容：probe/老 systemd/rpm 虚拟提供 ==")
+
+
+class FakeProbeSSH(ssh.SSHExecutor):
+    def __init__(self, os_out):
+        self.os_out = os_out
+
+    def _known_hosts(self, asset):
+        return pathlib.Path(__file__)
+
+    def _fingerprint(self, kh):
+        return "SHA256:FAKE"
+
+    def _run(self, asset, argv, stdin_text=None, timeout=None):
+        return 0, self.os_out, ""
+
+
+centos_release = (
+    'NAME="CentOS Linux"\nVERSION="8"\nID="centos"\nID_LIKE="rhel fedora"\n'
+    'VERSION_ID="8"\nPRETTY_NAME="CentOS Linux 8"\nANSI_COLOR="0;31"\nx86_64\n'
+)
+pr = FakeProbeSSH(centos_release).probe({"id": "A", "management_ip": "1.1.1.1", "ssh_port": 22})
+check("probe 正确提取 PRETTY_NAME（多行 os-release）",
+      pr.reachable is True and "CentOS Linux 8" in pr.detail and "(x86_64)" in pr.detail, pr.detail)
+check("probe os_hint 为完整 PRETTY_NAME", pr.os_hint == "CentOS Linux 8", str(pr.os_hint))
+
+
+class FakeCompatSSH(ssh.SSHExecutor):
+    def __init__(self, replies):
+        self.replies = replies
+
+    def _run(self, asset, argv, stdin_text=None, timeout=None):
+        for k, res in self.replies.items():
+            if tuple(argv[:len(k)]) == k:
+                return res
+        return 127, "", "unsupported in fake"
+
+
+svc_rule = {"code": "SVC-001", "name": "停用 telnet", "category": "service", "category_label": "服务",
+            "severity": "high",
+            "check": {"kind": "service_state", "key": "telnet.socket", "expect": "disabled",
+                      "display": "telnet.socket：{value}", "target_display": "已停用"},
+            "remediate": {"action": "disable_service", "value": "disabled", "mode": "auto", "rollback": "auto"}}
+ex_old_systemd = FakeCompatSSH({
+    ("sh", "-c", "command -v systemctl"): (0, "/usr/bin/systemctl\n", ""),
+    ("systemctl", "is-enabled", "telnet.socket"):
+        (1, "", "Failed to get unit file state for telnet.socket: No such file or directory\n"),
+})
+v_old, e_old = ex_old_systemd._read_one({"id": "A", "privilege": "none"}, svc_rule, {})
+check("老 systemd 的 No such file 判为 not-found", v_old == "not-found" and e_old == "", f"{v_old} / {e_old}")
+check("not-found 满足停用要求", engine.evaluate(svc_rule, v_old)["status"] == "compliant")
+
+pkg_rule = {"code": "PKG-001", "name": "基础工具", "category": "pkg", "category_label": "系统软件",
+            "severity": "low",
+            "check": {"kind": "package_state", "key": "curl,vim,chrony", "expect": "installed",
+                      "display": "基础工具：{value}", "target_display": "已安装"},
+            "remediate": {"action": "install_packages", "value": None, "mode": "auto", "rollback": "none"}}
+ex_rpm = FakeCompatSSH({
+    ("rpm", "-q", "--qf", "%{NAME};"): (1, "curl;chrony;", "package vim is not installed\n"),
+    ("rpm", "-q", "--whatprovides", "vim"): (0, "vim-enhanced-8.0.1763-19.el8.4.x86_64\n", ""),
+})
+v_pkg, e_pkg = ex_rpm._read_one({"id": "A", "os_family": "rhel"}, pkg_rule, {})
+check("rpm 虚拟提供：vim 由 vim-enhanced 提供视为已安装", v_pkg == "installed" and e_pkg == "", f"{v_pkg} / {e_pkg}")
+ex_rpm2 = FakeCompatSSH({
+    ("rpm", "-q", "--qf", "%{NAME};"): (1, "curl;chrony;", "package vim is not installed\n"),
+    ("rpm", "-q", "--whatprovides", "vim"): (1, "", "no package provides vim\n"),
+})
+v_pkg2, _ = ex_rpm2._read_one({"id": "A", "os_family": "rhel"}, pkg_rule, {})
+check("确实没有任何包提供时仍报缺失", v_pkg2 == "missing:vim", v_pkg2)
+
+print("== config_value 的 unset 是确定状态 ==")
+cv_unset = {"code": "ACCT-011", "name": "口令最小长度", "category": "account", "category_label": "账户",
+            "severity": "medium",
+            "check": {"kind": "config_value", "key": "/etc/security/pwquality.conf", "param": "minlen",
+                      "expect": "8", "op": "ge", "display": "pwquality minlen = {value}",
+                      "target_display": "pwquality minlen ≥ 8"},
+            "remediate": {"action": "set_config", "value": "8", "mode": "confirm", "rollback": "auto"}}
+check("config_value 未配置参数判不合规（可补写）", engine.evaluate(cv_unset, "unset")["status"] == "noncompliant")
+check("sshd_config unset 仍按未知处理", engine.evaluate(rule(kind="sshd_config"), "unset")["status"] == "unknown")
+check("config_value unknown 仍按未知处理", engine.evaluate(cv_unset, "unknown")["status"] == "unknown")
+
+print("== 未安装服务的启用项降级为人工 ==")
+act, note = planner._downgrade_unfixable({"value": "not-found"}, "confirm", {"action": "enable_service"})
+check("auditd 未安装 → 降级 manual", act == "manual" and "安装" in note, f"{act} / {note}")
+act2, note2 = planner._downgrade_unfixable({"value": "disabled"}, "confirm", {"action": "enable_service"})
+check("服务存在但未启用 → 仍为 confirm", act2 == "confirm" and note2 == "", f"{act2} / {note2}")
+act3, _ = planner._downgrade_unfixable({"value": "not-found"}, "auto", {"action": "disable_service"})
+check("停用类不受影响", act3 == "auto")
+act4, _ = planner._downgrade_unfixable({"value": "not-found"}, "auto", {"action": "enable_firewall"})
+check("ufw 未安装启用的自动项 → 降级 manual", act4 == "manual")
+act4b, note4b = planner._downgrade_unfixable({"value": "not-installed"}, "confirm", {"action": "enable_firewall"})
+check("firewalld not-installed 的启用项 → 降级 manual", act4b == "manual" and "安装" in note4b, f"{act4b}/{note4b}")
+root_rule = {"check": {"kind": "sshd_config", "key": "PermitRootLogin", "expect": "no"}}
+set_root = {"action": "set_sshd", "value": "no", "mode": "confirm", "rollback": "auto"}
+act5, note5 = planner._downgrade_unfixable({"value": "yes"}, "confirm", set_root, root_rule, {"credential_ref": "root"})
+check("root 接入时禁止 root 登录 → 降级 manual（防锁死）", act5 == "manual" and "root" in note5, f"{act5} / {note5}")
+act6, _ = planner._downgrade_unfixable({"value": "yes"}, "confirm", set_root, root_rule, {"credential_ref": "ops"})
+check("非 root 接入时禁止 root 登录仍为 confirm", act6 == "confirm")
+act7, _ = planner._downgrade_unfixable({"value": "yes"}, "auto", {"action": "set_sshd", "value": "no", "mode": "auto"},
+                                       {"check": {"kind": "sshd_config", "key": "PasswordAuthentication"}}, {"credential_ref": "root"})
+check("禁用口令登录不受 root 接入影响", act7 == "auto")
+
+print("== 老系统兼容：OpenSSH 5.3 / SysV / openSUSE 16 ==")
+
+
+class LegacySSH(ssh.SSHExecutor):
+    def __init__(self, replies):
+        self.replies = replies
+        self.calls = []
+
+    def _known_hosts(self, asset):
+        return pathlib.Path("kh_test")
+
+    def _run(self, asset, argv, stdin_text=None, timeout=None):
+        self.calls.append(list(argv))
+        for k, res in self.replies.items():
+            if tuple(argv[:len(k)]) == k:
+                return res
+        return 127, "", "bash: command not found"
+
+
+argv = ssh.SSHExecutor()._ssh_argv({"id": "A", "management_ip": "1.2.3.4", "credential_ref": "root", "ssh_port": 22})
+j = " ".join(argv)
+check("SSH 参数保留主机指纹强校验", "StrictHostKeyChecking=yes" in j and "BatchMode=yes" in j, j)
+check("SSH 参数允许老服务器 ssh-rsa 主机密钥/用户签名",
+      "HostKeyAlgorithms=+ssh-rsa" in j and "PubkeyAcceptedAlgorithms=+ssh-rsa" in j, j)
+
+pr6 = FakeProbeSSH("CentOS release 6.8 (Final)\nx86_64\n").probe({"id": "A", "management_ip": "1.1.1.1", "ssh_port": 22})
+check("无 /etc/os-release 时 probe 用 redhat-release 兜底",
+      pr6.reachable is True and "CentOS release 6.8 (Final)" in pr6.detail and "(x86_64)" in pr6.detail, pr6.detail)
+
+sysv_no = {("sh", "-c", "command -v systemctl"): (1, "", "")}
+ex_sysv = LegacySSH({
+    **sysv_no,
+    ("chkconfig", "--list", "auditd"): (0, "auditd         \t0:off\t1:off\t2:on\t3:on\t4:on\t5:on\t6:off\n", ""),
+    ("chkconfig", "--list", "telnet.socket"): (1, "", "error reading information on service telnet.socket: No such file or directory\n"),
+})
+auditd_svc = {"code": "LOG-001", "check": {"kind": "service_state", "key": "auditd", "expect": "enabled"},
+              "remediate": {"action": "enable_service", "value": "enabled", "mode": "confirm"}}
+telnet_svc = {**svc_rule, "check": {**svc_rule["check"], "key": "telnet.socket"}}
+v_aud, e_aud = ex_sysv._read_one({"id": "A", "privilege": "none"}, auditd_svc, {})
+v_tel, e_tel = ex_sysv._read_one({"id": "A", "privilege": "none"}, telnet_svc, {})
+check("SysV chkconfig 读服务自启：auditd → enabled", v_aud == "enabled" and e_aud == "", f"{v_aud}/{e_aud}")
+check("SysV chkconfig 未知服务 → not-found（停用项合规）", v_tel == "not-found" and e_tel == "", f"{v_tel}/{e_tel}")
+
+ex_sysv_tz = LegacySSH({
+    **sysv_no,
+    ("cat", "/etc/sysconfig/clock"): (0, 'ZONE="Asia/Shanghai"\nUTC=false\n', ""),
+})
+tz_rule = {"code": "SYS-001", "check": {"kind": "timezone", "key": "timezone", "expect": "Asia/Shanghai"},
+           "remediate": {"action": "set_timezone", "value": "Asia/Shanghai", "mode": "auto"}}
+v_tz, e_tz = ex_sysv_tz._read_one({"id": "A", "privilege": "none"}, tz_rule, {})
+check("SysV 无 timedatectl 时从 /etc/sysconfig/clock 读时区", v_tz == "Asia/Shanghai" and e_tz == "", f"{v_tz}/{e_tz}")
+
+ex_sysv_fw = LegacySSH({**sysv_no, ("rpm", "-q", "firewalld"): (1, "", "package firewalld is not installed\n")})
+fw_rule = {"code": "FW-001", "check": {"kind": "firewall_state", "key": "firewalld", "expect": "active"},
+           "remediate": {"action": "enable_firewall", "value": "active", "mode": "confirm"}}
+v_fw, e_fw = ex_sysv_fw._read_one({"id": "A", "privilege": "none", "os_family": "rhel"}, fw_rule, {})
+check("无 systemd 且未装 firewalld → not-installed（降级人工，不拖垮一键修复）",
+      v_fw == "not-installed" and e_fw == "", f"{v_fw}/{e_fw}")
+
+ex_os_logindefs = LegacySSH({
+    ("cat", "/etc/login.defs"): (1, "", "cat: /etc/login.defs: No such file or directory"),
+    ("cat", "/usr/etc/login.defs"): (0, "PASS_MAX_DAYS\t99999\nPASS_MIN_DAYS\t0\n", ""),
+})
+ld_rule = {"code": "ACCT-009", "check": {"kind": "config_value", "key": "/etc/login.defs", "param": "PASS_MAX_DAYS",
+                                         "expect": "90", "op": "le"},
+           "remediate": {"action": "set_config", "value": "90", "mode": "confirm"}}
+v_ld, e_ld = ex_os_logindefs._read_one({"id": "A", "privilege": "none"}, ld_rule, {})
+check("openSUSE vendor 路径 /usr/etc/login.defs 兜底读取", v_ld == "99999" and e_ld == "", f"{v_ld}/{e_ld}")
+
+ex_pwq_usr = LegacySSH({
+    ("cat", "/etc/security/pwquality.conf"): (1, "", "cat: /etc/security/pwquality.conf: No such file or directory"),
+    ("test", "-d", "/etc/security"): (1, "", ""),
+    ("test", "-d", "/usr/etc/security"): (0, "", ""),
+})
+v_pwq, _ = ex_pwq_usr._read_one({"id": "A", "privilege": "none"}, pwq_rule, {})
+check("/etc 目录缺失但 /usr/etc 同名目录存在 → 按缺配置可补写", v_pwq == "missing", v_pwq)
+
+# set_config：从 vendor 文件拷贝完整底稿写入 /etc，避免新建单行 login.defs 冲掉其它默认值
+class FakeWriteSSH(LegacySSH):
+    def __init__(self):
+        super().__init__({})
+        self.files = {"/usr/etc/login.defs": "PASS_MAX_DAYS\t99999\nUID_MIN\t1000\n"}
+        self.stdin = ""
+
+    def _run(self, asset, argv, stdin_text=None, timeout=None):
+        self.calls.append(list(argv))
+        if argv[:2] == ["cat", "/usr/etc/login.defs"]:
+            return 0, self.files["/usr/etc/login.defs"], ""
+        if argv[:2] == ["cat", "/etc/login.defs"]:
+            if "/etc/login.defs" in self.files:
+                return 0, self.files["/etc/login.defs"], ""
+            return 1, "", "cat: /etc/login.defs: No such file or directory"
+        if argv and argv[0] == "tee" and stdin_text is not None:
+            self.files[argv[1]] = stdin_text
+            return 0, "", ""
+        if argv[:2] == ["cat", "/etc/login.defs"]:
+            return 0, self.files["/etc/login.defs"], ""
+        if argv[:2] == ["test", "-d"]:
+            return 0, "", ""
+        return 0, "", ""
+
+
+ex_w = FakeWriteSSH()
+res_w = ex_w.apply({"id": "A", "privilege": "none"}, ld_rule, "99999")
+written = ex_w.files.get("/etc/login.defs", "")
+check("set_config 写入 /etc/login.defs 时以 vendor 文件为底稿",
+      res_w.ok is True and "PASS_MAX_DAYS\t90" in written and "UID_MIN\t1000" in written, written)
+
+# install_packages：无 dnf 回退 yum；suse 用 zypper
+class FakePkgSSH(LegacySSH):
+    pass
+
+
+ex_pkg = FakePkgSSH({
+    ("dnf", "install", "-y", "chrony"): (127, "", "bash: dnf: command not found\n"),
+    ("yum", "install", "-y", "chrony"): (0, "Complete!", ""),
+})
+pkg_rule_full = {**pkg_rule, "check": {**pkg_rule["check"], "key": "chrony"}}
+res_pkg = ex_pkg.apply({"id": "A", "os_family": "rhel", "privilege": "none"}, pkg_rule_full, "missing:chrony")
+check("install_packages 无 dnf 时回退 yum", res_pkg.ok is True and ["yum", "install", "-y", "chrony"] in ex_pkg.calls,
+      str(ex_pkg.calls))
+ex_zypper = FakePkgSSH({("zypper", "--non-interactive", "install", "-y", "chrony"): (0, "done", "")})
+res_z = ex_zypper.apply({"id": "A", "os_family": "suse", "privilege": "none"}, pkg_rule_full, "missing:chrony")
+check("install_packages 在 suse 上用 zypper", res_z.ok is True, str(ex_zypper.calls))
+
+# reload_service：SysV 无 systemctl 时用 service sshd reload
+ex_rl = LegacySSH({**sysv_no, ("service", "sshd", "reload"): (0, "Reloading sshd: [  OK  ]", "")})
+rl = ex_rl.reload_service({"id": "A", "privilege": "none"}, sshd_rule)
+check("SysV reload_service 回退 service sshd reload", rl.ok is True, rl.detail)
+
+# enable_service：SysV 用 chkconfig + service
+ex_en = LegacySSH({**sysv_no, ("chkconfig", "--list", "chronyd"): (0, "chronyd\t0:off\t2:on\t3:on\t5:on\n", ""),
+                   ("chkconfig", "chronyd", "on"): (0, "", ""),
+                   ("service", "chronyd", "start"): (0, "Starting chronyd: [  OK  ]", "")})
+en_rule = {"code": "SYS-002", "check": {"kind": "service_state", "key": "chronyd", "expect": "enabled"},
+           "remediate": {"action": "enable_service", "value": "enabled", "mode": "auto"}}
+res_en = ex_en.apply({"id": "A", "privilege": "none"}, en_rule, "disabled")
+check("SysV enable_service 用 chkconfig on + service start",
+      res_en.ok is True and ["chkconfig", "chronyd", "on"] in ex_en.calls and ["service", "chronyd", "start"] in ex_en.calls,
+      str(ex_en.calls))
+
+
+# 远端写文件必须发原始 LF 字节：Windows 文本模式会把 \n 翻成 \r\n，
+# openSUSE 的 shadow 解析 login.defs 时会因 \r 报 cannot parse（真机踩到过）
+class _RunCaptureSSH(ssh.SSHExecutor):
+    def _ssh_argv(self, asset):
+        return ["ssh"]
+
+
+_orig_run = ssh.subprocess.run
+_captured = {}
+
+
+class _Proc:
+    returncode = 0
+    stdout = b"ok\n"
+    stderr = b""
+
+
+def _fake_run(cmd, **kwargs):
+    _captured.update(kwargs)
+    return _Proc()
+
+
+try:
+    ssh.subprocess.run = _fake_run
+    rc, out, err = _RunCaptureSSH()._run({"id": "A", "privilege": "none"}, ["tee", "/etc/login.defs"],
+                                         stdin_text="PASS_MAX_DAYS\t90\nPASS_MIN_DAYS\t0\n")
+finally:
+    ssh.subprocess.run = _orig_run
+check("_run 传 stdin 时按 UTF-8 原始字节发送（保持 LF）",
+      rc == 0 and out == "ok\n" and _captured.get("input") == b"PASS_MAX_DAYS\t90\nPASS_MIN_DAYS\t0\n"
+      and not _captured.get("text"), str(_captured.get("input"))[:80])
+
+print("== 仿真修复：op=in 取满足判定的值 ==")
+from app.executors import simulate as sim  # noqa: E402
+
+cap = []
+orig_set = sim.set_state
+sim.set_state = lambda aid, k, v: cap.append((aid, k, v))
+try:
+    in_rule = rule(code="SSH-011", kind="sshd_config", expect="INFO,VERBOSE")
+    in_rule["check"].update({"key": "LogLevel", "op": "in"})
+    in_rule["remediate"] = {"action": "set_sshd", "value": "VERBOSE", "mode": "auto", "rollback": "auto"}
+    r_in = sim.SimulateExecutor().apply({"id": "AST-SIM"}, in_rule, "QUIET")
+    check("仿真写入候选值而非集合字符串", r_in.ok and cap and cap[-1][2] == "VERBOSE", str(cap))
+    check("写入值满足 in 判定", engine.compare("sshd_config", cap[-1][2], "INFO,VERBOSE", "in") is True)
+    no_val = rule(code="SSH-012", kind="sshd_config", expect="200,300")
+    no_val["check"].update({"key": "ClientAliveCountMax", "op": "in"})
+    no_val["remediate"] = {"action": "set_sshd", "value": "", "mode": "auto", "rollback": "auto"}
+    sim.SimulateExecutor().apply({"id": "AST-SIM"}, no_val, "100")
+    check("无修复值时取集合首项", cap[-1][2] == "200", str(cap[-1]))
+finally:
+    sim.set_state = orig_set
+
+print("== 报告结果判定 ==")
+from app.services.reports import _item_result  # noqa: E402
+
+auto_item = {"action": "auto", "skipped": False}
+manual_item = {"action": "manual", "skipped": False}
+check("没跑任务写未执行", _item_result({}, auto_item, None) == "未执行")
+check("任务成功才算已执行", _item_result({}, auto_item, {"status": "success"}) == "已执行")
+check("失败且已回滚", _item_result({}, auto_item, {"status": "failed", "rolled_back": True}).startswith("失败（已回滚）"))
+check("人工项不写已执行", _item_result({}, manual_item, {"status": "success"}) == "—")
+
+print("== 两段式主机指纹登记 ==")
+from unittest.mock import patch  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+import tempfile  # noqa: E402
+from app.core import config  # noqa: E402
+
+old_var = config.VAR_DIR
+config.VAR_DIR = pathlib.Path(tempfile.mkdtemp(prefix="chsm-kh-"))
+try:
+    exk = ssh.SSHExecutor()
+    exk._fingerprint = lambda kh: "SHA256:TESTFP"
+    asset_k = {"id": "AST-KH", "management_ip": "10.0.0.9", "ssh_port": 22}
+    with patch.object(ssh.subprocess, "run", return_value=SimpleNamespace(stdout="10.0.0.9 ssh-ed25519 AAAA\n", returncode=0)):
+        r1 = exk.trust_host(asset_k)
+        kh_file = exk._known_hosts(asset_k)
+        check("首次扫描只返回待确认指纹不落盘", r1.get("ok") is True and r1.get("pending") is True
+              and r1.get("fingerprint") == "SHA256:TESTFP" and not kh_file.exists(), str(r1))
+        r2 = exk.trust_host(asset_k, confirm=True, fingerprint="SHA256:WRONG")
+        check("指纹不一致拒绝登记", r2.get("ok") is False and not kh_file.exists(), str(r2))
+        r3 = exk.trust_host(asset_k, confirm=True, fingerprint="SHA256:TESTFP")
+        check("指纹一致才写入 known_hosts", r3.get("ok") is True and r3.get("pending") is False and kh_file.exists(), str(r3))
+finally:
+    config.VAR_DIR = old_var
+
+print("== 指纹扫描顺序无关 ==")
+from unittest.mock import patch  # noqa: E402
+
+exo = ssh.SSHExecutor()
+exo._fingerprint = lambda kh: __import__("hashlib").sha256(kh.read_bytes()).hexdigest()[:16]
+with tempfile.TemporaryDirectory() as td:
+    old_var2 = config.VAR_DIR
+    try:
+        config.VAR_DIR = pathlib.Path(td)
+        k_ecdsa = "10.0.0.8 ecdsa-sha2-nistp256 AAAAE2VjZHNh"
+        k_ed = "10.0.0.8 ssh-ed25519 AAAAC3NzaC1lZDI"
+        k_rsa = "10.0.0.8 ssh-rsa AAAAB3NzaC1yc2E"
+        a8 = {"id": "AST-ORD", "management_ip": "10.0.0.8", "ssh_port": 22}
+        outs = [k_rsa + "\n" + k_ecdsa + "\n" + k_ed + "\n", k_ed + "\n" + k_rsa + "\n" + k_ecdsa + "\n"]
+        fps = []
+        for out in outs:
+            with patch.object(ssh.subprocess, "run", return_value=SimpleNamespace(stdout=out, returncode=0, stderr="")):
+                fps.append(exo.trust_host(a8).get("fingerprint"))
+        check("两次扫描顺序不同但指纹一致", fps[0] == fps[1] and fps[0] is not None, str(fps))
+        with patch.object(ssh.subprocess, "run", return_value=SimpleNamespace(stdout=outs[1], returncode=0, stderr="")):
+            rr = exo.trust_host(a8, confirm=True, fingerprint=fps[0])
+        check("按第一次扫描指纹确认可登记", rr.get("ok") is True and rr.get("pending") is False, str(rr))
+        kh_text = exo._known_hosts(a8).read_text(encoding="utf-8")
+        check("known_hosts 按键排序去重", kh_text.strip().splitlines() == sorted([k_ecdsa, k_ed, k_rsa]), kh_text)
+    finally:
+        config.VAR_DIR = old_var2
+
+print("== 报告、幂等键等纯函数 ==")
+from app.services import execution as exec_svc  # noqa: E402
+
+check("幂等键按运行隔离", exec_svc._idem_key("RUN-1", "K") != exec_svc._idem_key("RUN-2", "K"))
+plan2 = {"plan_id": "PL-1", "blueprint_id": "bp", "blueprint_version": "1", "rules_pack_version": "rp",
+         "executor": "simulate", "simulated": True, "hosts": []}
+check("执行通道纳入计划指纹",
+      planner.plan_digest(plan2) != planner.plan_digest({**plan2, "simulated": False}))
+
+print("== 漏洞特征匹配与监听端口解析 ==")
+from app.services import vulnscan  # noqa: E402
+
+check("版本解析：epoch 与 p 修订号", vulnscan.parse_version("1:8.9p1-3ubuntu0.10") == (8, 9, 0, 1),
+      str(vulnscan.parse_version("1:8.9p1-3ubuntu0.10")))
+check("版本解析：短版本补零", vulnscan.parse_version("0.120") == (0, 120, 0, 0))
+check("版本解析：非法输入返回 None", vulnscan.parse_version("abc") is None)
+entry = {"id": "CVE-T", "packages": ["openssh-server"], "gte": "8.5p1", "lt": "9.8p1"}
+check("特征命中：区间内版本",
+      vulnscan.match_entry(entry, {"openssh-server": "1:8.9p1-3ubuntu0.10"}) ==
+      {"package": "openssh-server", "version": "1:8.9p1-3ubuntu0.10"})
+check("特征不命中：已到修复版本", vulnscan.match_entry(entry, {"openssh-server": "1:9.8p1-1"}) is None)
+check("特征不命中：低于受影响下界", vulnscan.match_entry(entry, {"openssh": "8.0p1"}) is None)
+vdemo = {"entries": [{"id": "CVE-X", "title": "示例", "severity": "high", "packages": ["sudo"],
+                      "lt": "1.9.5p2", "fixed": "1.9.5p2", "advice": "升级", "confidence": "中"}],
+         "risky_ports": [{"port": 6379, "proto": "tcp", "service": "Redis", "severity": "high", "advice": "限制来源"}]}
+fs = vulnscan.evaluate_facts({
+    "packages": {"sudo": "1.8.23-10.el7"},
+    "ports": [
+        {"proto": "tcp", "addr": "0.0.0.0", "port": 6379, "exposed": True},
+        {"proto": "tcp", "addr": "127.0.0.1", "port": 6379, "exposed": False},
+        {"proto": "tcp", "addr": "0.0.0.0", "port": 22, "exposed": True},
+    ]}, vdemo)
+check("事实评估：CVE 与暴露端口各命中一项，回环监听不报",
+      sorted(f["kind"] for f in fs) == ["cve", "exposure"] and len(fs) == 2, str(fs))
+check("事实评估：命中项带严重级别与可信度", all(f.get("severity") == "high" and f.get("confidence") for f in fs))
+ports = ssh.parse_listening_ports(
+    "Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port\n"
+    "tcp   LISTEN 0      128    0.0.0.0:22         0.0.0.0:*\n"
+    "tcp   LISTEN 0      128    127.0.0.1:6379     0.0.0.0:*\n"
+    "tcp6  LISTEN 0      128    [::]:9200          [::]:*\n"
+    "udp   UNCONN 0      0      10.0.0.5:68        0.0.0.0:*\n")
+check("ss 端口解析：区分对外与回环、IPv6 去括号",
+      [(p["addr"], p["port"], p["exposed"]) for p in ports] ==
+      [("0.0.0.0", 22, True), ("127.0.0.1", 6379, False), ("::", 9200, True), ("10.0.0.5", 68, True)],
+      str(ports))
+ns = ssh.parse_listening_ports(
+    "Active Internet connections (only servers)\n"
+    "Proto Recv-Q Send-Q Local Address           Foreign Address         State\n"
+    "tcp        0      0 0.0.0.0:23              0.0.0.0:*               LISTEN\n")
+check("netstat 端口解析", [(p["addr"], p["port"], p["exposed"]) for p in ns] == [("0.0.0.0", 23, True)],
+      str(ns))
+pk = ssh.parse_package_versions("curl 7.61.1-34.el8\nopenssh 8.0p1-24.el8\n\nbadline\n")
+check("包版本解析", pk == {"curl": "7.61.1-34.el8", "openssh": "8.0p1-24.el8"}, str(pk))
+
+print("== 脚本字段校验 ==")
+from app.services import scripts as scripts_svc  # noqa: E402
+
+p1 = scripts_svc.validate_script_payload({"name": " 巡检 ", "source": "content", "content": "echo hi",
+                                          "shell": "bash", "timeout": 60})
+check("脚本字段归一化", p1.get("name") == "巡检" and p1.get("timeout") == 60 and p1.get("shell") == "bash")
+bad = False
+try:
+    scripts_svc.validate_script_payload({"name": "x", "source": "content", "timeout": 1})
+except ApiError as exc:
+    bad = exc.status == 422
+check("脚本超时越界 422", bad)
+bad2 = False
+try:
+    scripts_svc.validate_script_payload({"name": "x", "source": "content", "path": "rel.sh"})
+except ApiError as exc:
+    bad2 = exc.status == 422
+check("相对脚本路径 422", bad2)
+
+print("== 版本比较与发行版同步库 ==")
+import bz2  # noqa: E402
+import gzip  # noqa: E402
+import os  # noqa: E402
+import shutil  # noqa: E402
+import tempfile  # noqa: E402
+import zipfile  # noqa: E402
+
+from app.services import vulnver, vulnsync  # noqa: E402
+
+check("dpkg 比较：修订号与 epoch",
+      [vulnver.compare_dpkg("1:8.9p1-3ubuntu0.10", "1:8.9p1-3ubuntu0.12"),
+       vulnver.compare_dpkg("5.4.1-0.2", "5.4.1-0.2"),
+       vulnver.compare_dpkg("1.0~rc1", "1.0"),
+       vulnver.compare_dpkg("2:1.0", "1:9.9")] == [-1, 0, -1, 1])
+check("rpm 比较：epoch、模块流与 ~ 后缀",
+      [vulnver.compare_rpm("1:3.0.1-43.el9_0", "3.0.7-24.el9"),
+       vulnver.compare_rpm("1.0~rc1-1", "1.0-1"),
+       vulnver.compare_rpm("8.7p1-38.el9", "8.7p1-38.el9_4"),
+       vulnver.compare_rpm("0.23-19.module+el8.5", "0.23-19.el8")] == [1, -1, -1, 1])
+check("apk 比较：_rc 后缀低于正式版",
+      [vulnver.compare_apk("1.2.3_rc1-r0", "1.2.3-r0"),
+       vulnver.compare_apk("1.2.3-r1", "1.2.3-r0")] == [-1, 1])
+check("CVSS v3 基础分换算",
+      vulnver.cvss3_score("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H") == 9.8
+      and vulnver.cvss3_score("CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H") == 7.5
+      and vulnver.cvss3_score("bad") is None)
+osr_ = vulnver.parse_os_release('ID=ubuntu\nVERSION_ID="22.04"\nVERSION="22.04.5 LTS (Jammy)"\n')
+check("os-release 解析", osr_["id"] == "ubuntu" and osr_["version_id"] == "22.04", str(osr_))
+check("发行版映射：Ubuntu / CentOS→RHEL / openEuler SP / 麒麟未收录",
+      [vulnver.host_target("ubuntu", "22.04", "")[:2], vulnver.host_target("centos", "7.9", "")[:2],
+       vulnver.host_target("openeuler", "22.03", "22.03 (LTS-SP3)")[:2], vulnver.host_target("kylin", "V10", "")[0]]
+      == [("ubuntu", "22.04"), ("rhel", "7"), ("openeuler", "22.03-SP3"), None])
+check("数据源版本归一化",
+      [vulnsync.norm_release("rhel", "enterprise_linux:8::baseos"), vulnsync.norm_release("openeuler", "22.03-LTS-SP3"),
+       vulnsync.norm_release("opensuse", "Leap 16.0"), vulnsync.norm_release("alpine", "v3.19"),
+       vulnsync.norm_release("debian", "bookworm"), vulnsync.norm_release("rhel", "rhel_eus:9.4")]
+      == ["8", "22.03-SP3", "16.0", "3.19", "12", ""])
+_sys, _pk, _src = ssh.parse_scan_packages(
+    "@@dpkg\nopenssh-server|1:8.9p1-3ubuntu0.17|openssh|1:8.9p1-3ubuntu0.17\nbash|5.1-6ubuntu1.1||\n")
+check("dpkg 包与源包解析", _sys == "dpkg" and _pk["openssh-server"] == "1:8.9p1-3ubuntu0.17"
+      and _src["openssh-server"] == ["openssh", "1:8.9p1-3ubuntu0.17"]
+      and _src["bash"] == ["bash", "5.1-6ubuntu1.1"], str(_src))
+_sys2, _pkr, _ = ssh.parse_scan_packages("@@rpm\nopenssl (none):1.0.2k-25.el7_9\nsudo 0:1.8.23-10.el7\n")
+check("rpm 包解析：补齐 epoch", _sys2 == "rpm" and _pkr["sudo"] == "0:1.8.23-10.el7"
+      and _pkr["openssl"] == "0:1.0.2k-25.el7_9", str(_pkr))
+_, _pka, _ = ssh.parse_scan_packages("@@apk\nmusl-1.2.4-r2\n")
+check("apk 包解析", _pka.get("musl") == "1.2.4-r2", str(_pka))
+
+_buf = pathlib.Path(tempfile.mkdtemp(prefix="chsm-vulnunit-"))
+_zip = _buf / "rocky.zip"
+with zipfile.ZipFile(_zip, "w") as _zf:
+    _zf.writestr("T1.json", json.dumps({
+        "id": "RLSA-TEST:1", "summary": "Important: openssl security update",
+        "upstream": ["CVE-2099-0001", "CVE-2099-0002"],
+        "affected": [{"package": {"name": "openssl", "ecosystem": "Rocky Linux:9"},
+                      "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1:3.5.10-1.el9_9"}]}]}],
+    }))
+    _zf.writestr("T2.json", json.dumps({
+        "id": "RLSA-TEST:2", "summary": "Moderate: openssl bugfix", "upstream": [],
+        "affected": [{"package": {"name": "openssl", "ecosystem": "Rocky Linux:9"},
+                      "ranges": [{"type": "ECOSYSTEM", "events": [{"fixed": "1:3.5.11-1.el9"}]}]}],
+    }))
+_rows = vulnsync.osv_zip_records(_zip, vulnsync.OSV_SOURCES["rocky"])
+check("OSV 转换：按通告聚合 CVE、无 CVE 的 bugfix 跳过",
+      list(_rows.keys()) == [("9", "openssl", "1:3.5.10-1.el9_9", "RLSA-TEST:1")]
+      and _rows[("9", "openssl", "1:3.5.10-1.el9_9", "RLSA-TEST:1")][0] == "high"
+      and _rows[("9", "openssl", "1:3.5.10-1.el9_9", "RLSA-TEST:1")][3] == "CVE-2099-0001,CVE-2099-0002",
+      str(_rows)[:240])
+
+_oval_xml = (
+    '<oval_definitions xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5" '
+    'xmlns:linux-def="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux">'
+    '<definitions>'
+    '<definition id="d1" class="vulnerability"><metadata>'
+    '<title>CVE-2099-0003 on Ubuntu 22.04 LTS (jammy) - high</title>'
+    '<reference source="CVE" ref_id="CVE-2099-0003"/><description>openssl test issue</description>'
+    '<advisory><severity>High</severity></advisory></metadata>'
+    '<criteria><criterion test_ref="t1"/></criteria></definition>'
+    '<definition id="d2" class="vulnerability"><metadata>'
+    '<title>CVE-2099-0004 on Ubuntu 22.04 LTS (jammy) - low</title>'
+    '<reference source="CVE" ref_id="CVE-2099-0004"/><description>no fix yet</description></metadata>'
+    '<criteria><criterion test_ref="t2"/></criteria></definition></definitions>'
+    '<tests>'
+    '<linux-def:dpkginfo_test id="t1" check="at least one"><linux-def:object object_ref="o1"/>'
+    '<linux-def:state state_ref="s1"/></linux-def:dpkginfo_test>'
+    '<linux-def:dpkginfo_test id="t2" check="at least one"><linux-def:object object_ref="o2"/>'
+    '</linux-def:dpkginfo_test></tests>'
+    '<objects>'
+    '<linux-def:dpkginfo_object id="o1"><linux-def:name>libssl3</linux-def:name></linux-def:dpkginfo_object>'
+    '<linux-def:dpkginfo_object id="o2"><linux-def:name>curl</linux-def:name></linux-def:dpkginfo_object>'
+    '</objects>'
+    '<states><linux-def:dpkginfo_state id="s1">'
+    '<linux-def:evr operation="less than" datatype="debian_evr_string">3.0.2-0ubuntu1.15</linux-def:evr>'
+    '</linux-def:dpkginfo_state></states></oval_definitions>'
+).encode("utf-8")
+_oval_path = _buf / "ubuntu-jammy.oval.xml.bz2"
+_oval_path.write_bytes(bz2.compress(_oval_xml))
+_oval_rows = vulnsync.ubuntu_oval_records(_oval_path, "jammy", "22.04")
+check("Ubuntu OVAL 转换：仅收录带修复版本的定义",
+      list(_oval_rows.keys()) == [("22.04", "libssl3", "3.0.2-0ubuntu1.15", "CVE-2099-0003")]
+      and _oval_rows[("22.04", "libssl3", "3.0.2-0ubuntu1.15", "CVE-2099-0003")][0] == "high",
+      str(_oval_rows)[:200])
+
+from app.core import config as _cfg  # noqa: E402
+
+_saved_var = _cfg.VAR_DIR
+_tmpvar = pathlib.Path(tempfile.mkdtemp(prefix="chsm-vulnsync-"))
+_cfg.VAR_DIR = _tmpvar
+try:
+    _store = {("rocky", "9", "openssl", "1:3.5.10-1.el9_9", "RLSA-TEST:1"):
+              ["high", "openssl security update", "https://osv.dev/vulnerability/RLSA-TEST%3A1", "CVE-2099-0001,CVE-2099-0002"]}
+    vulnsync._write_db(_store, {"rocky": {"ok": True, "records": 1}}, _tmpvar / "vuln" / "vuln-db.jsonl.gz")
+    vulnscan._SYNC_CACHE.update({"key": None, "data": None})
+    _syn = vulnscan.load_synced_db()
+    _vdb_demo = {"entries": [{"id": "CVE-OLD", "packages": ["openssl"], "lt": "99"}], "risky_ports": []}
+    _facts = {"packages": {"openssl": "1:3.5.9-1.el9_9"}, "pkg_source": {}, "pkg_system": "rpm",
+              "os_release": {"id": "rocky", "version_id": "9.4", "version": "9.4"}, "ports": []}
+    _fs = vulnscan.evaluate_facts(_facts, _vdb_demo, _syn)
+    check("同步库：按发行版修复版本比对并命中",
+          _syn["meta"]["records"] == 1 and len(_fs) == 2
+          and {f["id"] for f in _fs} == {"CVE-2099-0001", "CVE-2099-0002"}
+          and all(f["fixed"] == "1:3.5.10-1.el9_9" and f["confidence"] == "高" for f in _fs),
+          str(_fs)[:200])
+    _fs2 = vulnscan.evaluate_facts(dict(_facts, packages={"openssl": "1:3.5.10-1.el9_9"}), _vdb_demo, _syn)
+    check("同步库：已到修复版本不命中，内置示例特征不参与", _fs2 == [], str(_fs2)[:200])
+    _fs3 = vulnscan.evaluate_facts(dict(_facts, os_release={"id": "kylin", "version_id": "V10", "version": ""}),
+                                   _vdb_demo, _syn)
+    check("同步库：未收录发行版不匹配", _fs3 == [], str(_fs3)[:200])
+finally:
+    _cfg.VAR_DIR = _saved_var
+    vulnscan._SYNC_CACHE.update({"key": None, "data": None})
+    shutil.rmtree(_tmpvar, ignore_errors=True)
+    shutil.rmtree(_buf, ignore_errors=True)
+
+print("== Python 3.11 语法兼容 ==")
+import ast  # noqa: E402
+
+bad_files = []
+for p in list(ROOT.rglob("*.py")):
+    if ".git" in p.parts or "__pycache__" in p.parts:
+        continue
+    try:
+        ast.parse(p.read_text(encoding="utf-8"), filename=str(p), feature_version=(3, 11))
+    except SyntaxError as exc:
+        bad_files.append(f"{p.name}:{exc.lineno}")
+check("全部源码兼容 Python 3.11", not bad_files, str(bad_files[:5]))
 
 
 print(f"\n单测结果：{PASS} 通过，{FAIL} 失败")

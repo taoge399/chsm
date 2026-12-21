@@ -4,6 +4,292 @@
 
 版本遵循 SemVer，来源为签名 tag；格式参考 Keep a Changelog。
 
+## [自研基线 CHSM-HSB 与去厂商化 2026-12-21]
+
+### Added
+
+- **自研主机安全基线 `CHSM-HSB v1.0`**（CHSM Host Security Baseline）：由本平台定义控制域、等级与通用阈值，
+  分 `L1 基础合规级`（25 条，新机交付）与 `L2 生产加固级`（61 条，生产主机）；每条规则首项挂 `chsm-hsb#L1/L2`。
+- **行业标准映射**：在自研基线之外统一挂接 `GB/T 22239-2019 等保 2.0 三级`（条款级）、`CIS Linux Benchmark`
+  （章节级）与 `ISO/IEC 27001:2022 Annex A` 控制项（控制项级参考映射，人工对照、不构成认证结论）。
+- **规则包 `rp-2026.12.4`**：61 条规则内容与 `rp-2026.12.3` 一致，仅重写 `standards` 标准映射；历史规则包保留。
+
+### Changed
+
+- **蓝图精简为 3 套中性蓝图**：`bp-std-linux`（CHSM-HSB L1 基础合规）、`bp-hardened-linux`（CHSM-HSB L2 生产加固）、
+  `bp-check-linux`（只读核查）；自动推荐只看兼容性与环境，不再看云厂商。
+- **资产「云厂商」字段改为「部署形态」**：取值改为公有云 / 私有云 / IDC 机房 / 虚拟化平台 / 其他；
+  数据库迁移 v6 把旧厂商取值归并为对应部署形态，CSV 模板与旧调用方传旧值也会自动归并，不影响导入。
+- **规则包激活**：始终生效磁盘上的最新版本规则包并记录到 `active_rules_pack`，升级后老库无需手工切换。
+- 演示主机改用中性名（`prod-node-*` / `test-node-01` / `virt-web-01` 等）；文档、报告与页面不再出现云厂商名称。
+
+### Removed
+
+- 移除 4 套厂商专用蓝图（`bp-aliyun-linux` / `bp-huawei-linux` / `bp-ctyun-linux` / `bp-tencent-cvm`）
+  与 4 项厂商基线标准 ID；历史订单在迁移 v6 中归并到 `bp-hardened-linux`，历史规则包快照保留。
+
+### 未改变
+
+- 漏洞扫描（外置同步库、按发行版修复版本比对、监听端口规则、同步接口）、脚本部署（含自定义脚本路径）、
+  批量体检、一键修复/回滚/复验、报告与权限体系逻辑均未改动，回归测试全部通过（单测 187 项 / 端到端 102 项）。
+
+## [漏洞库外置：按发行版修复版本比对 2026-12-16]
+
+### Added
+
+- **同步漏洞库**：软件本体不带漏洞数据；运行期从 OSV.dev（Debian / Alpine / Rocky / AlmaLinux / Red Hat /
+  openEuler / openSUSE）与 Canonical Ubuntu CVE OVAL（focal / jammy / noble / resolute）同步，生成
+  `var/vuln/vuln-db.jsonl.gz`（全量约 23.8 MB、652,489 条「发行版 × 发布版本 × 包」记录，8 个发行版）。
+  原始下载文件转换后即删，只留 gzip 紧凑库；单源失败隔离，全部失败不覆盖旧库。
+- **接口**：`POST /api/v1/vuln/sync`（需 `system.admin`，后台线程执行，审计 `vuln.sync`）；
+  `GET /api/v1/vuln/db` 增加 `synced` 元数据与 `sync` 状态。
+- **命令行**：`python tools/vuln_sync.py [--from-dir DIR] [--out-dir DIR] [--sources ...] [--list]`。
+- **版本比较模块** `vulnver.py`：dpkg / rpm / apk 版本比较（含 epoch、`~`、`^`、修订号）、CVSS v3 评分换算、
+  `os-release` 解析与主机目标识别。
+- **前端漏洞页**：展示同步库版本、记录数、发行版标签、体积、构建时间；管理员可见「同步漏洞库」按钮与进度轮询。
+
+### Changed
+
+- **漏洞扫描改为按发行版修复版本比对**：采集主机 `os-release`、dpkg 源包名、rpm epoch、apk；命中条件为
+  「已装版本 < 本发行版通告修复版本」，替代上游版本区间，避免回移植误报。结果新增 `scope`（比对基线）。
+- 未收录发行版（麒麟、CTyunOS、Alibaba Cloud Linux 等）不再套用 Ubuntu 特征，仅做高危监听端口检查。
+- 内置 `rules/vulnerability/vuln-db.json` 降级为未同步时的演示兜底；存在同步库时示例 CVE 不参与比对，端口规则始终生效。
+- 仿真数据补充各发行版「落后一次安全更新」的样例包与源包映射。
+
+### 验证与边界
+
+- 单测 179 项（新增版本比较、CVSS、OSV/OVAL 转换、同步库命中 15 项）、端到端 99 项（新增同步权限、
+  同步库模式与按修复版本命中 6 项）全部通过；仿真 9 台主机命中 118 项（严重 1 / 高危 58 / 中危 51 / 低危 8）。
+- 尚未覆盖：内核 CVE、RHEL EUS/elsa 等子通道、Ubuntu ESM、语言包/容器镜像；SSH 真实主机采集的
+  `parse_scan_packages` 仅有单测与仿真覆盖。
+
+## [批量体检 / 脚本部署 / 漏洞扫描 2026-12-16]
+
+### Added
+
+- **一键体检支持多选主机**：体检页主机改为卡片多选（全选/清空/单选/多选），多选时调用
+  `POST /api/v1/checks` 逐台执行只读体检并各自生成运行记录，单台失败互不影响；结果按台汇总展示，
+  可点「查看详情」进入单机修复/复验并返回批量结果。
+- **脚本部署**：新增脚本库（「内容存库」或「路径引用」，路径必须为平台服务器上存在的绝对路径，
+  每次执行时重新读取；不接受 URL）、执行面板（多选主机、参数校验、超时 5–3600 秒）与执行记录
+  （逐台退出码/耗时/截断输出 16000 字符、急停在当前主机结束后生效）。内置 fail2ban 示例模板与
+  AnyLink 骨架模板（不含真实下载地址）。**脚本副作用不自动回滚**，前后端均有警示。
+- **漏洞扫描**：离线特征库 `rules/vulnerability/vuln-db.json`（6 条 CVE 版本区间特征 + 12 条高危
+  监听端口规则）；执行器只读采集已安装软件包版本（dpkg-query/rpm）、内核与监听端口
+  （ss/netstat），仅对对外监听地址报端口暴露。命中项带严重级别、置信度、组件版本、修复建议与
+  参考链接；支持多选主机与历史扫描回看，结果落 `vuln_scans` 表。
+- 数据库 schema 升至 **v5**：新增 `scripts`、`script_runs`、`script_run_hosts`、`vuln_scans` 表。
+- 审计动作：`run.batch_checked`、`script.created/updated/deleted/run_started/run_finished/run_stopped`、
+  `vuln.scan`。
+- 前端导航新增「漏洞扫描」「脚本部署」两页。
+
+### 验证与边界
+
+- 单测 164 项（新增漏洞版本区间/端口解析 11 项、脚本字段校验 3 项）、端到端 94 项（新增批量体检、
+  脚本库/执行、漏洞扫描断言）全部通过；已在本地仿真服务完成三个页面的浏览器冒烟验证。
+- **尚未真机验证**：SSH 执行器的 `run_script` 与 `collect_scan_facts` 目前只在单元测试
+  （输出解析）与仿真执行器下验证，尚未在真实 Linux 主机上执行；AnyLink 模板仅为骨架，真实部署前
+  需按实际安装包与配置补全。
+
+## [真机复核（openSUSE Leap 16 / CentOS 6.8） 2026-12-16]
+
+两台主机再次重装后复跑（openSUSE Leap 16.0 与 CentOS 6.8），暴露并修复 7 个兼容性问题，测试后两台均恢复基线。
+
+### Added
+
+- **支持 `suse` 系统族**：`suse` 纳入 57 条通用规则及 `FW-001`（firewalld）、`FW-004`（AppArmor）的
+  `applies_to`，各蓝图同步；规则包仍为 61 条（`scripts/build_baseline_pack.py` 重新生成）。
+- **无 systemd 的 SysV 主机兼容（CentOS 6）**：`service_state` 走 `chkconfig --list`、
+  `reload_service` 走 `service sshd reload`、启停服务用 `chkconfig on/off` + `service start/stop`，
+  `firewall_state` 在无 systemd 时按包是否安装返回 `not-installed`，时区读 `/etc/sysconfig/clock`、
+  设置用 `ln -sf /etc/localtime` 并同步该文件。
+- **`probe` 无 `/etc/os-release` 时回退读 `/etc/redhat-release`**（CentOS 6 显示为
+  `CentOS release 6.8 (Final) (x86_64)`）。
+- **装包动作补全**：RHEL 系无 `dnf` 时回退 `yum`；`suse` 族用 `zypper --non-interactive install -y`。
+
+### Fixed
+
+- **Windows 平台上远端配置文件被写成 CRLF**：`_run` 以文本模式传 `stdin` 时，Windows 的
+  `subprocess` 会把 `\n` 翻成 `\r\n`，导致 `tee` 写出的 `login.defs`、`pwquality.conf`、`sshd_config`、
+  `sysctl.d` 等全部带 CRLF（此前 Ubuntu/CentOS 真机上也存在，只是被 sshd 等宽容解析掩盖）。
+  openSUSE 的 shadow 直接报 `configuration error - cannot parse PASS_WARN_AGE value`。改为显式按
+  UTF-8 原始字节发送 `stdin`，重跑后目标文件 `\r` 计数为 0。
+- **连不上 OpenSSH 5.3 老服务器**：现代客户端默认禁用 `ssh-rsa` 主机密钥/用户签名，握手失败
+  `no matching host key type found`。`_ssh_argv` 追加 `HostKeyAlgorithms=+ssh-rsa` 与
+  `PubkeyAcceptedAlgorithms=+ssh-rsa`（只追加到默认列表末尾，新服务器仍优先 rsa-sha2/ed25519，
+  主机指纹仍由按资产隔离的 known_hosts 强校验）。
+- **openSUSE Leap 16 配置路径**：`/etc/login.defs` 默认不存在，shadow 读取 `/usr/etc/login.defs`
+  （`strace` 实测），且 `/etc/security` 整个目录不存在（安全配置在 `/usr/etc/security`）。
+  `config_value` 对缺少的 `login.defs` 回退读 vendor 文件；`/etc/<dir>` 缺失但 `/usr/etc/<dir>`
+  存在时按 `missing`（可补写）而非 `missing-dir`；`set_config` 写入 `/etc/login.defs` 时先拷贝
+  325 行 vendor 文件作底稿再改参数（避免新建单行文件冲掉其它默认值），缺目录时 `mkdir -p`。
+- **`not-installed` 的防火墙项未降级**：CentOS 6 没装 firewalld 时 `FW-001` 仍为 `confirm`，一键
+  修复会失败并触发整机回滚；`planner._downgrade_unfixable` 把 `not-installed` 与 `not-found`
+  同等降级为 `manual`。
+- **远程 exit 255 被误报为 SSH 连接失败**：CentOS 6 上读 `kernel.yama.ptrace_scope`（2.6.32 内核
+  无 Yama）时 sysctl 自身以 255 退出，`_fail_reason` 一律判为连不上。现在只有 stderr 命中连接类
+  错误才报 SSH 失败，其余按命令错误返回；sysctl 的 `unknown key` / `not supported` 记为未知
+  状态（只检查、不自动修）。
+
+### Verified
+
+- **openSUSE Leap 16.0**（`suse`、OpenSSH 10.0p2、systemd 249）：`bp-hardened-linux` 59 条 18.0s
+  （38 合规 / 13 变更 / 6 人工 / 1 检查 / 1 禁止）；`bp-std-linux` 一键修复 5 项 12.2s 成功，复验
+  6.1s、`still_bad=0`、达标 21/24。`chage -l` 确认 `PASS_MAX_DAYS 90` 对新建用户生效；
+  `sshd -T` 为 `passwordauthentication no`/`maxauthtries 4`；`firewalld` 启用前已手工验证 SSH 可达。
+- **CentOS 6.8**（`rhel`、OpenSSH 5.3p1、kernel 2.6.32、SysV init）：`bp-hardened-linux` 59 条 11.3s
+  （31 合规 / 18 变更 / 6 人工 / 3 检查 / 1 禁止）；`bp-std-linux` 一键修复 5 项 8.4s 成功（`set_config`
+  改 `login.defs` 保留 Tab、新建 `pwquality.conf`、`set_sshd` 改主配置并经 `service sshd reload`），
+  复验 4.1s、`still_bad=0`、达标 20/24。`FW-001` 因未装 firewalld 显示 `not-installed` 归人工；
+  `SYSCTL-014` 因老内核无 Yama 显示未知（仅检查）。
+- 单测 150 项（新增 16 项：ssh-rsa 参数、无 os-release probe、SysV 服务/时区/防火墙/启停、reload、
+  vendor login.defs、`/usr/etc/security`、login.defs 底稿、yum/zypper 回退、stdin 字节发送等）
+  + 端到端 64 项全绿。测试后两台已恢复基线、移除临时公钥，口令登录复核正常。
+
+## [真机复核（Ubuntu 22.04 / openEuler 22.03） 2026-12-16]
+
+同一批主机更换系统后复跑标准流程，未暴露新问题：
+
+### Verified
+
+- **Ubuntu 22.04.5 LTS**（systemd 249、OpenSSH 8.9p1）：`bp-hardened-linux` 59 条 15.0s；
+  `bp-std-linux` 一键修复 6 项 15.3s 成功、复验 `still_bad=0`、达标 19/24。`00-chsm.conf` 在
+  `00-ctims.conf`/`50-cloud-init.conf` 之前按"先出现者生效"正确压掉 `PasswordAuthentication yes`；
+  `PASS_MAX_DAYS` 90 保留 Tab/CRLF；**`install_packages`（apt-get）首次真机验证**（装 `chrony`）；
+  `set_config` 新建 `pwquality.conf`。
+- **openEuler 22.03 LTS-SP3**（systemd 249、OpenSSH 8.8p1、SELinux Disabled）：`bp-ctyun-linux`
+  58 条 14.1s；`bp-std-linux` 一键修复 4 项（ACCT-009、SSH-002/004、FW-001）8.0s 成功、复验
+  `still_bad=0`、达标 21/24；`firewalld` 启用前手工验证过 SSH 可达。
+- 两台测试后均已恢复基线并移除临时验证公钥，口令登录正常。
+
+## [真机复核与修复（RHEL 系） 2026-12-16]
+
+在 CentOS Linux 8（`106.227.90.146`）与 CTyunOS 4 25.07（`106.227.89.110`）两台真机（SSH 通道，
+root 账号）上跑通「体检 → 一键修复 → 复验」，并修复 RHEL 系暴露的问题。两台目标机验证后已恢复原状
+（配置文件哈希与测试前一致，firewalld 回到 inactive，临时公钥已移除、口令登录正常）。
+
+### Fixed
+
+- **`probe` 多行 os-release 解析错误**：CentOS 7/8 的 `/etc/os-release` 把 `PRETTY_NAME` 拆到多行，
+  原解析把 `VERSION="8 ...` 当发行版名、把整段当架构。改为取最后一行作 `uname -m`，其余行找
+  `PRETTY_NAME`（`ssh.py`）。
+- **老 systemd（239）`is-enabled` 对不存在 unit 把错误写 stderr**：`service_state` 读到空输出即判
+  `unknown`，导致 `SVC-001/002/003` 全是「读取失败」。改为识别 `no such file` / `not-found` /
+  `failed to get unit file state` 为 `not-found`（`ssh.py`）。
+- **RHEL 系 `PKG-001` 误报 `vim` 缺失**：`rpm -q vim` 不认被 `vim-enhanced` 提供的情况。`rpm` 路径
+  对缺失包追加 `rpm -q --whatprovides <pkg>` 二次确认（`ssh.py`）。
+- **`pwquality.conf` 参数全被注释（`unset`）被判未知不可修**：`config_value` 的 `unset` 视为确定
+  状态（不合规、可补写），不再落入 `UNKNOWN_VALUES`（`engine.py`）。
+- **root 账号接入时一键修复下发 `PermitRootLogin no` 会锁死管理通道**：`planner` 在
+  `credential_ref == root` 且动作是 `set_sshd` 关闭 root 登录时降级为 `manual` 并说明原因（仅
+  对禁用 root 登录生效，不影响 `PermitRootLogin yes` 等其它动作）。
+- **`trust-host` 两次扫描同一台 RHEL 主机指纹不一致**：`ssh-keyscan` 返回多把主机密钥的顺序不固定，
+  改为去重后排序再计算指纹（`ssh.py`）。
+
+### Verified
+
+- 只读体检：CentOS 8 `bp-hardened-linux` 59 条适用规则 12.1s（34 合规 / 17 变更 / 6 人工 / 1 检查 /
+  1 禁止）；CTyunOS 4 `bp-ctyun-linux` 59 条适用规则 13.3s（41 合规 / 10 变更 / 6 人工 / 1 检查 /
+  1 禁止）。
+- 一键修复 `bp-std-linux`：CentOS 8 首次在 `sshd -t` 步骤遇公网瞬时 `Connection reset`，任务失败并
+  完整回滚（基线哈希全部校验通过），重试 10.5s 成功；CTyunOS 4 8.0s 成功（写入 drop-in
+  `/etc/ssh/sshd_config.d/00-chsm.conf`）。
+- 复验：两台均 `still_bad=0`、达标 21/24，遗留 `SSH-001`（root 防锁死降级人工）、`MNT-001`（人工）、
+  `KERN-001`（禁止）。
+- 单测 134 项（本轮新增 15 项：probe 多行 os-release、老 systemd stderr、rpm `--whatprovides`、
+  `unset` 语义、root 防锁死降级、指纹排序去重等）+ 端到端 64 项全绿。
+
+## [真机复核与修复 2026-12-16]
+
+在 Ubuntu 26.04.1 真机（SSH 通道，普通账号 + `sudo -n`）上复核 `rp-2026.12.3` 的 61 条规则与全部新增
+检查器/动作，并修复暴露的问题。目标机验证后已恢复原状（文件哈希与测试前一致）。
+
+### Fixed
+
+- **仿真修复在 `op=in` 规则上修完仍不合规**（如 SSH-011 LogLevel）：`simulate.apply` 直接写入
+  `check.expect` 的集合字符串 `"INFO,VERBOSE"`，不满足规则自身判定。改为优先取满足判定的
+  `remediate.value`，没有则取集合首个候选。
+- **未安装的服务被算进一键修复，导致整机失败回滚**（如 Ubuntu 默认未装 `auditd` / `rsyslog` 时的
+  LOG-001 / LOG-002）：计划阶段把 `service_state=not-found` 的 `enable_service` / `enable_firewall`
+  项降级为 `manual` 并附说明；执行器仍保留"未安装则拒绝执行"的兜底。
+- **缺失/未挂载状态被显示成「读取失败」**：`read_states` 不再用 `unknown` 覆盖确定状态——文件不存在
+  返回 `missing`（文件权限类规则按"不适用"视为合规，如未装 cron 的 `/etc/crontab`）；挂载点不存在
+  返回 `unmounted`（如未单独挂载的 `/var/tmp`）；配置文件与所在目录都不存在返回 `missing-dir`
+  （如未装 auditd 的 `/etc/audit/auditd.conf`），按未知处理、只提示不自动新建孤立配置。
+- **`set_config` 改写已有配置行时丢失原分隔符**：`PASS_MAX_DAYS<Tab>99999` 被改成空格；改为沿用
+  原行缩进与分隔符（Tab / ` = `）。
+- **失败任务残留「等待中」步骤、回滚详情缺分隔**：失败后后续 pending 步骤标为 skipped；回滚详情用
+  「；」连接。
+
+### Verified
+
+- 只读体检：`bp-std-linux` 24 条适用规则 7.4s；`bp-hardened-linux` 59 条适用规则 14.9s；
+  `config_value`、`kernel_module` 真机读数正常。
+- `set_config` 真机实测：`/etc/login.defs` `PASS_MAX_DAYS` 99999 → 90（保留 Tab），新建
+  `/etc/security/pwquality.conf` `minlen = 8`。
+- 一键修复（`bp-std-linux` 全部 6 项 auto/confirm 项：ACCT-009/011、SSH-002/004/007、SYSCTL-001）
+  12.4s 成功（含 sshd drop-in 回读、sysctl 持久化、通道探测），复验 5.8s、`still_bad=0`、达标 20/24，
+  遗留 4 项均为人工/禁止项；随后按测试前备份恢复并校验哈希。
+- `disable_module` 未在真机触发（目标机无已加载的无用文件系统模块，MOD-001 直接合规），仍只有
+  单测与仿真覆盖。
+- 单测 119 项（新增 18 项：缺失状态 10、未安装服务降级 4、仿真 op=in 3、Tab 保留 1）+ 端到端 64 项全绿。
+
+## [基线规范化与护栏加固 2026-12-15]
+
+按「主流云厂商主机安全基线 + 等保 2.0 三级 + CIS Linux Benchmark」重做基线规则与蓝图，并修复
+上一轮审查列出的权限绕过、护栏缺陷、一致性与体验问题。新增测试全部通过：单测 119 项、端到端 64 项。
+
+### Added
+
+- **基线规则包 `rp-2026.12.3`**（61 条规则，`scripts/build_baseline_pack.py` 生成）：覆盖账户与口令（13）、
+  SSH（11）、内核参数（14）、服务（5）、防火墙与强制访问控制（4）、日志审计（6）、文件系统与模块（4）、
+  时区与时间同步（2）、基础软件（1）、内核补丁（1）。
+  - 规则包新增 `standards` 标准目录：`djbh-2-l3`（等保 2.0 三级，条款级）、`aliyun-ecs`、`huawei-hss`、
+    `ctyun-host`、`tencent-cvm`（检查域级）、`cis-linux`（章节级）；每条规则带 `standards` 依据，
+    加载时校验标准目录与被引用的标准 ID。映射表与边界见 `docs/10-baseline-standards.md`。
+- **检查器与动作扩展**：新增检查器 `config_value`（读配置文件参数，支持数值比较）与 `kernel_module`
+  （已加载模块）；新增动作 `set_config`（备份 → 改写 → 回读校验）与 `disable_module`（写 modprobe 禁用文件）；
+  运算符补齐 `eq/ne/le/ge/lt/gt/in/not_in/no_more`（`no_more` 仅用于文件权限，按八进制掩码比较）。
+- **7 套蓝图**：`bp-std-linux`（交付 25 条）、`bp-hardened-linux`（全量 61 条）、`bp-check-linux`（只读全量）、
+  `bp-aliyun-linux` / `bp-huawei-linux` / `bp-ctyun-linux` / `bp-tencent-cvm`（继承加固蓝图 + 厂商
+  `overrides`）。资产支持 `provider = aliyun/huawei/ctyun/tencent/idc/vmware`，体检页按 `provider` 推荐对应蓝图。
+- 规则库、蓝图、设置页规则包卡片、报告变更明细均展示**标准依据 / 对齐标准**；报告编号按状态指纹
+  幂等（同一状态重复导出得到同一编号与同一 sha256）。
+- `trust-host` 改为两段式：先返回主机指纹，带 `confirm=true` 与指纹一致才写入 `known_hosts`。
+- 登录新增**单 IP 失败限流**（30 次 / 300 秒 → 429），防止恶意锁定 admin 造成可用性拒绝。
+- `scripts/build_baseline_pack.py`、`docs/10-baseline-standards.md` 新增。
+
+### Fixed
+
+- **权限绕过**：`POST /assets` 补 `asset.write` 校验；新增主机与 CSV 导入不能再把 `compat` 直接设为
+  `verified`（仅内部种子与显式受信路径允许）；`viewer` 写操作统一 403。
+- **参数校验**：`ssh_port`、`lifecycle`、`environment` 枚举校验；`audit?limit=`、`demo/drift count`、
+  `codes` 元素类型、`Idempotency-Key` 长度、`Content-Length` 非数字/负数由 500 改为 400/422。
+- **报告护栏**：`run_id` 跨主机 422（且先校验归属再回退"最近一次"）；报告只按真实任务结果写
+  "已执行 / 未执行 / 失败（已回滚）"，仿真通道不再出现"已执行"；执行通道取自冻结计划的
+  `executor`/`simulated`；"已执行变更项"只列真实成功且 `changed` 的项。
+- **执行一致性**：幂等键按运行记录隔离（`sha256(order_id + "\n" + key)`），同一 Key 用于另一次运行不再串单；
+  修复失败且已动过配置时就地回滚该项；`ActionResult.changed=False`（如目标机没有该服务）不算失败、
+  也不进 `applied`；复验每台主机只读一次状态（原先读两遍 SSH）。
+- **规则引擎**：规则包按文件 `mtime/size` 签名缓存，重复查询不重写规则表；校验器不再对 `expect` /
+  `remediate.note` 做误报的 Shell 元字符检查（只查会进命令的 `key/param/value`）；sysctl 持久化写入失败
+  就地恢复原文件；`set_sshd` 失败（含 `sshd -T` 校验不通过）就地恢复原配置。
+- **计划与排序**：SQLite 秒级时间戳同秒排序统一加 `rowid` 次级键（体检/计划/任务/运行记录）；体检
+  中途失败清理孤儿 draft 记录；主机的规则包没有适用规则时列为 blocker，不再默认全过；
+  计划冻结 `executor/simulated` 并纳入 `plan_digest`。
+- **信息泄露与安全头**：`/health/version` 不再返回 `db_path`；CSP 增加 `frame-ancestors 'self'; base-uri 'self'; object-src 'none'`，
+  `X-Frame-Options` 改为 `SAMEORIGIN`（支持报告在站内 iframe 预览）。
+- **前端**：复验后检查项显示"已达标 / 仍未达标 / 遗留项"，已复验运行禁用一键修复并提示重新体检；
+  信任主机指纹需二次确认；基线蓝图信息展示对齐标准。
+- **兼容**：`cli.py` 去掉仅 Python 3.12 支持的嵌套 f-string，源码在 3.11 下可编译（已加测试）。
+
+### 验证边界
+
+- 新增检查器/动作（`config_value`、`kernel_module`、`set_config`、`disable_module`）及两段式
+  `trust-host` 目前只在单测与仿真执行器中验证，**未在真实主机上实测**；真机请先用只读蓝图体检再逐项修复。
+- 云厂商基线为公开检查域的通用实现与通用推荐阈值，不是厂商控制台逐字复制；安全组、云监控、快照、
+  Agent 配额等控制台侧项目需人工核对（清单见 `docs/10` §5）。
+
 ## [真机复测修复 2026-12-15]
 
 第二轮真机（Ubuntu 26.04.1，SSH 通道，普通账号 + sudo -n）跑完整流程时暴露并修复：
