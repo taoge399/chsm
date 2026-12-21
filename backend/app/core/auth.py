@@ -19,9 +19,8 @@ import datetime as dt
 from . import config, db
 from .errors import ApiError, E_AUTH, E_FORBIDDEN, E_LOGIN, E_PARAM
 
+# 单管理员模式：平台只保留管理员一种角色，拥有全部功能权限。
 ROLE_PERMS: dict[str, set[str]] = {
-    "viewer": {"asset.read", "report.read"},
-    "ops": {"asset.read", "asset.write", "order.write", "task.run", "task.stop", "report.read", "audit.read"},
     "admin": {
         "asset.read",
         "asset.write",
@@ -36,11 +35,7 @@ ROLE_PERMS: dict[str, set[str]] = {
     },
 }
 
-ROLE_LABEL = {
-    "viewer": "只读查看",
-    "ops": "操作员",
-    "admin": "管理员",
-}
+ROLE_LABEL = {"admin": "管理员"}
 
 PBKDF2_ROUNDS = 210_000
 
@@ -100,7 +95,7 @@ def verify_password(password: str, stored: str) -> bool:
 
 # ------------------------------------------------------------------ 用户
 
-def create_user(username: str, display: str, role: str, password: str) -> dict:
+def create_user(username: str, display: str, role: str = "admin", password: str = "") -> dict:
     if role not in ROLE_PERMS:
         raise ApiError(E_PARAM, f"未知角色：{role}", 422)
     if db.query_one("SELECT id FROM users WHERE username=?", (username,)):
@@ -250,28 +245,25 @@ def purge_expired() -> int:
 
 # ------------------------------------------------------------------ 初始化
 
-DEMO_USERS = [
-    ("zhangwei", "张伟（操作员）", "ops"),
-    ("admin", "平台管理员", "admin"),
-    ("viewer", "只读查看", "viewer"),
-]
+ADMIN_USERNAME = "admin"
+ADMIN_DISPLAY = "平台管理员"
 
 
 def bootstrap_users() -> dict:
-    """创建内置账号。非演示模式下 admin 口令随机生成并打印一次。"""
+    """首次启动只创建一个管理员账号。
+
+    口令来源：优先 CHSM_ADMIN_PASSWORD；未设置时随机生成并写入
+    var/initial-admin.txt（仅首次创建时写，之后不再重置）。
+    """
     created: list[str] = []
     if db.query_one("SELECT COUNT(*) AS n FROM users")["n"] == 0:
-        if config.DEMO:
-            for username, display, role in DEMO_USERS:
-                create_user(username, display, role, config.DEMO_PASSWORD)
-                created.append(username)
-        else:
-            pw = secrets.token_urlsafe(12)
-            create_user("admin", "平台管理员", "admin", pw)
-            created.append("admin")
+        pw = config.ADMIN_PASSWORD if len(config.ADMIN_PASSWORD) >= 8 else secrets.token_urlsafe(12)
+        create_user(ADMIN_USERNAME, ADMIN_DISPLAY, "admin", pw)
+        created.append(ADMIN_USERNAME)
+        if pw != config.ADMIN_PASSWORD:
             f = config.VAR_DIR / "initial-admin.txt"
             f.write_text(
-                f"CHSM 初始管理员账号（首次登录后请立即修改口令）\n用户名: admin\n口令: {pw}\n生成时间: {db.utcnow()}\n",
+                f"CHSM 初始管理员账号（首次登录后请立即修改口令）\n用户名: {ADMIN_USERNAME}\n口令: {pw}\n生成时间: {db.utcnow()}\n",
                 encoding="utf-8",
             )
             try:

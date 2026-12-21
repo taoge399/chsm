@@ -4,10 +4,9 @@
     python -m app.cli version             # 版本与规则包
     python -m app.cli init                # 建库、建账号、校验规则包、补齐状态
     python -m app.cli user list
-    python -m app.cli user add <用户名> <角色> --password <口令> --display <显示名>
+    python -m app.cli user add <用户名> --password <口令> --display <显示名>   # 新增管理员（平台仅管理员一种角色）
     python -m app.cli user unlock <用户名>
     python -m app.cli rules validate      # 只校验规则包，不写库
-    python -m app.cli seed-demo           # 演示数据
 """
 
 from __future__ import annotations
@@ -65,20 +64,17 @@ def cmd_user(args) -> int:
             print(f"{user['username']:<12} {user['role']:<10} {user['display']}  {user['last_login_at'] or '从未登录'}")
         return 0
     if args.action == "add":
-        if not args.username or not args.role:
-            print("用法：user add <用户名> <角色> --password <口令>")
-            return 2
-        if args.role not in auth.ROLE_PERMS:
-            print(f"角色必须是：{', '.join(auth.ROLE_PERMS)}")
+        if not args.username:
+            print("用法：user add <用户名> --password <口令> [--display <显示名>]")
             return 2
         password = args.password
         if not password:
             import getpass
 
             password = getpass.getpass("口令（至少 8 位）：")
-        user = auth.create_user(args.username, args.display or args.username, args.role, password)
-        audit_mod.audit("cli", "user.created", user["username"], detail={"role": args.role})
-        print(f"已创建 {user['username']}（{user['role']}）")
+        user = auth.create_user(args.username, args.display or args.username, "admin", password)
+        audit_mod.audit("cli", "user.created", user["username"], detail={"role": "admin"})
+        print(f"已创建管理员 {user['username']}")
         return 0
     if args.action == "unlock":
         if not args.username:
@@ -120,13 +116,6 @@ def cmd_rules(args) -> int:
     return 2
 
 
-def cmd_seed(_args) -> int:
-    _ensure()
-    created = assets_svc.seed_assets("cli")
-    print(f"新增 {created} 台演示主机")
-    return 0
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="chsm", description="CHSM 运维命令行")
     sub = parser.add_subparsers(dest="command")
@@ -134,12 +123,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("doctor", help="系统自检")
     sub.add_parser("version", help="版本信息")
     sub.add_parser("init", help="初始化数据库与内置数据")
-    sub.add_parser("seed-demo", help="写入演示主机")
 
-    user = sub.add_parser("user", help="用户管理")
+    user = sub.add_parser("user", help="管理员账号管理")
     user.add_argument("action", choices=["list", "add", "unlock"])
     user.add_argument("username", nargs="?")
-    user.add_argument("role", nargs="?")
     user.add_argument("--password")
     user.add_argument("--display")
 
@@ -155,7 +142,6 @@ def main(argv: list[str] | None = None) -> int:
         "doctor": cmd_doctor,
         "version": cmd_version,
         "init": cmd_init,
-        "seed-demo": cmd_seed,
         "user": cmd_user,
         "rules": cmd_rules,
     }

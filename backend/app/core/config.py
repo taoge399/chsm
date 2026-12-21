@@ -1,7 +1,7 @@
 """全局配置。所有可变项集中此处，便于 Docker/环境变量覆盖。
 
 原则：默认值必须是"安全的默认值"——监听 127.0.0.1、Cookie Secure 关闭需显式开启、
-演示模式默认开启但会在启动横幅中明确标注。
+默认走 SSH 真实执行通道，首次启动生成随机管理员口令（也可用 CHSM_ADMIN_PASSWORD 指定）。
 """
 
 from __future__ import annotations
@@ -24,8 +24,8 @@ DB_PATH = pathlib.Path(os.environ.get("CHSM_DB") or (VAR_DIR / "chsm.db"))
 HOST = os.environ.get("CHSM_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CHSM_PORT") or 8788)
 
-# 执行器：simulate（默认，不连接任何主机）/ ssh（真实下发，需显式开启）
-EXECUTOR = (os.environ.get("CHSM_EXECUTOR") or "simulate").strip().lower()
+# 执行器：ssh（默认，真实 SSH 下发）/ simulate（仿真，仅用于演练与回归测试）
+EXECUTOR = (os.environ.get("CHSM_EXECUTOR") or "ssh").strip().lower()
 SSH_BIN = os.environ.get("CHSM_SSH_BIN", "ssh")
 SSH_CONNECT_TIMEOUT = int(os.environ.get("CHSM_SSH_CONNECT_TIMEOUT") or 10)
 SSH_COMMAND_TIMEOUT = int(os.environ.get("CHSM_SSH_COMMAND_TIMEOUT") or 30)
@@ -38,9 +38,9 @@ LOGIN_LOCK_MINUTES = int(os.environ.get("CHSM_LOGIN_LOCK_MINUTES") or 15)
 LOGIN_IP_MAX_FAILURES = int(os.environ.get("CHSM_LOGIN_IP_MAX_FAILURES") or 30)
 LOGIN_IP_WINDOW_SECONDS = int(os.environ.get("CHSM_LOGIN_IP_WINDOW_SECONDS") or 300)
 
-# 演示模式：允许 /api/v1/demo/* 与内置演示账号提示；生产部署必须 CHSM_DEMO=0
-DEMO = _flag("CHSM_DEMO", "1")
-DEMO_PASSWORD = os.environ.get("CHSM_DEMO_PASSWORD") or "demo1234"
+# 首次启动（users 表为空）时创建内置管理员 admin 的初始口令：
+# 留空则随机生成并写入 var/initial-admin.txt；显式指定时不会写口令文件。
+ADMIN_PASSWORD = (os.environ.get("CHSM_ADMIN_PASSWORD") or "").strip()
 
 # 任务执行：单机步骤间隔（仿真模式用于让进度可见；真实模式为 0）
 STEP_DELAY = float(os.environ.get("CHSM_STEP_DELAY") or (0.25 if EXECUTOR == "simulate" else 0))

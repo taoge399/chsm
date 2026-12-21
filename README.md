@@ -4,7 +4,7 @@
 **选主机 → 一键体检 → 一键/逐项修复 → 复验 → 导出报告**。
 
 > 分支 `slim`。相对 `main` 的 V1.0 正式版，去掉了交付单、审批/职责分离、维护窗口、补丁体系、
-> 规则包签名与灰度切换、审计哈希链；角色收敛为管理员 / 操作员 / 只读三种。
+> 规则包签名与灰度切换、审计哈希链；平台只保留一个管理员角色（拥有全部功能权限），无演示账号与演示数据。
 > 后台仍保留计划指纹、执行前备份、单机失败自动回滚、幂等键与操作日志。
 
 ## 快速开始
@@ -14,15 +14,14 @@ cd chsm
 python run.py                     # http://127.0.0.1:8788
 ```
 
-演示模式（默认）内置 3 个账号，口令统一 `demo1234`（可用 `CHSM_DEMO_PASSWORD` 覆盖），登录页可一键切换：
+默认走 **SSH 真实执行**通道（`CHSM_EXECUTOR=ssh`）。首次启动（库为空）只创建一个管理员账号 `admin`：
 
-| 账号 | 角色 | 能做什么 |
-|---|---|---|
-| `zhangwei` | 操作员 ops | 主机管理、体检、修复、复验、看报告 |
-| `admin` | 管理员 admin | 全部 + 用户管理与系统设置 |
-| `viewer` | 只读 viewer | 只看主机列表与报告 |
+- 设置了 `CHSM_ADMIN_PASSWORD`（至少 8 位）时，用它作为初始口令；
+- 未设置时随机生成口令并写入 `var/initial-admin.txt`（首登后请改密并删除该文件）。
 
-生产部署必须 `CHSM_DEMO=0`：首启生成随机管理员口令到 `var/initial-admin.txt`。
+平台仅保留管理员一种角色，主机管理、体检、修复、复验、漏洞扫描、脚本部署、报告、系统设置全部功能可用；
+不预置任何演示主机、演示账号或演示入口。仅需本地演练/回归时可显式使用仿真通道：
+`CHSM_EXECUTOR=simulate python run.py`。
 
 ## 界面与主流程
 
@@ -99,14 +98,14 @@ python tools/vuln_sync.py --from-dir D:/cache   # 用本地已下载的原始文
 ## 测试与自检
 
 ```bash
-python tests/test_units.py        # 187 项纯函数单测（比较语义/配置改写/缺失状态/账户与哈希解析/rpm 提供关系/指纹去重/SysV 与 openSUSE 兼容/规则包校验/蓝图/回滚/版本比较（dpkg/rpm/apk）/同步库转换与比对/监听端口解析/脚本字段校验）
+python tests/test_units.py        # 198 项纯函数单测（比较语义/配置改写/缺失状态/账户与哈希解析/rpm 提供关系/指纹去重/SysV 与 openSUSE 兼容/规则包校验/蓝图/回滚/版本比较（dpkg/rpm/apk）/同步库转换与比对/监听端口解析/脚本字段校验）
 python tests/api_flow.py          # 102 项 HTTP 端到端回归（自起临时服务，跑完整主流程）
 python scripts/chsmctl.py doctor  # 现场自检，每项带处理建议
 python scripts/chsmctl.py backup  # 一致性备份包
 python scripts/build_baseline_pack.py  # 重新生成基线规则包 rp-2026.12.4 与 3 套蓝图
 ```
 
-端到端回归覆盖：登录与 401/403/404、限流、体检、单项修复、计划消费后再次修复被拒、复验、
+端到端回归覆盖：单管理员登录与 401/404、体检、单项修复、计划消费后再次修复被拒、复验、
 一键修复后 `still_bad==0`、三种格式报告与报告幂等、标准依据展示、蓝图推荐与部署形态归并、幂等键
 隔离、管理员重载规则与自检、操作日志、旧接口（orders/approvals）返回 404。
 
@@ -117,10 +116,10 @@ Python 3.11+ 标准库 + 免构建原生 JS。`python run.py` 即可运行，无
 
 ## 真实主机下发
 
-默认 `CHSM_EXECUTOR=simulate`（仿真，不连任何主机）。真实下发：
+默认 `CHSM_EXECUTOR=ssh`（SSH 真实下发，不连仿真状态）。仅演练/回归时切回仿真：
 
 ```bash
-CHSM_EXECUTOR=ssh CHSM_DEMO=0 python run.py
+CHSM_EXECUTOR=simulate python run.py
 ```
 
 真机联调覆盖四个系统族、七台次主机（记录见 `docs/09`）：Ubuntu 26.04.1 / 22.04.5（debian 族）、
@@ -172,7 +171,7 @@ frontend/        免构建原生 JS 单页（7 导航：安全总览 / 主机管
 tools/           vuln_sync.py（命令行同步漏洞库）
 rules/           packs/（版本化规则包，当前 rp-2026.12.4）+ blueprints/（蓝图，只引用规则编号 + overrides）
 deployment/      Dockerfile / docker-compose / nginx
-scripts/         chsmctl.py（现场运维 CLI）、seed_demo.py、build_baseline_pack.py（基线规则包生成器）
+scripts/         chsmctl.py（现场运维 CLI）、build_baseline_pack.py（基线规则包生成器）
 tests/           test_units.py（纯函数）、api_flow.py（端到端）
 agent/           主机 Agent（V1.1，未实现，目录留空）
 ```

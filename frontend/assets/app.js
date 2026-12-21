@@ -4,7 +4,7 @@
 
 const S = {
   user: null, csrf: '', page: 'home', assets: [], bps: [],
-  ver: null, demo: null, dash: null,
+  ver: null, dash: null,
   hostId: null, state: null, task: null, poll: null, checkTab: 'all', bpId: '',
   selHosts: [], batch: null, batchView: 'single', fromBatch: false, batchSel: [],
   scripts: [], scriptRuns: [], scriptRun: null, scriptPoll: null, scriptHostSel: [], scriptRunScriptId: null,
@@ -209,8 +209,6 @@ const ACTIONS = {
   'user.created': ['创建用户', 'user', 'blue'],
   'user.unlocked': ['解锁用户', 'key', 'amber'],
   'system.rules_reloaded': ['重新加载规则包', 'refresh', 'blue'],
-  'demo.reset': ['重置演示数据', 'refresh', 'slate'],
-  'demo.drift': ['注入配置漂移', 'alert', 'amber'],
 };
 
 function actionInfo(action) {
@@ -387,15 +385,6 @@ function loginHero() {
 }
 
 function loginView() {
-  const demo = S.demo;
-  const demoBox = (demo && demo.enabled && demo.accounts && demo.accounts.length) ? `
-    <div class="demo-box">
-      <div class="demo-title">${ico('user')} 演示账号 · 点击直接进入</div>
-      <div class="demo-chips">
-        ${demo.accounts.map((a) => `<button type="button" class="demo-chip" onclick="quickLogin('${esc(a.username)}')">
-          <span>${esc(a.username)}</span><span class="r">${esc(a.role_label || a.role)}</span></button>`).join('')}
-      </div>
-    </div>` : '';
   return `
   <div class="login">
     ${loginHero()}
@@ -410,21 +399,10 @@ function loginView() {
         <div class="field"><label for="lgPass">口令</label>
           <div class="input-ico">${ico('lock')}<input id="lgPass" type="password" autocomplete="current-password" placeholder="请输入口令"></div></div>
         <button class="btn primary block lg" type="submit">登录 ${ico('arrowRight')}</button>
-        ${demoBox}
-        <p class="login-note">生产环境请设置 <code>CHSM_DEMO=0</code>，首启会生成随机管理员口令。</p>
+        <p class="login-note">首次启动的管理员口令见服务器 <code>var/initial-admin.txt</code>（或启动时设置的 <code>CHSM_ADMIN_PASSWORD</code>）。</p>
       </form>
     </section>
   </div>`;
-}
-
-async function quickLogin(username) {
-  const d = S.demo;
-  if (!d || !d.password) return;
-  const u = document.getElementById('lgUser');
-  const p = document.getElementById('lgPass');
-  if (u) u.value = username;
-  if (p) p.value = d.password;
-  await doLogin();
 }
 
 async function doLogin() {
@@ -451,7 +429,6 @@ async function doLogout() {
   S.user = null; S.csrf = ''; S.dash = null; S.state = null; S.task = null; S.report = null;
   try { localStorage.removeItem('chsm_host'); } catch (_) { /* ignore */ }
   if (location.hash) location.hash = '';
-  try { S.demo = await api('GET', '/api/v1/auth/demo'); } catch (_) { S.demo = null; }
   S.page = 'home';
   render();
 }
@@ -1697,7 +1674,7 @@ async function renderSettings() {
   const pack = (ver && ver.rules_pack) || {};
   const ex = (ver && ver.executor) || {};
   const u = S.user;
-  const roleCls = u.role === 'admin' ? 'admin' : (u.role === 'viewer' ? 'viewer' : '');
+  const roleCls = u.role === 'admin' ? 'admin' : '';
 
   const profileCard = `
   <div class="card pad">
@@ -1741,11 +1718,11 @@ async function renderSettings() {
   const usersCard = users ? `
     <div class="card pad mt16">
       <div class="card-head"><div><h3 class="card-title">${ico('user')}平台用户</h3>
-        <p class="card-desc">共 ${users.length} 个账号 · 管理员 / 操作员 / 只读</p></div></div>
+        <p class="card-desc">共 ${users.length} 个账号 · 管理员（拥有全部功能权限）</p></div></div>
       <div class="tbl-wrap"><table class="tbl">
         <thead><tr><th>用户名</th><th>显示名</th><th>角色</th><th>最近登录</th></tr></thead>
         <tbody>${users.map((x) => {
-          const rc = x.role === 'admin' ? 'admin' : (x.role === 'viewer' ? 'viewer' : '');
+          const rc = x.role === 'admin' ? 'admin' : '';
           return `<tr>
             <td class="mono">${esc(x.username)}</td>
             <td>${esc(x.display)}</td>
@@ -1878,7 +1855,7 @@ async function renderVuln() {
         <div class="row" style="gap:5px;flex-wrap:wrap;justify-content:flex-end">${syn ? distroTags : builtinTags}</div>
       </div>
       ${db.notes ? `<div class="banner ${syn ? 'info' : 'warn'}" style="margin-top:10px">${ico('info')}<div>${esc(db.notes)}</div></div>` : ''}
-      ${syn ? '' : `<div class="banner warn" style="margin-top:10px">${ico('alert')}<div>当前只有内置演示特征，覆盖面很小。${canSync ? '点击下方「同步漏洞库」，从 OSV / Ubuntu OVAL 拉取各发行版官方安全通告的修复版本并生成本地紧凑库（首次约几分钟；库文件存放在数据目录，不随软件分发）。' : '请联系管理员同步漏洞库。'}</div></div>`}
+      ${syn ? '' : `<div class="banner warn" style="margin-top:10px">${ico('alert')}<div>当前只有内置兜底特征库，覆盖面有限。${canSync ? '点击下方「同步漏洞库」，从 OSV / Ubuntu OVAL 拉取各发行版官方安全通告的修复版本并生成本地紧凑库（首次约几分钟；库文件存放在数据目录，不随软件分发）。' : '请联系管理员同步漏洞库。'}</div></div>`}
       ${canSync ? `<div class="row-between" style="margin-top:10px;gap:10px;flex-wrap:wrap">
         <div class="small muted" id="vulnSyncState">${sync.running ? esc(sync.progress || '正在同步…') : esc(sync.message || '')}</div>
         <button class="btn" id="btnVulnSync" onclick="doVulnSync()" ${sync.running ? 'disabled' : ''}>${ico('refresh')}${sync.running ? '同步中…' : '同步漏洞库'}</button>
@@ -2574,7 +2551,6 @@ function deleteScript(scriptId) {
   if (ok) {
     await loadVersion();
   } else {
-    try { S.demo = await api('GET', '/api/v1/auth/demo'); } catch (_) { S.demo = null; }
   }
   render();
 })();

@@ -324,7 +324,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("version", help="打印版本与数据库信息").set_defaults(func=cmd_version)
-    sub.add_parser("doctor", help="运行 10 项自检并给出处理建议").set_defaults(func=cmd_doctor)
+    sub.add_parser("doctor", help="运行 9 项自检并给出处理建议").set_defaults(func=cmd_doctor)
 
     b = sub.add_parser("backup", help="生成一致性备份包")
     b.add_argument("--out", help="输出目录（默认 var/backups）")

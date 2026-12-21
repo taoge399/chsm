@@ -417,6 +417,16 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
             "WHERE blueprint_id IN ('bp-aliyun-linux','bp-huawei-linux','bp-ctyun-linux','bp-tencent-cvm')",
         ],
     ),
+    (
+        7,
+        [
+            # 单管理员：清理旧版内置演示账号（zhangwei / viewer 等非 admin 账号）及其会话，
+            # 并把保留下来的 admin 统一为管理员角色。
+            "DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE username <> 'admin')",
+            "DELETE FROM users WHERE username <> 'admin'",
+            "UPDATE users SET role='admin', disabled=0 WHERE username='admin'",
+        ],
+    ),
 ]
 
 

@@ -4,7 +4,7 @@
 set -eu
 
 echo "[chsm] 版本：$(cat /app/VERSION 2>/dev/null || echo unknown)"
-echo "[chsm] 执行器：${CHSM_EXECUTOR:-simulate}　演示模式：${CHSM_DEMO:-1}"
+echo "[chsm] 执行器：${CHSM_EXECUTOR:-ssh}"
 
 mkdir -p "${CHSM_VAR_DIR:-/app/var}/backups" "${CHSM_VAR_DIR:-/app/var}/reports"
 
@@ -15,13 +15,6 @@ if ! touch "${CHSM_VAR_DIR:-/app/var}/.write-test" 2>/dev/null; then
     exit 1
 fi
 rm -f "${CHSM_VAR_DIR:-/app/var}/.write-test"
-
-# 生产部署的护栏：演示模式、仿真执行器同时开着，却声明是生产，直接拒绝启动。
-if [ "${CHSM_DEMO:-1}" = "1" ] && [ "${CHSM_ENV:-}" = "production" ]; then
-    echo "[chsm] 致命：CHSM_ENV=production 却开启了演示模式（CHSM_DEMO=1）" >&2
-    echo "[chsm] 处理：设置 CHSM_DEMO=0 后重启；演示账号不允许出现在生产环境" >&2
-    exit 1
-fi
 
 echo "[chsm] 启动自检…"
 python /app/scripts/chsmctl.py doctor || {

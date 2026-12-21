@@ -47,18 +47,6 @@ def logout(ctx):
     return {"code": 0, "message": "success", "data": None, "request_id": ctx["rid"], "__cookie__": _cookie(None)}
 
 
-@route("GET", r"/api/v1/auth/demo")
-def demo_accounts(ctx):
-    """演示模式下的账号列表，登录页做一键切换用；非演示模式不返回任何口令。"""
-    if not config.DEMO:
-        return {"enabled": False, "accounts": [], "password": None}
-    accounts = [
-        {"username": u, "display": d, "role": r, "role_label": auth.ROLE_LABEL.get(r, r)}
-        for u, d, r in auth.DEMO_USERS
-    ]
-    return {"enabled": True, "accounts": accounts, "password": config.DEMO_PASSWORD}
-
-
 @route("GET", r"/api/v1/auth/me")
 def me(ctx):
     data = {**auth.public_user(ctx["user"]), "csrf": ctx["session"]["csrf"]}
@@ -201,7 +189,7 @@ def asset_template(ctx):
     csv_text = (
         "hostname,management_ip,business_ip,provider,environment,os_family,os_name,os_version,arch,"
         "credential_ref,ssh_port,business,owner\n"
-        "demo-host-01,10.0.0.11,,public_cloud,delivery,rhel,Rocky Linux,9.4,x86_64,root,22,示例业务,张伟\n"
+        "web-host-01,10.0.0.11,,public_cloud,delivery,rhel,Rocky Linux,9.4,x86_64,root,22,业务系统,运维管理员\n"
     )
     return {"__raw__": True, "body": csv_text.encode("utf-8-sig"), "content_type": "text/csv; charset=utf-8",
             "filename": "chsm-assets-template.csv"}
@@ -476,34 +464,33 @@ def vuln_scan_detail(ctx, scan_id: str):
     return {"code": 0, "message": "success", "data": vuln_svc.get_scan(scan_id), "request_id": ctx["rid"]}
 
 
-# ---------------------------------------------------------------- 演示
+@route("GET", r"/api/v1/vuln/db")
+def vuln_db(ctx):
+    auth.require(ctx["user"], "asset.read", "查看漏洞特征库")
+    return {"code": 0, "message": "success", "data": vuln_svc.db_info(), "request_id": ctx["rid"]}
 
 
-@route("POST", r"/api/v1/demo/drift")
-def demo_drift(ctx):
-    if not config.DEMO:
-        raise ApiError(E_CONFLICT, "演示模式已关闭", 409)
-    body = ctx["body"]
-    count = _int_arg(body.get("count"), "count", 3, 1, 50)
-    data = assets_svc.drift(body.get("asset_id"), count, ctx["user"])
+@route("POST", r"/api/v1/vuln/sync")
+def vuln_sync(ctx):
+    data = vuln_svc.start_sync(ctx["user"])
     return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
 
 
-@route("POST", r"/api/v1/demo/reset")
-def demo_reset(ctx):
-    if not config.DEMO:
-        raise ApiError(E_CONFLICT, "演示模式已关闭", 409)
-    auth.require(ctx["user"], "system.admin", "重置演示数据")
-    for table in ("task_steps", "task_hosts", "tasks", "plans", "prechecks",
-                  "order_assets", "orders", "idempotency", "asset_compliance"):
-        db.execute(f"DELETE FROM {table}")
-    reset_states = bool(ctx["body"].get("reset_states", True))
-    for row in db.query("SELECT id FROM assets WHERE deleted_at IS NULL"):
-        try:
-            assets_svc.init_states(row["id"], reset=reset_states)
-        except ApiError:
-            pass
-    from ..core import audit
+@route("POST", r"/api/v1/vuln/scan")
+def vuln_scan(ctx):
+    body = ctx["body"] or {}
+    data = vuln_svc.scan(body.get("asset_ids"), ctx["user"])
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
 
-    audit.audit(ctx["user"]["username"], "demo.reset", None, detail={"note": "清空业务数据，保留操作日志"})
-    return {"code": 0, "message": "success", "data": {"reset": True}, "request_id": ctx["rid"]}
+
+@route("GET", r"/api/v1/vuln/scans")
+def vuln_scans(ctx):
+    auth.require(ctx["user"], "asset.read", "查看漏洞扫描记录")
+    limit = _int_arg(ctx["query"].get("limit"), "limit", 20, 1, 100)
+    return {"code": 0, "message": "success", "data": vuln_svc.list_scans(limit), "request_id": ctx["rid"]}
+
+
+@route("GET", r"/api/v1/vuln/scans/(?P<scan_id>[^/]+)")
+def vuln_scan_detail(ctx, scan_id: str):
+    auth.require(ctx["user"], "asset.read", "查看漏洞扫描结果")
+    return {"code": 0, "message": "success", "data": vuln_svc.get_scan(scan_id), "request_id": ctx["rid"]}

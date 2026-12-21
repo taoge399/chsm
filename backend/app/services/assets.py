@@ -147,8 +147,8 @@ def create_asset(payload: dict, user: dict, *, trusted: bool = False) -> dict:
     """新增主机。权限与兼容性护栏：
 
     - 调用者必须具备 asset.write（路由层也拦一道，服务层兜底防止 CSV 导入等旁路绕过）；
-    - compat 决定"是否允许在该发行版上下发变更"，只有系统管理员可以指定非 pending 值；
-      普通运维/CSV 导入一律落 pending，避免自证"已验证"解锁执行。
+    - compat 决定"是否允许在该发行版上下发变更"，指定非 pending 值需要 system.admin；
+    - CSV 导入默认落 pending，需由管理员确认后才能解锁执行。
     """
     if not trusted:
         require(user, "asset.write", "新增主机")
@@ -335,8 +335,8 @@ def _summarize(findings: list[dict]) -> dict:
 def import_assets(text: str, user: dict) -> dict:
     """CSV 导入：逐行校验，成功多少报多少，错误行原样返回供下载修正。
 
-    导入与单条新增走同一道权限/兼容性护栏：CSV 里即便带 compat=verified，
-    非管理员行也会被拒绝；CSV 模板本身不含 compat 列，默认落 pending。
+    导入与单条新增走同一道权限/兼容性护栏：CSV 模板本身不含 compat 列，默认落 pending；
+    导入行即便自带 compat=verified 也需要对应的 system.admin 权限。
     """
     require(user, "asset.write", "批量导入")
     reader = csv.DictReader(io.StringIO(text))
@@ -363,7 +363,7 @@ def import_assets(text: str, user: dict) -> dict:
 
 
 def init_states(asset_id: str, reset: bool = False) -> None:
-    """补齐缺失的状态键；reset=True 时先清空再按画像重建（用于重置演示环境）。"""
+    """补齐缺失的状态键（仿真模式用）；reset=True 时先清空再重建。"""
     row = raw_asset(asset_id)
     pack = engine.active_pack()
     rules = engine.rules_for(pack["pack_version"], row)
@@ -371,27 +371,6 @@ def init_states(asset_id: str, reset: bool = False) -> None:
         simulate.reset_states(row, rules)
     else:
         simulate.ensure_states(row, rules)
-
-
-def drift(asset_id: str | None, count: int, user: dict) -> dict:
-    """演示/演练用：把若干项配置改回不合规，用于验证"重新出现"能被复扫发现。"""
-    require(user, "system.admin", "模拟配置漂移")
-    row = raw_asset(asset_id) if asset_id else db.query_one(
-        "SELECT * FROM assets WHERE deleted_at IS NULL AND sim_profile!='clean' ORDER BY hostname LIMIT 1"
-    )
-    if not row:
-        raise ApiError(E_NOT_FOUND, "没有可用于演练的主机", 404)
-    pack = engine.active_pack()
-    rules = engine.rules_for(pack["pack_version"], row)
-    changed = []
-    for rule in rules[: max(1, count)]:
-        bad = (rule.get("sim") or {}).get("bad") or ["drifted"]
-        simulate.set_state(row["id"], engine.state_key(rule), str(bad[0]))
-        changed.append(rule["code"])
-    from ..core import audit
-
-    audit.audit(user["username"], "demo.drift", row["id"], detail={"rules": changed})
-    return {"asset_id": row["id"], "hostname": row["hostname"], "rules": changed}
 
 
 def refresh_compliance(asset_id: str, pack_version: str, findings: list[dict], scan_ref: str) -> None:
@@ -405,45 +384,3 @@ def refresh_compliance(asset_id: str, pack_version: str, findings: list[dict], s
         "unknown=excluded.unknown, scan_ref=excluded.scan_ref, updated_at=excluded.updated_at",
         (asset_id, pack_version, total, compliant, total - compliant, unknown, scan_ref, db.utcnow()),
     )
-
-
-SEED_ASSETS = [
-    # (hostname, ip, provider(部署形态), env, family, os_name, version, arch, compat, lifecycle, business, owner, profile, user)
-    ("prod-node-01", "10.20.1.11", "public_cloud", "production", "rhel", "Rocky Linux", "9.4", "x86_64", "verified", "supported", "订单中心", "张伟", "typical", "root"),
-    ("prod-node-02", "10.20.1.12", "public_cloud", "production", "openeuler", "openEuler", "24.03", "x86_64", "verified", "supported", "支付前置", "李云", "typical", "root"),
-    ("prod-node-03", "10.20.1.13", "public_cloud", "production", "rhel", "Alibaba Cloud Linux", "3", "x86_64", "verified", "supported", "交易网关", "张伟", "typical", "root"),
-    ("test-node-01", "10.20.2.21", "public_cloud", "test", "debian", "Ubuntu", "22.04", "x86_64", "verified", "supported", "联调环境", "张伟", "clean", "ubuntu"),
-    ("idc-db-01", "10.30.1.31", "idc", "production", "kylin", "银河麒麟 V10", "V10-SP3", "aarch64", "pending", "supported", "核心数据库", "李云", "typical", "root"),
-    ("idc-app-01", "10.30.1.32", "idc", "delivery", "rhel", "CentOS", "7.9", "x86_64", "eol", "eol", "待交付应用", "张伟", "drift", "root"),
-    ("virt-web-01", "10.40.1.41", "virtualization", "staging", "debian", "Debian", "12", "x86_64", "verified", "supported", "门户站点", "张伟", "typical", "root"),
-]
-
-
-def seed_assets(actor: str = "system") -> int:
-    if db.query_one("SELECT COUNT(*) AS n FROM assets")["n"] > 0:
-        return 0
-    system_user = {"username": actor, "display": "系统初始化", "role": "admin"}
-    count = 0
-    for host, ip, provider, env, fam, name, ver, arch, compat, life, biz, owner, profile, user in SEED_ASSETS:
-        create_asset(
-            {
-                "hostname": host,
-                "management_ip": ip,
-                "provider": provider,
-                "environment": env,
-                "os_family": fam,
-                "os_name": name,
-                "os_version": ver,
-                "arch": arch,
-                "compat": compat,
-                "lifecycle": life,
-                "business": biz,
-                "owner": owner,
-                "sim_profile": profile,
-                "credential_ref": user,
-            },
-            system_user,
-            trusted=True,
-        )
-        count += 1
-    return count

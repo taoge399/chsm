@@ -2,9 +2,9 @@
 
 启动顺序是有讲究的：
 1) 建目录、跑迁移（失败就退出，不带病启动）；
-2) 建账号（非演示模式生成随机管理员口令并落到 var/initial-admin.txt）；
+2) 建唯一的管理员账号（首次启动生成随机口令并落到 var/initial-admin.txt，或取 CHSM_ADMIN_PASSWORD）；
 3) 校验并落库规则包（坏包整包拒绝，宁可起不来也不带病跑）；
-4) 补齐主机状态初值（仿真模式下必须，否则首次体检全是 unknown）；
+4) 补齐主机状态初值（仅仿真模式；真实主机状态由 SSH 采集）；
 5) 收敛僵尸任务（进程崩溃留下的 running 不能被当成"仍在执行"）；
 6) 清理过期会话。
 """
@@ -31,18 +31,17 @@ def bootstrap() -> dict:
     created = auth.bootstrap_users()
     packs = engine.sync_packs()
     bp_svc.invalidate()
-    seeded = assets_svc.seed_assets()
     scripts_svc.ensure_builtin()
     pack = engine.active_pack()
-    for row in db.query("SELECT * FROM assets WHERE deleted_at IS NULL"):
-        simulate.ensure_states(row, engine.rules_for(pack["pack_version"], row))
+    if config.EXECUTOR != "ssh":
+        for row in db.query("SELECT * FROM assets WHERE deleted_at IS NULL"):
+            simulate.ensure_states(row, engine.rules_for(pack["pack_version"], row))
     interrupted = exec_svc.resume_interrupted()
     purged = auth.purge_expired()
     return {
         "migrated": migrated,
         "users": created,
         "packs": [p["pack_version"] for p in packs],
-        "seeded_assets": seeded,
         "interrupted_tasks": interrupted["interrupted"],
         "purged_sessions": purged,
     }
@@ -57,11 +56,11 @@ def main() -> None:
     print(f"数据库：{config.DB_PATH}（schema v{db.schema_version()}，本次迁移 {boot['migrated']['applied'] or '无'}）")
     print(f"规则包：{', '.join(boot['packs']) or '无'}")
     print(f"执行通道：{'仿真（不连接任何真实主机）' if config.EXECUTOR != 'ssh' else 'SSH 真实执行'}")
-    if config.DEMO:
-        print(f"演示账号：zhangwei（操作员）/ admin（管理员）/ viewer（只读），口令统一 {config.DEMO_PASSWORD}")
-    else:
+    if boot["users"]["created"]:
         f = config.VAR_DIR / "initial-admin.txt"
-        if boot["users"]["created"]:
+        if config.ADMIN_PASSWORD and len(config.ADMIN_PASSWORD) >= 8:
+            print("管理员账号：admin（初始口令取自 CHSM_ADMIN_PASSWORD）")
+        else:
             print(f"已生成初始管理员口令：{f}")
     if boot["interrupted_tasks"]:
         print(f"注意：{boot['interrupted_tasks']} 个中断任务已标记 interrupted，需要人工确认")

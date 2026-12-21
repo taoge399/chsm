@@ -1001,6 +1001,69 @@ finally:
     shutil.rmtree(_tmpvar, ignore_errors=True)
     shutil.rmtree(_buf, ignore_errors=True)
 
+print("== 单管理员与首次初始化 ==")
+from app.core import config as _cfg2  # noqa: E402
+from app.core import db as _db2  # noqa: E402
+
+check("角色仅保留管理员", set(auth.ROLE_PERMS) == {"admin"} and set(auth.ROLE_LABEL) == {"admin"})
+check("默认执行通道为 SSH 真实执行", _cfg2.EXECUTOR == "ssh", _cfg2.EXECUTOR)
+check("旧版 ops/viewer 角色已移除", "ops" not in auth.ROLE_PERMS and "viewer" not in auth.ROLE_PERMS)
+check("管理员拥有全部功能权限",
+      {"asset.read", "asset.write", "order.write", "task.run", "task.stop", "report.read",
+       "audit.read", "system.admin", "user.admin", "rule.write"} <= auth.ROLE_PERMS["admin"])
+_m7 = dict(_db2.MIGRATIONS).get(7, [])
+check("迁移 v7 清理非 admin 账号与旧会话",
+      any("DELETE FROM users WHERE username <> 'admin'" in x for x in _m7)
+      and any("DELETE FROM sessions" in x for x in _m7), _m7)
+
+_saved_cfg = (_cfg2.VAR_DIR, _cfg2.DB_PATH, _cfg2.ADMIN_PASSWORD)
+_tmp_a = pathlib.Path(tempfile.mkdtemp(prefix="chsm-admin-fixed-"))
+_tmp_b = pathlib.Path(tempfile.mkdtemp(prefix="chsm-admin-rand-"))
+try:
+    # 1) 指定初始口令：只建 admin，不写口令文件；顺带验证迁移 v7 清理旧演示账号
+    _cfg2.VAR_DIR, _cfg2.DB_PATH, _cfg2.ADMIN_PASSWORD = _tmp_a, _tmp_a / "chsm.db", "Admin@12345"
+    _db2.close()
+    _db2.init_db()
+    _created = auth.bootstrap_users()
+    _rows = _db2.query("SELECT username, role FROM users ORDER BY username")
+    check("首次启动只创建 admin 一个管理员",
+          _created["created"] == ["admin"] and _rows == [{"username": "admin", "role": "admin"}], _rows)
+    _login = auth.login("admin", "Admin@12345")
+    check("管理员可用指定初始口令登录",
+          _login["user"]["role"] == "admin" and "system.admin" in _login["user"]["permissions"])
+    check("指定初始口令时不写 initial-admin.txt", not (_tmp_a / "initial-admin.txt").exists())
+    _db2.insert("users", {"id": "U-OLD-OPS", "username": "zhangwei", "display": "张伟（操作员）",
+                          "role": "ops", "password_hash": "x", "created_at": _db2.utcnow()})
+    _db2.execute("INSERT INTO sessions (token_hash, user_id, csrf, created_at, expires_at) VALUES ('h1','U-OLD-OPS','c',?,?)",
+                 (_db2.utcnow(), _db2.utcnow()))
+    for _stmt in _m7:
+        _db2.execute(_stmt)
+    _after = _db2.query("SELECT username, role FROM users")
+    check("迁移 v7 清理旧演示账号并保留 admin",
+          _after == [{"username": "admin", "role": "admin"}]
+          and _db2.query_one("SELECT COUNT(*) AS n FROM sessions WHERE user_id='U-OLD-OPS'")["n"] == 0, _after)
+
+    # 2) 未指定口令：生成随机口令写入 initial-admin.txt，且可直接登录
+    _cfg2.VAR_DIR, _cfg2.DB_PATH, _cfg2.ADMIN_PASSWORD = _tmp_b, _tmp_b / "chsm.db", ""
+    _db2.close()
+    _db2.init_db()
+    _created2 = auth.bootstrap_users()
+    _pw_file = _tmp_b / "initial-admin.txt"
+    _pw = ""
+    if _pw_file.exists():
+        for _line in _pw_file.read_text(encoding="utf-8").splitlines():
+            if _line.startswith("口令:"):
+                _pw = _line.split(":", 1)[1].strip()
+    check("未指定口令时生成随机口令并写入 initial-admin.txt",
+          _created2["created"] == ["admin"] and _pw_file.exists() and len(_pw) >= 8, len(_pw))
+    _login2 = auth.login("admin", _pw)
+    check("随机初始口令可登录", _login2["user"]["username"] == "admin")
+finally:
+    _db2.close()
+    _cfg2.VAR_DIR, _cfg2.DB_PATH, _cfg2.ADMIN_PASSWORD = _saved_cfg
+    shutil.rmtree(_tmp_a, ignore_errors=True)
+    shutil.rmtree(_tmp_b, ignore_errors=True)
+
 print("== Python 3.11 语法兼容 ==")
 import ast  # noqa: E402
 

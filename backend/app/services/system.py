@@ -38,7 +38,7 @@ def version_info() -> dict:
         "executor": {"mode": get_executor().name, "simulated": get_executor().simulated},
         "rules_pack": pack,
         "standards": standards,
-        "mode": {"demo": config.DEMO, "cookie_secure": config.COOKIE_SECURE},
+        "mode": {"cookie_secure": config.COOKIE_SECURE},
         # 匿名可访问的接口不返回服务器绝对路径（db_path 等属内部信息）
     }
 
@@ -132,11 +132,6 @@ def self_check() -> dict:
     add("pending", "待处理事项", interrupted == 0,
         f"{interrupted} 个中断任务",
         "中断任务需要人工确认后重新发起")
-
-    # 10. 演示模式
-    add("demo", "演示模式", None if config.DEMO else True,
-        "已开启（内置演示账号、drift 演练接口可用）" if config.DEMO else "已关闭",
-        "生产环境请设置 CHSM_DEMO=0", "error" if config.DEMO else "info")
 
     failed = [c for c in checks if c["ok"] is False]
     return {

@@ -80,7 +80,7 @@ ssh -o BatchMode=yes <test-user>@192.168.x.x 'id'
 ssh -o BatchMode=yes <test-user>@192.168.x.x 'sudo -n true && echo ok'
 
 # 3. 平台启动（真实通道）
-CHSM_EXECUTOR=ssh CHSM_DEMO=1 python run.py 8788
+CHSM_EXECUTOR=ssh CHSM_ADMIN_PASSWORD=<初始管理员口令> python run.py 8788
 
 # 4. 纳管：新建主机 → 提权方式选 sudo → 登记指纹 → 测试连接
 # 5. 实机核对无误后，由系统管理员把兼容性结论改为 verified

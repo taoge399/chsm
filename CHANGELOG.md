@@ -4,6 +4,23 @@
 
 版本遵循 SemVer，来源为签名 tag；格式参考 Keep a Changelog。
 
+## [单管理员与清理演示 2026-12-21]
+
+### Changed
+
+- **账号收敛为单管理员**：平台只保留 `admin`（管理员）一个角色与账号，拥有主机管理、体检、修复、复验、
+  漏洞扫描、脚本部署、报告、系统设置等全部功能权限；移除 `ops`（操作员）与 `viewer`（只读）角色定义。
+- **首次初始化**：首次启动（`users` 表为空）只创建 `admin`；设置 `CHSM_ADMIN_PASSWORD`（≥8 位）时以其为初始口令，
+  未设置则随机生成并写入 `var/initial-admin.txt`。移除 `CHSM_DEMO` / `CHSM_DEMO_PASSWORD`。
+- **默认执行通道改为 `ssh`**（真实下发）；仿真通道仅通过 `CHSM_EXECUTOR=simulate` 显式启用（演练与回归测试用）。
+- 数据库迁移 v7：删除旧版演示账号（`zhangwei` / `viewer` 等非 `admin` 账号）及其会话，`admin` 统一为管理员。
+
+### Removed
+
+- 移除登录页演示账号一键登录与 `GET /api/v1/auth/demo` 接口；移除 `/api/v1/demo/reset`、`/api/v1/demo/drift`
+  演示接口及 `assets.drift()`；移除启动时自动写入 7 台演示主机（`seed_assets`）、CLI `seed-demo` 与 `scripts/seed_demo.py`。
+- 仿真执行器的扫描端口样例不再绑定旧演示主机名；部署脚本移除 `CHSM_DEMO` 生产检查，改为 `CHSM_ADMIN_PASSWORD`。
+
 ## [自研基线 CHSM-HSB 与去厂商化 2026-12-21]
 
 ### Added

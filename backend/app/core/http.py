@@ -26,7 +26,7 @@ from .errors import ApiError, E_AUTH, E_FORBIDDEN, E_INTERNAL, E_NOT_FOUND, E_PA
 
 ROUTES: list[tuple[str, re.Pattern, Callable]] = []
 MAX_BODY = 2 * 1024 * 1024
-PUBLIC = {("POST", "/api/v1/auth/login"), ("GET", "/api/v1/health/version"), ("GET", "/api/v1/auth/demo")}
+PUBLIC = {("POST", "/api/v1/auth/login"), ("GET", "/api/v1/health/version")}
 MIME = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
@@ -250,7 +250,7 @@ def serve(host: str, port: int) -> None:
     httpd.daemon_threads = True
     print(f"CHSM v{version.read_version()} 已启动：http://{host}:{port}")
     mode = "仿真（不连接真实主机）" if config.EXECUTOR != "ssh" else "SSH 真实执行"
-    print(f"执行通道：{mode}　演示模式：{'开启' if config.DEMO else '关闭'}")
+    print(f"执行通道：{mode}")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

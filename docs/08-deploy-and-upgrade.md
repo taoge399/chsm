@@ -21,10 +21,10 @@
 | 端口 | 8788（应用）、8443（HTTPS） | `ss -lntp \| grep -E '8788\|8443'` |
 | 时间同步 | 必须开启（审计时间戳是证据） | `timedatectl status` |
 | 证书 | 生产必须有服务器证书；验收可自签 | 见 `deployment/nginx/certs/README.md` |
-| 人员 | 至少两个账号持有人：一线运维（执行）+ 安全审批（放行） | 制度要求，不是可选项 |
+| 人员 | 平台仅管理员一个角色，由管理员完成核查、加固与复核；重要变更建议双人复核并留痕 | 单管理员模式的取舍 |
 | 出网 | 平台不要求出网；真实下发只需能到被管主机的 22 端口 | `nc -z <主机> 22` |
 
-> 生产三件套：`CHSM_ENV=production`、`CHSM_DEMO=0`、`CHSM_COOKIE_SECURE=1`。
+> 生产三件套：`CHSM_ENV=production`、`CHSM_ADMIN_PASSWORD`（或首启后立即改密并删除 `var/initial-admin.txt`）、`CHSM_COOKIE_SECURE=1`。
 > 任意一项没设对，容器入口或自检会直接拦下来——这是设计，不是故障。
 
 ---
@@ -43,9 +43,9 @@ python3 scripts/chsmctl.py doctor          # 先看自检，别急着起服务
 # 3) 生产参数
 cat > .env <<'EOF'
 CHSM_ENV=production
-CHSM_DEMO=0
+CHSM_ADMIN_PASSWORD=<至少 8 位的初始管理员口令>
 CHSM_COOKIE_SECURE=1
-CHSM_EXECUTOR=simulate
+CHSM_EXECUTOR=ssh
 CHSM_HOST=127.0.0.1
 CHSM_PORT=8788
 EOF
@@ -55,7 +55,7 @@ set -a && . ./.env && set +a
 python3 run.py
 ```
 
-首次以 `CHSM_DEMO=0` 启动时，随机管理员口令写在 `var/initial-admin.txt`：
+首次启动时若未设置 `CHSM_ADMIN_PASSWORD`，随机管理员口令写在 `var/initial-admin.txt`：
 登录 → 立即改密 → **删除该文件**。
 
 ### systemd 单元
@@ -98,7 +98,7 @@ python3 scripts/chsmctl.py doctor
 ```bash
 cd deployment
 cp .env.example .env
-vi .env                      # 至少确认 CHSM_DEMO=0、CHSM_COOKIE_SECURE=1
+vi .env                      # 至少确认 CHSM_COOKIE_SECURE=1，并设置 CHSM_ADMIN_PASSWORD 或首启后读取 initial-admin.txt
 
 mkdir -p nginx/certs
 # 生产放入正式证书；验收可自签：
@@ -267,10 +267,9 @@ python3 scripts/chsmctl.py doctor
 
 ## 9. 验收清单（逐项打勾，签字用）
 
-- [ ] `chsmctl doctor` 10 项无硬错误，告警项已解释或已消除
-- [ ] 生产三件套已设：`CHSM_ENV=production` / `CHSM_DEMO=0` / `CHSM_COOKIE_SECURE=1`
-- [ ] 演示账号不存在；管理员默认口令已改；`var/initial-admin.txt` 已删除
-- [ ] 至少两名不同角色的账号持有人已登记（运维 / 审批）
+- [ ] `chsmctl doctor` 9 项检查无硬错误，告警项已解释或已消除
+- [ ] 生产三件套已设：`CHSM_ENV=production` / 管理员初始口令已设置或已改密 / `CHSM_COOKIE_SECURE=1`
+- [ ] 用户列表仅 admin 一个管理员账号；管理员默认口令已改；`var/initial-admin.txt` 已删除
 - [ ] 已用"仅检查"蓝图对全部纳管主机体检，结论与人工抽查一致
 - [ ] 已完成一次完整的七步交付，包含审批分离与维护窗口确认
 - [ ] 复验结论与报告一致；报告含版本冻结信息、计划指纹、报告 SHA-256、客户签字栏

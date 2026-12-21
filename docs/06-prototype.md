@@ -15,8 +15,8 @@ python run.py 9000     # 指定端口
 ```
 
 - **零第三方依赖**：仅用 Python 3.11+ 标准库，不需要 pip / node / docker。
-- 演示账号（口令统一 `demo123`）：`zhangwei` 一线运维、`liyun` 安全审批、`admin` 平台管理员。
-- 想恢复干净数据：`python scripts/seed_demo.py`（清空历史并跑完一单）。
+- （历史记录）原型阶段曾使用 `zhangwei` / `liyun` / `admin` 演示账号与 `scripts/seed_demo.py`；
+  当前版本仅保留管理员 `admin` 一个账号，不预置演示数据，`seed_demo.py` 已移除。
 - 端到端回归：`python tests/smoke_flow.py`（27 项断言）。
 
 ## 2. 原型覆盖了什么
@@ -62,7 +62,6 @@ backend/app/
 frontend/      无构建的原生 JS 单页（index.html + assets/）
 rules/blueprints/  3 套蓝图，版本化 JSON
 tests/smoke_flow.py 端到端护栏回归
-scripts/seed_demo.py 演示数据
 ```
 
 ## 5. 已知短板（下一轮优先处理）

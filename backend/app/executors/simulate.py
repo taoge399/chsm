@@ -169,17 +169,6 @@ _SIM_PKG_SOURCES = {
     "sudo": "sudo", "curl": "curl", "nginx": "nginx",
 }
 
-_SIM_PORTS_BY_HOST = {
-    "prod-node-01": [("tcp", "0.0.0.0", 6379)],
-    "prod-node-02": [("tcp", "127.0.0.1", 6379)],
-    "prod-node-03": [("tcp", "0.0.0.0", 9200)],
-    "test-node-01": [("tcp", "0.0.0.0", 3306)],
-    "idc-db-01": [("tcp", "0.0.0.0", 5432), ("tcp", "127.0.0.1", 6379)],
-    "idc-app-01": [("tcp", "0.0.0.0", 23), ("tcp", "0.0.0.0", 11211)],
-    "virt-web-01": [("tcp", "0.0.0.0", 445)],
-}
-
-
 def _sim_scan_facts(asset: dict) -> dict:
     name = f"{asset.get('os_name', '')} {asset.get('os_version', '')}".lower()
     pkgs: dict[str, str] = {}
@@ -198,9 +187,6 @@ def _sim_scan_facts(asset: dict) -> dict:
     pkg_system = "dpkg" if os_id in ("ubuntu", "debian") else "rpm"
     pkg_source = {k: [_SIM_PKG_SOURCES.get(k, k), v] for k, v in pkgs.items()}
     ports = [{"proto": "tcp", "addr": "0.0.0.0", "port": 22, "exposed": True}]
-    for proto, addr, port in _SIM_PORTS_BY_HOST.get(asset.get("hostname", ""), []):
-        exposed = addr in ("0.0.0.0", "::", "*")
-        ports.append({"proto": proto, "addr": addr, "port": port, "exposed": exposed})
     return {
         "packages": pkgs, "pkg_source": pkg_source, "pkg_system": pkg_system,
         "os_release": {"id": os_id, "version_id": str(asset.get("os_version") or ""),
