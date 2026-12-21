@@ -10,12 +10,20 @@
 
 - **新增主机表单收敛为「管理 IP + SSH 用户名 + 密码」**：主机名、操作系统名称/版本、系统族、架构、提权方式
   全部由平台连接主机后自动识别（读取 `/etc/os-release` 或回退 `redhat-release`、`hostname`、`uname -m`），
-  环境默认「初始交付」；`POST /api/v1/assets/probe` 完成探测并返回指纹，`POST /api/v1/assets/quick` 核对指纹后入纳管。
+  环境可在新增时选择（默认「初始交付」，可选测试/预生产/生产），纳管后也可在主机列表点「编辑主机」修改；
+  `POST /api/v1/assets/probe` 完成探测并返回指纹，`POST /api/v1/assets/quick` 核对指纹后完成纳管。
+- **主机列表「编辑主机」**：可修改环境、负责人、备注；环境决定体检默认推荐的蓝图（生产/预生产 → L2 加固，
+  测试/初始交付 → L1 基础合规）与修复并发策略（生产逐台执行）。
 - **SSH 口令登录通道**：执行器（体检/修复/复验/脚本/漏扫）在资产保存了口令时自动改用 paramiko 口令连接，
   仍严格校验已登记的主机指纹；提权方式自动判定为 `none` / `sudo`（免密 NOPASSWD）/ `sudo`（口令 `sudo -S`）。
 - 主机口令经 `core/vault.py` 加密后存入 `assets.ssh_password`（密钥在 `var/.vault-key`），接口仅返回 `has_password`，
   不回显明文；数据库迁移 v8 增加 `ssh_password` / `sudo_mode` 两列。
 - Docker 镜像安装 `paramiko`；裸机使用口令登录时需 `pip install paramiko`（公钥方式仍零第三方依赖）。
+
+### Fixed
+
+- 所有 API 响应增加 `Cache-Control: no-store`，前端 GET 请求显式 `cache: 'no-store'`，
+  避免新增主机等操作后重新拉取列表时读到浏览器缓存的旧数据。
 
 ## [单管理员与清理演示 2026-12-21]
 

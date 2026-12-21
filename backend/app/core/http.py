@@ -78,6 +78,9 @@ class Handler(BaseHTTPRequestHandler):
             "X-Content-Type-Options": "nosniff",
             "X-Frame-Options": "SAMEORIGIN",
             "Referrer-Policy": "same-origin",
+            # 接口返回的都是登录态下的实时数据，禁止浏览器/中间层缓存，
+            # 否则新增主机、修复等操作后重新拉列表可能读到旧快照。
+            "Cache-Control": "no-store",
             "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; object-src 'none'",
         }
         head.update(extra or {})

@@ -54,6 +54,7 @@ function toast(msg, isErr = false) {
 
 async function api(method, path, body) {
   const opt = { method, headers: {}, credentials: 'same-origin' };
+  if (method === 'GET') opt.cache = 'no-store';
   if (method !== 'GET') {
     opt.headers['Content-Type'] = 'application/json';
     if (S.csrf) opt.headers['X-CSRF-Token'] = S.csrf;
@@ -122,6 +123,7 @@ const ICONS = {
   key: '<circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3L20 3M16 7l3 3M13 10l2 2"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/>',
   trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v5M14 11v5"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
   play: '<path d="M6 4l14 8-14 8V4z"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
   arrowRight: '<path d="M5 12h14M13 6l6 6-6 6"/>',
@@ -754,7 +756,8 @@ function paintHostTable() {
       <td class="col-actions"><div class="acts">
         ${canRun ? `<button class="btn sm soft" onclick="openCheck('${esc(a.id)}')">${ico('shield')}体检</button>` : ''}
         <button class="btn sm icon act-secondary" title="连通测试" aria-label="连通测试" onclick="hostAction('${esc(a.id)}','test')">${ico('activity')}</button>
-        ${canWrite ? `<button class="btn sm icon act-secondary" title="信任主机指纹" aria-label="信任主机指纹" onclick="hostAction('${esc(a.id)}','trust-host')">${ico('key')}</button>
+        ${canWrite ? `<button class="btn sm icon act-secondary" title="编辑主机" aria-label="编辑主机" onclick="openHostEdit('${esc(a.id)}')">${ico('edit')}</button>
+        <button class="btn sm icon act-secondary" title="信任主机指纹" aria-label="信任主机指纹" onclick="hostAction('${esc(a.id)}','trust-host')">${ico('key')}</button>
         <button class="btn sm icon danger act-secondary" title="删除主机" aria-label="删除主机" onclick="hostDelete('${esc(a.id)}')">${ico('trash')}</button>` : ''}
       </div></td>
     </tr>`;
@@ -859,8 +862,13 @@ function openHostModal() {
         <div class="field"><label>SSH 用户名 *</label><input id="f_user" placeholder="root" value="root"></div>
         <div class="field"><label>SSH 密码 *</label><input id="f_pass" type="password" autocomplete="new-password" placeholder="登录口令"></div>
         <div class="field"><label>SSH 端口</label><input id="f_port" value="22"></div>
+        <div class="field"><label>环境</label><select id="f_env">
+          <option value="delivery">初始交付</option>
+          <option value="test">测试环境</option>
+          <option value="staging">预生产</option>
+          <option value="production">生产环境</option></select></div>
       </div>
-      <div class="banner info">${ico('info')}<div>主机名、操作系统名称与版本、系统族、架构、提权方式均由平台连接主机后自动识别；环境默认「初始交付」，可在纳管后调整。</div></div>
+      <div class="banner info">${ico('info')}<div>主机名、操作系统名称与版本、系统族、架构、提权方式均由平台连接主机后自动识别。环境决定体检默认推荐的蓝图（生产/预生产 → L2 加固，测试/初始交付 → L1 基础合规）与修复并发策略，纳管后也可在主机列表里随时修改。</div></div>
     </div>
     <div class="modal-foot">
       <button class="btn" onclick="closeModal()">取消</button>
@@ -875,6 +883,8 @@ async function submitHost() {
   const username = val('f_user').trim();
   const password = val('f_pass');
   const port = parseInt(val('f_port') || '22', 10) || 22;
+  const environment = val('f_env') || 'delivery';
+  const envLabel = { delivery: '初始交付', test: '测试环境', staging: '预生产', production: '生产环境' }[environment] || environment;
   if (!ip || !username || !password) {
     toast('请填写管理 IP、SSH 用户名和密码', true);
     return;
@@ -904,17 +914,63 @@ async function submitHost() {
         <dt>系统族</dt><dd>${esc(fam)}</dd>
         <dt>SSH 账号</dt><dd>${esc(info.username)}</dd>
         <dt>提权方式</dt><dd>${esc(info.privilege_label || '不提权')}</dd>
+        <dt>环境</dt><dd>${esc(envLabel)}</dd>
         <dt>主机指纹</dt><dd class="mono" style="word-break:break-all">${esc(info.fingerprint || '—')}</dd>
       </dl>
       <div class="banner warn mt16">${ico('key')}<div>请确认主机指纹与云控制台 / 机房登记一致，<b>一致才确认</b>；不一致说明可能被中间人替换。</div></div>`,
     onOk: async () => {
       const a = await api('POST', '/api/v1/assets/quick', {
         management_ip: ip, username, password, ssh_port: port, fingerprint: info.fingerprint,
+        environment,
       });
       toast(`主机已添加：${a.hostname} · ${a.os_label}`);
       await renderHosts();
     },
   });
+}
+
+function openHostEdit(assetId) {
+  const a = S.assets.find((x) => x.id === assetId);
+  if (!a) return;
+  const envs = [['delivery', '初始交付'], ['test', '测试环境'], ['staging', '预生产'], ['production', '生产环境']];
+  const opts = envs.map(([v, l]) => `<option value="${v}" ${a.environment === v ? 'selected' : ''}>${l}</option>`).join('');
+  openModal(`
+    ${modalHead('编辑主机', `${a.hostname} · ${a.management_ip}`)}
+    <div class="modal-body">
+      <div class="form-grid">
+        <div class="field"><label>环境 *</label><select id="e_env">${opts}</select></div>
+        <div class="field"><label>负责人</label><input id="e_owner" value="${esc(a.owner || '')}" placeholder="可选"></div>
+        <div class="field" style="grid-column:1/-1"><label>备注</label><input id="e_note" value="${esc(a.note || '')}" placeholder="可选"></div>
+      </div>
+      <div class="banner info">${ico('info')}<div>环境决定体检自动推荐的蓝图（生产/预生产 → L2 加固，测试/初始交付 → L1 基础合规）以及修复执行策略（生产环境逐台执行，单台失败即回滚）。</div></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn primary" id="hostEditBtn" onclick="submitHostEdit('${esc(a.id)}')">${ico('check')}保存</button>
+    </div>`);
+}
+
+async function submitHostEdit(assetId) {
+  const val = (id) => (document.getElementById(id) || {}).value || '';
+  const a = S.assets.find((x) => x.id === assetId) || {};
+  const payload = {};
+  if (val('e_env') && val('e_env') !== a.environment) payload.environment = val('e_env');
+  const owner = val('e_owner').trim();
+  if (owner !== (a.owner || '')) payload.owner = owner || null;
+  const note = val('e_note').trim();
+  if (note !== (a.note || '')) payload.note = note || null;
+  if (!Object.keys(payload).length) { closeModal(); return; }
+  const btn = document.getElementById('hostEditBtn');
+  if (btn) btn.disabled = true;
+  try {
+    await api('POST', `/api/v1/assets/${assetId}`, payload);
+    closeModal();
+    toast('主机信息已更新');
+    await renderHosts();
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    showErr(e);
+  }
 }
 
 function openImportModal() {

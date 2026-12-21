@@ -296,6 +296,10 @@ def quick_add_host(payload: dict, user: dict) -> dict:
     if info["fingerprint"] != fingerprint:
         raise ApiError(E_CONFLICT, f"主机指纹不一致（探测到 {info['fingerprint']}），已拒绝添加", 409,
                        hint="主机密钥可能在两次连接间发生变化，请重新探测并核对")
+    env = str(payload.get("environment") or "delivery").strip().lower()
+    if env not in policy.ENV_POLICY:
+        raise ApiError(E_PARAM, f"未知环境类型：{env}", 422,
+                       hint="可选：production / staging / test / delivery")
     detected = {
         "hostname": info["hostname"] or ip,
         "management_ip": ip,
@@ -303,7 +307,7 @@ def quick_add_host(payload: dict, user: dict) -> dict:
         "os_name": info["os_name"] or "Linux",
         "os_version": info["os_version"] or "unknown",
         "arch": info["arch"],
-        "environment": "delivery",
+        "environment": env,
         "provider": "other",
         "ssh_port": port,
         "credential_ref": username,
