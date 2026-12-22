@@ -272,20 +272,21 @@ RULES += [
           "weight": 48},
          refs("8.1.4.1", "5")),
     rule("ACCT-015", "PAM 登录失败锁定", "account", "账户与口令", "medium", RHEL,
-         "口令连续失败不受限会被在线爆破；按规范要求连续失败 5 次锁定 180 秒并记录失败审计"
-         "（麒麟 V10 等 RHEL 系使用 pam_tally2.so）。",
-         {"kind": "pam_policy", "key": "/etc/pam.d/system-auth", "param": "auth:pam_tally2.so",
-          "expect": "onerr=fail audit silent deny=5 unlock_time=180",
+         "口令连续失败不受限会被在线爆破；按规范要求连续失败 5 次锁定 180 秒并记录失败审计。"
+         "新版 RHEL 系（CTyunOS / RHEL 8+ / openEuler 新版本 / 麒麟新版本）默认使用 pam_faillock.so"
+         "（preauth / authfail / authsucc 三行 + account 段引用），旧版（麒麟 V10 等）使用 pam_tally2.so。"
+         "平台按目标机实际安装并启用的 PAM 模块检查与配置，不强行写入目标机未安装的模块。",
+         {"kind": "pam_lockout", "key": "/etc/pam.d/system-auth",
+          "expect": "audit deny=5 unlock_time=180",
           "display": "登录失败锁定参数：{value}",
-          "target_display": "pam_tally2.so onerr=fail audit silent deny=5 unlock_time=180"},
-         rem("set_pam_policy",
-             "auth required pam_tally2.so onerr=fail audit silent deny=5 unlock_time=180",
+          "target_display": "连续 5 次登录失败锁定 180 秒（按目标机实际启用的 pam_faillock.so 或 pam_tally2.so 配置）"},
+         rem("set_pam_lockout",
+             "audit deny=5 unlock_time=180",
              "confirm",
-             note="在 /etc/pam.d/system-auth 中写入 pam_tally2.so 行（原文件先备份）；写入前会确认目标机已安装"
-                  "pam_tally2.so，未安装则拒绝改动。部分新系统（RHEL 8+ / openEuler 新版本）改用 pam_faillock，"
-                  "请按实际 PAM 模块登记豁免或用同等的 faillock 策略。"),
-         {"good": "onerr=fail audit silent deny=5 unlock_time=180",
-          "bad": ["deny=3 unlock_time=60", "unset"], "weight": 45},
+             note="按目标机实际安装并已配置的 PAM 模块设置登录失败锁定：新版系统用 pam_faillock.so（同步改写 preauth/authfail/authsucc "
+                  "行参数并确保 account 段引用），旧版用 pam_tally2.so；存在 /etc/pam.d/password-auth 且启用了同一模块时一并更新（sshd 认证使用）。"
+                  "修改前备份原文件；目标机未安装 pam_faillock.so 与 pam_tally2.so 时拒绝写入。仅影响之后新发起的登录认证。"),
+         {"good": "audit deny=5 unlock_time=180", "bad": ["audit deny=3 unlock_time=60", "unset"], "weight": 45},
          refs("8.1.4.1", "5")),
     rule("ACCT-016", "命令历史记录审计增强", "account", "账户与口令", "low", ALL,
          "为交互命令历史增加时间戳、扩大容量并持久化追加，便于事后按时间追溯操作来源；"

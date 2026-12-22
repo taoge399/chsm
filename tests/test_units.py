@@ -359,6 +359,111 @@ _res2 = fx2.apply(_asset_f, pam_rule, _v)
 check("PAM 模块未安装时拒绝写入且文件不变",
       (not _res2.ok) and fx2.content == pam_bad and "未安装" in _res2.detail, _res2.detail)
 
+print("== PAM 登录失败锁定：pam_faillock / pam_tally2 自适应 ==")
+_sysauth_fx = """#%PAM-1.0
+auth        required      pam_env.so
+auth        required      pam_faillock.so preauth audit deny=3 even_deny_root unlock_time=60
+-auth        sufficient    pam_fprintd.so
+auth        sufficient    pam_unix.so nullok try_first_pass
+auth        [default=die] pam_faillock.so authfail audit deny=3 even_deny_root unlock_time=60
+auth        sufficient    pam_faillock.so authsucc audit deny=3 even_deny_root unlock_time=60
+auth        required      pam_deny.so
+account     required      pam_unix.so
+account     required      pam_faillock.so
+"""
+_pwauth_fx = """#%PAM-1.0
+auth        required      pam_faillock.so preauth audit deny=3 even_deny_root unlock_time=60
+auth        sufficient    pam_unix.so nullok try_first_pass
+auth        [default=die] pam_faillock.so authfail audit deny=3 even_deny_root unlock_time=60
+auth        sufficient    pam_faillock.so authsucc audit deny=3 even_deny_root unlock_time=60
+auth        required      pam_deny.so
+account     required      pam_unix.so
+account     required      pam_permit.so
+"""
+_tally_content = "auth required pam_unix.so\naccount required pam_unix.so\nauth required pam_tally2.so onerr=fail audit silent deny=3 unlock_time=60\n"
+_lock_rule = next(x for x in new_pack["rules"] if x["code"] == "ACCT-015") if new_pack else {}
+_mod_f, _val_f = ssh.pam_lockout_value(_sysauth_fx, True, False)
+check("ACCT-015 为 pam_lockout 且优先使用目标机已安装的 pam_faillock",
+      _mod_f == "pam_faillock.so" and "preauth" in _val_f and "deny=3" in _val_f
+      and ssh.choose_pam_lockout_module(_tally_content, True, True) == "pam_tally2.so"
+      and ssh.choose_pam_lockout_module(_sysauth_fx, True, True) == "pam_faillock.so"
+      and ssh.choose_pam_lockout_module(_sysauth_fx, False, True) == "pam_tally2.so")
+check("ACCT-015 规则判定：faillock deny=3 不合规、deny=5/unlock_time=180 合规、unset 不合规",
+      _lock_rule.get("check", {}).get("kind") == "pam_lockout"
+      and engine.evaluate(_lock_rule, _val_f)["status"] == "noncompliant"
+      and engine.evaluate(_lock_rule, "preauth audit deny=5 unlock_time=180 authfail authsucc")["status"] == "compliant"
+      and engine.evaluate(_lock_rule, "unset")["status"] == "noncompliant")
+_mod_t, _val_t = ssh.pam_lockout_value(_tally_content, False, True)
+check("旧版 pam_tally2 读取与判定",
+      _mod_t == "pam_tally2.so" and "deny=3" in _val_t
+      and engine.evaluate(_lock_rule, _val_t)["status"] == "noncompliant")
+_noauth_fx = "auth required pam_faillock.so preauth deny=5 unlock_time=180\naccount required pam_unix.so\n"
+check("pam_faillock 缺少 authfail/authsucc/account 判不完整（不合规）",
+      "incomplete" in ssh.pam_lockout_value(_noauth_fx, True, False)[1]
+      and engine.evaluate(_lock_rule, ssh.pam_lockout_value(_noauth_fx, True, False)[1])["status"] == "noncompliant")
+
+
+class FakeLockoutSSH(ssh.SSHExecutor):
+    def __init__(self, files, modules):
+        self.files = dict(files)
+        self.modules = set(modules)
+
+    def _run(self, asset, argv, stdin_text=None, timeout=None):
+        if argv[0] == "cat":
+            p = argv[1]
+            if p in self.files:
+                return 0, self.files[p], ""
+            return 1, "", f"cat: {p}: No such file or directory"
+        if argv[0] == "test" and len(argv) >= 3 and argv[1] == "-f":
+            name = argv[2].rsplit("/", 1)[-1]
+            return (0, "", "") if name in self.modules else (1, "", "")
+        if argv[0] == "mkdir":
+            return 0, "", ""
+        if argv[0] == "cp" and len(argv) >= 4:
+            src, dst = argv[-2], argv[-1]
+            self.files[dst] = self.files.get(src, "")
+            return 0, "", ""
+        if argv[0] == "tee" and len(argv) >= 2:
+            self.files[argv[1]] = stdin_text
+            return 0, "", ""
+        return 127, "", "unsupported"
+
+
+_fx_lk = FakeLockoutSSH({"/etc/pam.d/system-auth": _sysauth_fx, "/etc/pam.d/password-auth": _pwauth_fx}, {"pam_faillock.so"})
+_asset_lk = {"id": "AST-LK"}
+_v_lk, _e_lk = _fx_lk._read_one(_asset_lk, _lock_rule, {})
+check("真机形态（CTyunOS）：读取 faillock 参数而非报未安装 pam_tally2",
+      _e_lk == "" and "deny=3" in _v_lk and ssh.parse_pam_options(_sysauth_fx, "pam_faillock.so") != "unset", (_v_lk, _e_lk))
+_res_lk = _fx_lk.apply(_asset_lk, _lock_rule, _v_lk)
+_after_sys = _fx_lk.files["/etc/pam.d/system-auth"]
+_after_pw = _fx_lk.files["/etc/pam.d/password-auth"]
+check("faillock 修复：改写三行参数保留原有 even_deny_root，并同步 password-auth 与 account 行",
+      _res_lk.ok and ssh.pam_lockout_ok(_after_sys, "pam_faillock.so", ["audit", "deny=5", "unlock_time=180"])
+      and "authfail" in _after_sys and "authsucc" in _after_sys and "preauth" in _after_sys
+      and "even_deny_root" in _after_sys and "pam_unix.so" in _after_sys
+      and ssh.pam_lockout_ok(_after_pw, "pam_faillock.so", ["audit", "deny=5", "unlock_time=180"])
+      and "account" in _after_pw and "pam_faillock.so" in _after_pw.split("account", 1)[1]
+      and engine.evaluate(_lock_rule, ssh.pam_lockout_value(_after_sys, True, False)[1])["status"] == "compliant",
+      (_res_lk.ok, _res_lk.detail, _after_sys[:200]))
+_rb_lk = _fx_lk.rollback(_asset_lk, _lock_rule, _v_lk, _res_lk.rollback_ref)
+check("faillock 修复支持多文件回滚（system-auth 与 password-auth 均还原）",
+      _rb_lk.ok and _fx_lk.files["/etc/pam.d/system-auth"] == _sysauth_fx
+      and _fx_lk.files["/etc/pam.d/password-auth"] == _pwauth_fx, _rb_lk.detail)
+_fx_t = FakeLockoutSSH({"/etc/pam.d/system-auth": _tally_content}, {"pam_tally2.so"})
+_v_t, _e_t = _fx_t._read_one(_asset_lk, _lock_rule, {})
+_res_t = _fx_t.apply(_asset_lk, _lock_rule, _v_t)
+check("旧版 pam_tally2 修复：替换为 deny=5 unlock_time=180 且保留 pam_tally2 行",
+      _e_t == "" and _res_t.ok and "pam_tally2.so onerr=fail audit silent deny=5 unlock_time=180" in _fx_t.files["/etc/pam.d/system-auth"]
+      and engine.evaluate(_lock_rule, ssh.pam_lockout_value(_fx_t.files["/etc/pam.d/system-auth"], False, True)[1])["status"] == "compliant",
+      _res_t.detail)
+_fx_none = FakeLockoutSSH({"/etc/pam.d/system-auth": _sysauth_fx}, set())
+_v_n, _ = _fx_none._read_one(_asset_lk, _lock_rule, {})
+_res_n = _fx_none.apply(_asset_lk, _lock_rule, _v_n)
+check("目标机未安装 faillock/tally2 时明确拒绝写入并保持原文件",
+      "未安装" in _v_n and engine.evaluate(_lock_rule, _v_n)["status"] == "noncompliant"
+      and (not _res_n.ok) and "未安装" in _res_n.detail and _fx_none.files["/etc/pam.d/system-auth"] == _sysauth_fx,
+      _res_n.detail)
+
 print("== 蓝图与推荐 ==")
 bps = {b["blueprint_id"]: b for b in (json.loads(p.read_text("utf-8"))
                                       for p in (ROOT / "rules" / "blueprints").glob("bp-*.json"))}

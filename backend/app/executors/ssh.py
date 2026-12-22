@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import pathlib
 import re
 import secrets
@@ -681,6 +682,137 @@ def pam_set_line(content: str, module: str, full_line: str) -> str:
             # 同类型（auth/password）的首条之前插入，避免追加在 pam_deny 之后永远不执行
             out.insert(insert_at, new_line)
     return "\n".join(out) + "\n"
+
+
+def _pam_lines(content: str, module: str):
+    """遍历引用了指定 PAM 模块的生效行（已拆分为 token 列表）。"""
+    mod = module.strip().lower()
+    for raw in (content or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        tokens = line.split()
+        if len(tokens) >= 3 and tokens[2].rsplit("/", 1)[-1].lower() == mod:
+            yield tokens
+
+
+def choose_pam_lockout_module(content: str, has_faillock: bool, has_tally2: bool) -> str:
+    """选择目标机实际启用的登录失败锁定 PAM 模块。
+
+    新版 RHEL 系（CTyunOS / RHEL 8+ / openEuler 新版本 / 麒麟新版本）用 pam_faillock.so，
+    旧版（麒麟 V10 等）用 pam_tally2.so；两者都装时优先已有配置的模块，否则优先 faillock。
+    """
+    if has_faillock:
+        flat = parse_pam_options(content, "pam_faillock.so")
+        if flat != "unset" or not has_tally2:
+            return "pam_faillock.so"
+    if has_tally2:
+        return "pam_tally2.so"
+    return ""
+
+
+def pam_faillock_has_account(content: str) -> bool:
+    """pam_faillock 需要在 account 段有引用，锁定期内账户检查才会拒登。"""
+    return any(tokens[0].lower() == "account" for tokens in _pam_lines(content, "pam_faillock.so"))
+
+
+def pam_lockout_value(content: str, has_faillock: bool, has_tally2: bool) -> tuple[str, str]:
+    """返回 (模块名, 当前值)；值用于 engine 的 pam_lockout 子集判定（期望参数须全部出现）。"""
+    module = choose_pam_lockout_module(content, has_faillock, has_tally2)
+    if module == "pam_faillock.so":
+        flat = parse_pam_options(content, module)
+        if flat == "unset":
+            return module, "unset"
+        tokens = flat.split()
+        missing = [r for r in ("preauth", "authfail", "authsucc") if r not in tokens]
+        has_account = pam_faillock_has_account(content)
+        if missing or not has_account:
+            lack = []
+            if missing:
+                lack.append("缺少 " + "/".join(missing) + " 行")
+            if not has_account:
+                lack.append("缺少 account 段引用")
+            return module, "incomplete（" + "，".join(lack) + "）"
+        uniq: list[str] = []
+        for t in tokens:
+            if t not in uniq:
+                uniq.append(t)
+        return module, " ".join(uniq)
+    if module == "pam_tally2.so":
+        return module, parse_pam_options(content, module)
+    return "", ""
+
+
+def pam_faillock_set(content: str, target_args: list[str]) -> str | None:
+    """改写已有 pam_faillock.so 行（preauth/authfail/authsucc）的参数，保留 type/control 与其它选项。
+
+    仅在文件中已有 pam_faillock.so 的 auth 行时可用；没有则返回 None（拒绝凭空插入，避免破坏认证栈顺序）。
+    若缺少 account 段引用，则在首个 account 行之后补一行 `account required pam_faillock.so`。
+    """
+    lines = (content or "").splitlines()
+    out: list[str] = []
+    found_auth = False
+    for raw in lines:
+        s = raw.strip()
+        if s and not s.startswith("#"):
+            tokens = s.split()
+            if (len(tokens) >= 3 and tokens[2].rsplit("/", 1)[-1] == "pam_faillock.so"
+                    and tokens[0] != "account"):
+                found_auth = True
+                roles = [t for t in tokens[3:] if t in ("preauth", "authfail", "authsucc")]
+                extras: list[str] = []
+                for t in tokens[3:]:
+                    if t in ("preauth", "authfail", "authsucc"):
+                        continue
+                    if t.startswith("deny=") or t.startswith("unlock_time="):
+                        continue
+                    if t in target_args:
+                        continue
+                    if t not in extras:
+                        extras.append(t)
+                out.append(" ".join(tokens[:3] + roles + target_args + extras))
+                continue
+        out.append(raw)
+    if not found_auth:
+        return None
+    if not pam_faillock_has_account("\n".join(out)):
+        add = "account     required      pam_faillock.so"
+        idx = None
+        for i, raw in enumerate(out):
+            s = raw.strip()
+            if s and not s.startswith("#") and s.split()[0].lower() == "account":
+                idx = i
+                break
+        if idx is None:
+            out.append(add)
+        else:
+            out.insert(idx + 1, add)
+    return "\n".join(out) + "\n"
+
+
+def pam_lockout_remediate(content: str, module: str, target_tokens: list[str]) -> str | None:
+    """按选定模块生成修复后的 PAM 文件内容；无法安全改写时返回 None。"""
+    tokens = [t for t in target_tokens if t]
+    if module == "pam_tally2.so":
+        rest = [t for t in tokens if t != "audit"]
+        line = "auth required pam_tally2.so onerr=fail audit silent " + " ".join(rest)
+        return pam_set_line(content, module, line.strip())
+    if module == "pam_faillock.so":
+        return pam_faillock_set(content, tokens)
+    return None
+
+
+def pam_lockout_ok(content: str, module: str, target_tokens: list[str]) -> bool:
+    """指定 PAM 文件中该模块的锁定策略是否已满足目标参数且结构完整。"""
+    if module == "pam_faillock.so":
+        tokens = parse_pam_options(content, module).split()
+        if not all(r in tokens for r in ("preauth", "authfail", "authsucc")):
+            return False
+        if not pam_faillock_has_account(content):
+            return False
+    else:
+        tokens = parse_pam_options(content, module).split()
+    return {t for t in target_tokens if t}.issubset({t for t in tokens})
 
 
 def missing_lines(content: str, required: list[str]) -> list[str]:
@@ -1504,6 +1636,22 @@ class SSHExecutor(Executor):
                 return "unknown", self._fail_reason(1, err)
             return parse_pam_options(content, module), ""
 
+        if kind == "pam_lockout":
+            exists, content, err = self._read_file(asset, key, cache)
+            if not exists:
+                if self._is_missing(err):
+                    return "unknown", f"PAM 配置文件不存在：{key}"
+                return "unknown", self._fail_reason(1, err)
+            ck = "pam_lockout_modules"
+            if ck not in cache:
+                cache[ck] = (self._pam_module_present(asset, "pam_faillock.so"),
+                             self._pam_module_present(asset, "pam_tally2.so"))
+            has_faillock, has_tally2 = cache[ck]
+            module, val = pam_lockout_value(content, has_faillock, has_tally2)
+            if not module:
+                return "未安装 pam_faillock.so 或 pam_tally2.so（无法检查登录失败锁定）", ""
+            return val, ""
+
         if kind == "file_lines":
             raw_req = check.get("required") or ""
             req_text = raw_req if isinstance(raw_req, str) else ",".join(str(x) for x in raw_req)
@@ -1573,6 +1721,13 @@ class SSHExecutor(Executor):
         return "unknown", f"未实现的检查器：{kind}"
 
     # ---------- 变更 ----------
+
+    def _pam_module_present(self, asset: dict, module: str) -> bool:
+        for d in PAM_MODULE_DIRS:
+            rc, _, _ = self._run(asset, ["test", "-f", f"{d}/{module}"], timeout=10)
+            if rc == 0:
+                return True
+        return False
 
     def snapshot(self, asset: dict) -> dict:
         snap = {"asset_id": asset["id"], "at": db.utcnow(), "files": {}}
@@ -1931,6 +2086,61 @@ class SSHExecutor(Executor):
             return ActionResult(True, f"已更新 {key} 中 {module} 的策略参数（原文件备份 {backup}）",
                                 before=current, after=" ".join(value.split()[3:]), rollback_ref=backup)
 
+        if action == "set_pam_lockout":
+            code, content, err = self._run(asset, ["cat", key], timeout=15)
+            if code != 0:
+                return ActionResult(False, f"读取 {key} 失败，已中止变更：{self._fail_reason(code, err)}")
+            target_tokens = [t for t in value.split() if t]
+            if not target_tokens:
+                return ActionResult(False, "规则缺少登录失败锁定目标参数")
+            has_faillock = self._pam_module_present(asset, "pam_faillock.so")
+            has_tally2 = self._pam_module_present(asset, "pam_tally2.so")
+            if not has_faillock and not has_tally2:
+                return ActionResult(False, f"目标机未安装 PAM 模块 pam_faillock.so 或 pam_tally2.so，已中止变更"
+                                           f"（未写入 {key}）；请先安装系统自带的 PAM 模块后再执行")
+            module = choose_pam_lockout_module(content, has_faillock, has_tally2)
+            targets: list[tuple[str, str]] = [(key, content)]
+            if key == "/etc/pam.d/system-auth":
+                # sshd 走 /etc/pam.d/password-auth 认证；存在且启用同一模块时一并更新，避免只改 login 不改 SSH
+                sibling = "/etc/pam.d/password-auth"
+                sc, scontent, _ = self._run(asset, ["cat", sibling], timeout=15)
+                if sc == 0 and parse_pam_options(scontent, module) != "unset":
+                    targets.append((sibling, scontent))
+            changes: list[tuple[str, str]] = []
+            for path, base in targets:
+                if pam_lockout_ok(base, module, target_tokens):
+                    continue
+                new_content = pam_lockout_remediate(base, module, target_tokens)
+                if new_content is None:
+                    return ActionResult(False, f"目标机已安装 {module}，但 {path} 中没有可更新的 {module} 锁定策略行，"
+                                               f"已中止变更（未写入 {key}）；请人工配置 PAM 登录失败锁定策略")
+                changes.append((path, new_content))
+            if not changes:
+                return ActionResult(True, f"{key} 等 PAM 配置的 {module} 登录失败锁定策略已符合目标，无需修改",
+                                    before=current, after=" ".join(target_tokens), changed=False)
+            backups: dict[str, str] = {}
+            for path, _new in changes:
+                bak, berr = self._backup_file(asset, path, tag)
+                if not bak:
+                    return ActionResult(False, f"备份 {path} 失败，已中止变更：{berr}")
+                backups[path] = bak
+            for path, new_content in changes:
+                code, _, err = self._run(asset, ["tee", path], stdin_text=new_content, timeout=20)
+                if code != 0:
+                    for p2, b2 in backups.items():
+                        self._run(asset, ["cp", "-a", b2, p2], timeout=20)
+                    return ActionResult(False, f"写入 {path} 失败，已恢复原文件：{self._fail_reason(code, err)}")
+            for path, _new in changes:
+                rc, readback, _ = self._run(asset, ["cat", path], timeout=15)
+                if rc != 0 or not pam_lockout_ok(readback, module, target_tokens):
+                    for p2, b2 in backups.items():
+                        self._run(asset, ["cp", "-a", b2, p2], timeout=20)
+                    return ActionResult(False, f"已写入 {path}，但回读 {module} 参数未包含目标值或结构不完整，已恢复原文件")
+            names = "、".join(p for p, _ in changes)
+            return ActionResult(True, f"已更新 {names} 中 {module} 的登录失败锁定策略（{value}）；原文件已备份",
+                                before=current, after=" ".join(target_tokens),
+                                rollback_ref=json.dumps(backups, ensure_ascii=False))
+
         if action == "append_lines":
             lines = [x.strip() for x in value.split(",") if x.strip()]
             if not lines:
@@ -2102,6 +2312,22 @@ class SSHExecutor(Executor):
                                                f"；已恢复：{'、'.join(restored) or '无'}", after=before)
                 restored.append(unit)
             return ActionResult(True, f"已恢复服务：{'、'.join(restored)}", after=before)
+
+        if action == "set_pam_lockout":
+            try:
+                backups = json.loads(ref or "{}")
+            except ValueError:
+                backups = {}
+            if not isinstance(backups, dict) or not backups:
+                return ActionResult(False, f"缺少备份引用，无法自动回滚：请人工恢复 {key}", after=before)
+            restored: list[str] = []
+            for path, bak in backups.items():
+                code, _, err = self._run(asset, ["cp", "-a", str(bak), path], timeout=20)
+                if code != 0:
+                    return ActionResult(False, f"回滚 {path} 失败：{self._fail_reason(code, err)}；"
+                                               f"已恢复：{'、'.join(restored) or '无'}", after=before)
+                restored.append(path)
+            return ActionResult(True, "已从备份还原 " + "、".join(restored), after=before)
 
         if action in ("set_config", "disable_module", "set_pam_policy", "append_lines"):
             path = MODPROBE_FILE if action == "disable_module" else key

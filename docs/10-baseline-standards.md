@@ -121,7 +121,7 @@ A.8.17 时钟同步、A.8.20 网络安全、A.8.24 密码技术使用。具体�
 | ACCT-012 | `pwquality minclass ≥ 4` | medium | `config_value:ge` | `set_config`（confirm） |
 | ACCT-013 | root 口令哈希算法为 `sha512` 或 `yescrypt` | medium | `account_check:root_hash_algo` | 无（人工，需改口令才生效） |
 | ACCT-014 | PAM 口令复杂度（`system-auth` 的 `pam_pwquality.so`：`retry=3 minlen=8 difok=3 ucredit=-1 lcredit=-1 dcredit=-1 ocredit=-1 enforce_for_root`，RHEL 系） | medium | `pam_policy` | `set_pam_policy`（confirm，校验模块存在才写入） |
-| ACCT-015 | PAM 登录失败锁定（`pam_tally2.so onerr=fail audit silent deny=5 unlock_time=180`，RHEL 系） | medium | `pam_policy` | `set_pam_policy`（confirm，校验模块存在才写入） |
+| ACCT-015 | PAM 登录失败锁定（连续 5 次失败锁定 180 秒并审计；按目标机实际安装并启用的模块判定：新版 RHEL 系/CTyunOS/openEuler 用 `pam_faillock.so`（preauth/authfail/authsucc + account），旧版用 `pam_tally2.so onerr=fail audit silent deny=5 unlock_time=180`） | medium | `pam_lockout` | `set_pam_lockout`（confirm，按实际模块改写；模块未安装或无可更新配置行时拒绝写入；同步更新 `password-auth` 中同模块配置） |
 | ACCT-016 | 命令历史记录审计增强（`/root/.bashrc`：`HISTTIMEFORMAT`/`HISTFILESIZE=2000`/`HISTSIZE=1000`/`histappend`） | low | `file_lines` | `append_lines`（confirm） |
 | ACCT-017 | 系统资源限制（`limits.conf`：root nofile 65535；* nofile/nproc 10240） | low | `file_lines` | `append_lines`（auto） |
 
@@ -314,7 +314,7 @@ L2 生产环境下这些规则在计划阶段即为「需人工处理」，不�
   `still_bad=0`，`/etc/sysctl.d/99-chsm.conf` 持久化正确）；`SSH-012` 正确检出端口 22 并标为人工处理（未改动 sshd 端口，
   管理通道保持可用）；高危端口规则实测（临时 systemd 服务监听 0.0.0.0:445）：L1 `bp-std-linux` 检出不合规并按计划自动
   停用对应 unit（`inactive/disabled`、445 关闭、复验 `still_bad=0`），L2 `bp-hardened-linux` 检出不合规为 `manual`、
-  计划 changes=0、尝试修复被拒绝且服务保持 `active/enabled`（随后清理临时服务）。其后按用户要求将原 `MNT-001~003` 彻底移出规则包（`/etc/fstab` 不处理也不检测）。`ACCT-014/015` 仅适用于 RHEL/Kylin/openEuler
+  计划 changes=0、尝试修复被拒绝且服务保持 `active/enabled`（随后清理临时服务）。其后按用户要求将原 `MNT-001~003` 彻底移出规则包（`/etc/fstab` 不处理也不检测）。`ACCT-014/015` 仅适用于 RHEL/Kylin/openEuler（其中 ACCT-015 同时兼容 `pam_faillock.so` 与 `pam_tally2.so`，按目标机实际启用的模块检查与配置）
   （`/etc/pam.d/system-auth`），由 `FakePamSSH` 单测覆盖读取、替换参数保留原前缀、模块缺失拒绝写入；因当前无麒麟 V10 真机可达，
   尚未在麒麟真机实测这两条规则。
 - **复验进度与 fail2ban 脚本（2026-12-22，Ubuntu 26.04.1，AST-20261222-0001）**：复验 66 项采集到 50 个进度点

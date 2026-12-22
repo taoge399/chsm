@@ -48,6 +48,8 @@ CHECK_KINDS: dict[str, str] = {
     "config_value": "cfg",
     "kernel_module": "mod",
     "pam_policy": "pam",
+    # 登录失败锁定：按目标机实际安装/启用的 PAM 模块（pam_faillock 或 pam_tally2）判定与修复
+    "pam_lockout": "pamlock",
     "file_lines": "lines",
     "listening_port": "port",
     "log_service": "log",
@@ -70,6 +72,7 @@ REMEDIATE_ACTIONS: dict[str, set[str]] = {
     "set_config": {"config_value"},
     "disable_module": {"kernel_module"},
     "set_pam_policy": {"pam_policy"},
+    "set_pam_lockout": {"pam_lockout"},
     "append_lines": {"file_lines"},
     "disable_port_service": {"listening_port"},
 }
@@ -455,7 +458,7 @@ def compare(kind: str, value: str, expect: str, op: str = "eq") -> bool:
         if e in ("absent", "none"):
             return v in ("none", "absent", "")
         return v == e
-    if kind == "pam_policy":
+    if kind in ("pam_policy", "pam_lockout"):
         # PAM 模块参数按「要求项全部具备」判定：顺序无关，缺任一参数即不合规
         want = {x for x in e.split() if x}
         have = {x for x in v.split() if x}
@@ -494,7 +497,7 @@ def evaluate(rule: dict, value: str) -> dict:
     # config_value / pam_policy 读到 unset：文件存在但参数/模块行没配（被注释或缺行），是确定状态
     # （如 RHEL/CentOS 默认 pwquality.conf 全被注释、PAM 未启用 pwquality），
     # 应判不合规并允许补写，不能当成读取失败。
-    unknown_hit = raw in UNKNOWN_VALUES and not (kind in ("config_value", "pam_policy") and raw == "unset")
+    unknown_hit = raw in UNKNOWN_VALUES and not (kind in ("config_value", "pam_policy", "pam_lockout") and raw == "unset")
     inconclusive = kind == "advisory" or unknown_hit
     compliant = False if inconclusive else compare(kind, value, check["expect"], op)
     return {

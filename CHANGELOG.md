@@ -40,6 +40,8 @@
   系统设置里的账号级扫描保留并明确标注为「账号级扫描（所选资源池全部 VPC 与安全组，仅用于资产盘点）」。
 
 ### Fixed
+- **ACCT-015（PAM 登录失败锁定）在 CTyunOS / RHEL 8+ 等使用 `pam_faillock.so` 的主机上修复失败**：原规则固定检查并写入 `pam_tally2.so`，目标机未安装该旧模块时修复中止并回滚。新增 `pam_lockout` 检查器与 `set_pam_lockout` 动作：按目标机实际安装并启用的 PAM 模块检查（优先 `pam_faillock.so`，旧版回退 `pam_tally2.so`），校验 `audit deny=5 unlock_time=180`，`pam_faillock` 额外要求 preauth/authfail/authsucc 三行与 account 段引用完整；修复时改写 faillock 参数（保留 even_deny_root 等原有选项），并同步更新 `/etc/pam.d/password-auth`（sshd 认证使用）中同模块配置，修改前备份、失败/回滚时从备份还原两个文件；模块未安装或文件中无对应配置行时明确拒绝写入。规则包重新生成，单测 318/0。
+
 - **CTyunOS 被识别为「其他」系统族导致兼容性待验证**：`os_family_of` 补入 `ctyunos` 归为 `rhel`（CTyunOS 为 RHEL 系、已通过真机验证），探测到后兼容性自动置为已验证；迁移 v11 将已有 CTyunOS 资产修正为 `os_family=rhel`、`compat=verified`。
 - 编辑主机改为与新增主机同一套界面：管理 IP、SSH 用户名、SSH 密码、SSH 端口、环境（必填）、备注；
   不再提供「系统兼容性」「负责人」表单项（兼容性由系统按识别到的系统族自动判定）；
