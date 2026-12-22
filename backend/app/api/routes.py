@@ -11,6 +11,7 @@ from ..core.http import route
 from ..rules import engine
 from ..services import assets as assets_svc
 from ..services import blueprints as bp_svc
+from ..services import check_progress
 from ..services import execution as exec_svc
 from ..services import orders as orders_svc
 from ..services import reports, system
@@ -263,6 +264,16 @@ def asset_state(ctx, asset_id: str):
             "request_id": ctx["rid"]}
 
 
+@route("GET", r"/api/v1/assets/(?P<asset_id>[^/]+)/check/progress")
+def asset_check_progress(ctx, asset_id: str):
+    auth.require(ctx["user"], "order.write", "查看体检进度")
+    data = check_progress.get(asset_id) or {
+        "asset_id": asset_id, "running": False, "stage": "idle", "message": "",
+        "done": 0, "total": 0, "percent": 0, "elapsed": 0, "error": None,
+    }
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
 @route("POST", r"/api/v1/assets/(?P<asset_id>[^/]+)/check")
 def asset_check(ctx, asset_id: str):
     bp_id = (ctx["body"] or {}).get("blueprint_id")
@@ -370,6 +381,14 @@ def task_stop(ctx, task_id: str):
 
 
 # ---------------------------------------------------------------- 批量体检
+
+
+@route("GET", r"/api/v1/checks/progress")
+def batch_check_progress(ctx):
+    auth.require(ctx["user"], "order.write", "查看体检进度")
+    ids = [x for x in (ctx["query"].get("ids") or "").split(",") if x][:50]
+    items = [p for p in (check_progress.get(i) for i in ids) if p]
+    return {"code": 0, "message": "success", "data": {"items": items}, "request_id": ctx["rid"]}
 
 
 @route("POST", r"/api/v1/checks")

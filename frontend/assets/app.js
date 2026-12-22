@@ -1060,6 +1060,7 @@ async function renderCheck() {
       <button class="btn" title="刷新状态" onclick="renderCheck()">${ico('refresh')}刷新</button>`)}
     ${S.assets.length ? `
     <div class="card pad" id="checkPicks"></div>
+    <div id="checkProgress" class="mt12" style="display:none"></div>
     <div id="batchBack"></div>
     <div id="checkBody" class="mt16"></div>` : `
     <div class="card pad"><div class="empty" style="padding:56px 20px">
@@ -1547,13 +1548,67 @@ function resetCheckButton() {
   btn2.innerHTML = `${ico('play')}${checkBtnLabel()}`;
 }
 
+function showCheckProgress(title) {
+  const box = document.getElementById('checkProgress');
+  if (!box) return;
+  box.style.display = '';
+  box.innerHTML = `<div class="card pad check-prog">
+    <div class="row-between" style="gap:10px;flex-wrap:wrap">
+      <div>
+        <h3 class="card-title" id="cpTitle">${ico('shield')}${esc(title || '体检进行中…')}</h3>
+        <div class="small muted" id="cpMsg" style="margin-top:4px">准备体检…</div>
+      </div>
+      <div class="cp-pct" id="cpPct">0%</div>
+    </div>
+    <div class="prog lg" id="cpProg"><i style="width:0%"></i></div>
+  </div>`;
+}
+
+function updateCheckProgress(p, title) {
+  const box = document.getElementById('checkProgress');
+  if (!box) return;
+  if (box.style.display === 'none' || !document.getElementById('cpProg')) showCheckProgress(title);
+  const pct = Math.max(0, Math.min(100, Number(p && p.percent) || 0));
+  const bar = document.querySelector('#cpProg > i');
+  if (bar) bar.style.width = pct + '%';
+  const pe = document.getElementById('cpPct');
+  if (pe) pe.textContent = Math.round(pct) + '%';
+  const me = document.getElementById('cpMsg');
+  if (me) {
+    let msg = (p && p.message) || '体检进行中…';
+    if (p && p.elapsed != null) msg += ' · 已用 ' + p.elapsed + 's';
+    me.textContent = msg;
+  }
+  const ti = document.getElementById('cpTitle');
+  if (ti && p && !p.running && p.error) ti.innerHTML = `${ico('alert')}${esc(title || '体检失败')}`;
+}
+
+function hideCheckProgress() {
+  const box = document.getElementById('checkProgress');
+  if (!box) return;
+  box.style.display = 'none';
+  box.innerHTML = '';
+}
+
 async function doCheck() {
   if (!S.hostId) return;
+  const aid = S.hostId;
   const bp = currentBpValue();
   const btn = document.getElementById('btnCheck');
   if (btn) { btn.disabled = true; btn.innerHTML = `${ico('refresh')}体检中…`; }
+  showCheckProgress('体检进行中…');
+  let stopped = false;
+  const poll = async () => {
+    if (stopped) return;
+    try {
+      const p = await api('GET', `/api/v1/assets/${encodeURIComponent(aid)}/check/progress`);
+      if (!stopped) updateCheckProgress(p);
+    } catch (_) { /* 进度轮询失败不影响体检请求本身 */ }
+  };
+  const timer = setInterval(poll, 500);
+  poll();
   try {
-    const run = await api('POST', `/api/v1/assets/${S.hostId}/check`, bp ? { blueprint_id: bp } : {});
+    const run = await api('POST', `/api/v1/assets/${aid}/check`, bp ? { blueprint_id: bp } : {});
     S.state = { asset: (S.state && S.state.asset) || null, run };
     S.task = run.task || null;
     S.checkTab = 'all';
@@ -1561,6 +1616,9 @@ async function doCheck() {
     toast(changes ? `体检完成：发现 ${changes} 项待修复` : '体检完成：未发现待修复项');
     renderCheckBody(false);
   } catch (e) { showErr(e); }
+  stopped = true;
+  clearInterval(timer);
+  hideCheckProgress();
   resetCheckButton();
 }
 
@@ -1570,6 +1628,34 @@ async function doBatchCheck() {
   const bp = currentBpValue();
   const btn = document.getElementById('btnCheck');
   if (btn) { btn.disabled = true; btn.innerHTML = `${ico('refresh')}批量体检中（${ids.length} 台）…`; }
+  showCheckProgress(`批量体检中（共 ${ids.length} 台）…`);
+  let stopped = false;
+  const poll = async () => {
+    if (stopped) return;
+    try {
+      const q = encodeURIComponent(ids.join(','));
+      const res = await api('GET', `/api/v1/checks/progress?ids=${q}`);
+      const items = (res && res.items) || [];
+      let completed = 0;
+      let active = null;
+      ids.forEach((id) => {
+        const it = items.find((x) => x.asset_id === id);
+        if (!it) return;
+        if (it.running) active = it;
+        else completed += 1;
+      });
+      const total = ids.length;
+      const pct = Math.min(99, Math.round((completed + (active ? (Number(active.percent) || 0) / 100 : 0)) * 100 / total));
+      const host = active ? ((S.assets.find((a) => a.id === active.asset_id) || {}).hostname || '') : '';
+      const msg = active
+        ? `第 ${completed + 1}/${total} 台 ${host} · ${active.message || '体检中…'}`
+        : `已完成 ${completed}/${total} 台…`;
+      updateCheckProgress({ percent: pct, message: msg, elapsed: active ? active.elapsed : null },
+        `批量体检中（共 ${total} 台）…`);
+    } catch (_) { /* ignore */ }
+  };
+  const timer = setInterval(poll, 500);
+  poll();
   try {
     const body = { asset_ids: ids };
     if (bp) body.blueprint_id = bp;
@@ -1585,6 +1671,9 @@ async function doBatchCheck() {
       renderBatchBody();
     }
   } catch (e) { showErr(e); }
+  stopped = true;
+  clearInterval(timer);
+  hideCheckProgress();
   resetCheckButton();
 }
 
@@ -1623,7 +1712,11 @@ function startPoll(taskId) {
         const ts = TASK_STATUS[t.status];
         toast('修复任务结束：' + (ts ? ts.label : t.status), t.status === 'failed');
         await loadState();
-        try { await doVerify(true); } catch (_) { /* ignore */ }
+        // 只有执行成功（或部分成功）才自动复验；执行失败时主机可能已回滚或连不上，
+        // 自动复验会把“失败”覆盖成看似成功的“已复验”，误导操作人。
+        if (t.status === 'success' || t.status === 'partial') {
+          try { await doVerify(true); } catch (_) { /* ignore */ }
+        }
       }
     } catch (e) { stopPoll(); showErr(e); }
   }, 700);

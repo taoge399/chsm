@@ -276,8 +276,16 @@ def _run_host(task_id: str, host: dict, host_plan: dict, ex, rules: dict[str, di
         _step(hid, 3, "success", "全部变更通过语法校验")
         time.sleep(pause)
 
+        # 同类服务只 reload 一次：所有变更都已写入并通过校验，一次性重载即可；
+        # 逐条重复 reload 不仅多余，还会在第一条 reload 已生效后让后续连接暴露在风险中。
+        reloaded_kinds: set[str] = set()
         for entry in applied:
             if hasattr(ex, "reload_service"):
+                kind = (entry["rule"].get("check") or {}).get("kind") or ""
+                if kind and kind in reloaded_kinds:
+                    continue
+                if kind:
+                    reloaded_kinds.add(kind)
                 res = ex.reload_service(dict(_asset_row(host["asset_id"])), entry["rule"])
                 if not res.ok:
                     raise _Fault(res.detail)

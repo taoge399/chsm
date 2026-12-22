@@ -71,7 +71,7 @@ class Executor:
     def probe(self, asset: dict) -> Probe:  # pragma: no cover - 接口定义
         raise NotImplementedError
 
-    def read_states(self, asset: dict, rules: list[dict]) -> StateRead:  # pragma: no cover
+    def read_states(self, asset: dict, rules: list[dict], on_progress=None) -> StateRead:  # pragma: no cover
         raise NotImplementedError
 
     def apply(self, asset: dict, rule: dict, current: str) -> ActionResult:  # pragma: no cover

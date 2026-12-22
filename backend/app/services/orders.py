@@ -20,6 +20,7 @@ from ..executors.base import get_executor
 from ..rules import engine
 from . import assets as assets_svc
 from . import blueprints as bp_svc
+from . import check_progress
 from . import execution as exec_svc
 from . import planner
 from . import policy
@@ -158,10 +159,17 @@ def check(asset_id: str, user: dict, blueprint_id: str | None = None) -> dict:
     db.insert("orders", order)
     db.insert("order_assets", {"order_id": order["id"], "asset_id": asset["id"]})
 
+    check_progress.start(asset_id, "准备体检计划…")
+
+    def _prog(**kw):
+        check_progress.update(asset_id, **kw)
+
     try:
-        planner.precheck(order, user["username"])
+        planner.precheck(order, user["username"], progress=_prog)
+        _prog(message="生成修复计划…", percent=96)
         plan = planner.build_plan(order, user["username"])
-    except Exception:
+    except Exception as exc:
+        check_progress.finish(asset_id, False, error=str(exc))
         # 体检/计划中途失败不能留下没有 plan 的 draft 孤儿单：否则 latest_run 会指向它，
         # 之后所有"最近一次"查询都落到这条空记录上。
         for table in ("prechecks", "plans"):
@@ -169,6 +177,7 @@ def check(asset_id: str, user: dict, blueprint_id: str | None = None) -> dict:
         db.execute("DELETE FROM order_assets WHERE order_id=?", (order["id"],))
         db.execute("DELETE FROM orders WHERE id=?", (order["id"],))
         raise
+    check_progress.finish(asset_id, True, message="体检完成")
     db.update("orders", "id", order["id"], {
         "status": "checked", "plan_id": plan["plan_id"], "updated_at": db.utcnow()
     })
@@ -343,6 +352,11 @@ def verify(order_id: str, user: dict) -> dict:
         if host_plan["status"] == "blocked":
             continue
         row = assets_svc.raw_asset(host_plan["asset_id"])
+        probe = ex.probe(row)
+        if not probe.reachable:
+            raise ApiError(E_CONFLICT, f"主机 {host_plan.get('hostname') or host_plan['asset_id']} 不可达，无法复验："
+                                       f"{probe.detail or '连接失败'}", 409,
+                           hint="请先恢复主机 SSH 连接与凭据，再重新体检/复验")
         # 每台主机只读一次：以前这里为统计达标数又 read_states 了一遍，真机下等于读两遍 SSH
         host_rules = [rules[c] for c in dict.fromkeys(i["code"] for i in host_plan["items"]) if c in rules]
         read = ex.read_states(row, host_rules)

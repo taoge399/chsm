@@ -963,22 +963,28 @@ class SSHExecutor(Executor):
 
     # ---------- 读状态 ----------
 
-    def read_states(self, asset: dict, rules: list[dict]) -> StateRead:
+    def read_states(self, asset: dict, rules: list[dict], on_progress=None) -> StateRead:
         values: dict[str, str] = {}
         errors: dict[str, str] = {}
         cache: dict[str, str] = {}
 
-        for rule in rules:
+        total = len(rules)
+        for idx, rule in enumerate(rules, 1):
             try:
                 value, err = self._read_one(asset, rule, cache)
             except ValueError as exc:
                 errors[rule["code"]] = str(exc)
-                continue
+                value, err = "unknown", ""
             if err:
                 errors[rule["code"]] = err
                 values[engine.state_key(rule)] = "unknown"
-                continue
-            values[engine.state_key(rule)] = value
+            else:
+                values[engine.state_key(rule)] = value
+            if on_progress:
+                try:
+                    on_progress(idx, total, rule["code"])
+                except Exception:  # noqa: BLE001 - 进度上报失败不影响读数
+                    pass
         return StateRead(values, errors)
 
     def _read_file(self, asset: dict, path: str, cache: dict) -> tuple[bool, str, str]:
@@ -1245,6 +1251,16 @@ class SSHExecutor(Executor):
         tag = re.sub(r"[^A-Za-z0-9_.-]", "_", f"{rule['code']}-{int(time.time())}")
 
         if action == "set_sshd":
+            key_low = str(key).strip().lower()
+            value_low = value.strip().lower()
+            # 兜底护栏：即使绕过计划阶段的降级，也绝不自动下发会切断平台自身管理通道的项。
+            if key_low == "passwordauthentication" and value_low == "no" and asset.get("ssh_password"):
+                return ActionResult(False, "已拒绝关闭口令认证：平台当前通过口令登录管理该主机，下发后 SSH 会立即"
+                                           "拒绝口令认证，平台与回滚都将无法连接；请先配置并验证公钥登录后人工处理")
+            if (key_low == "permitrootlogin" and value_low in ("no", "prohibit-password")
+                    and str(asset.get("credential_ref") or "").strip().lower() == "root"):
+                return ActionResult(False, "已拒绝禁用 root 登录：平台当前以 root 接入，下发后会失去管理通道；"
+                                           "请改用可 sudo 的非 root 账号后再人工处理")
             code, main, err = self._run(asset, ["cat", SSHD_CONFIG], timeout=20)
             if code != 0:
                 return ActionResult(False, f"读取 sshd_config 失败：{self._fail_reason(code, err)}")

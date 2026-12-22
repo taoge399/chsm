@@ -4,6 +4,23 @@
 
 版本遵循 SemVer，来源为签名 tag；格式参考 Keep a Changelog。
 
+## [修复 SSH 加固断连与体检进度 2026-12-22]
+
+### Added
+
+- **体检动态进度条**：`GET /api/v1/assets/{id}/check/progress` 与 `GET /api/v1/checks/progress` 返回实时阶段、已读规则数、
+  百分比与耗时；前端在体检/批量体检期间轮询并展示进度条（探测主机 → 读取配置 i/N → 判定规则 → 生成计划）。
+
+### Fixed
+
+- **SSH 加固导致远程断连、回滚也失败**：口令登录管理的主机不再允许自动下发 `PasswordAuthentication no`
+  （降级为「需人工」，并提示先配置公钥登录）；`PermitRootLogin no` 在 root 接入时同样降级；
+  `PubkeyAuthentication` / `UsePAM` / `AllowUsers` / `Port` 等接入类 SSH 项一律降级为人工处理。
+  SSH 执行器增加兜底：即使绕过计划，也拒绝在口令通道上下发 `PasswordAuthentication no` 与 root 禁用登录。
+- **多次 reload 风险**：同类服务（sshd_config）在所有变更写完并通过校验后只 reload 一次，不再逐条重复重载。
+- **任务失败被自动复验覆盖**：前端仅在任务成功/部分成功时自动复验；主机不可达时复验接口直接报错，不再生成
+  “已复验”的误导结果。
+
 ## [修复 L1/L2 体检无结果 2026-12-22]
 
 ### Fixed

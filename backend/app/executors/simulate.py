@@ -59,8 +59,14 @@ class SimulateExecutor(Executor):
             fingerprint=hashlib.sha256(asset["id"].encode()).hexdigest()[:32],
         )
 
-    def read_states(self, asset: dict, rules: list[dict]) -> StateRead:
+    def read_states(self, asset: dict, rules: list[dict], on_progress=None) -> StateRead:
         values = ensure_states(asset, rules)
+        if on_progress:
+            for i, r in enumerate(rules, 1):
+                try:
+                    on_progress(i, len(rules), r["code"])
+                except Exception:  # noqa: BLE001
+                    pass
         return StateRead({engine.state_key(r): values.get(engine.state_key(r), "") for r in rules})
 
     def snapshot(self, asset: dict) -> dict:

@@ -54,12 +54,32 @@ def _downgrade_unfixable(finding: dict, action: str, rem: dict,
                 and rem.get("action") in ("enable_service", "enable_firewall")):
             return "manual", "目标机未安装该服务，需先安装对应软件包后再启用。"
         check = (rule or {}).get("check") or {}
-        if (rem.get("action") == "set_sshd"
-                and str(check.get("key", "")).lower() == "permitrootlogin"
-                and str(rem.get("value", "")).strip().lower() == "no"
-                and str((host or {}).get("credential_ref") or "").strip().lower() == "root"):
-            return "manual", ("当前接入账号为 root，下发 PermitRootLogin no 会切断管理通道；"
-                              "请先配置可 sudo 的非 root 账号，再禁用 root 登录。")
+        if rem.get("action") == "set_sshd":
+            key_low = str(check.get("key", "")).strip().lower()
+            value_low = str(rem.get("value", "")).strip().lower()
+            credential = str((host or {}).get("credential_ref") or "").strip().lower()
+            password_managed = bool((host or {}).get("has_password"))
+            # 1) 平台正用口令登录这台主机时，关闭口令认证会立刻切断管理通道，
+            #    连回滚都连不上（真机已踩过：PasswordAuthentication no 直接把平台锁在外面）。
+            if key_low == "passwordauthentication" and value_low == "no" and password_managed:
+                return "manual", ("平台当前通过口令登录管理该主机，关闭口令认证会立即断开管理通道且无法自动回滚；"
+                                  "请先配置并验证公钥登录（保留带外控制台）后再人工关闭。")
+            # 2) root 是当前接入账号时，禁止自动禁用 root 登录。
+            if (key_low == "permitrootlogin" and value_low in ("no", "prohibit-password")
+                    and credential == "root"):
+                return "manual", ("当前接入账号为 root，下发 PermitRootLogin no 会切断管理通道；"
+                                  "请先配置可 sudo 的非 root 账号，再禁用 root 登录。")
+            # 3) 其它会改变 SSH 接入方式的项（认证方式 / 监听端口 / 访问白名单等）
+            #    同样不自动下发，避免任何一次“加固”把远程连接关在门外。
+            access_keys = {
+                "pubkeyauthentication", "usepam", "kbdinteractiveauthentication",
+                "challengeresponseauthentication", "permitemptypasswords", "allowusers", "denyusers",
+                "allowgroups", "denygroups", "authenticationmethods", "port", "listenaddress",
+                "hostbasedauthentication", "permituserenvironment", "allowagentforwarding",
+            }
+            if key_low in access_keys:
+                return "manual", ("该项会改变 SSH 接入方式，可能导致远程连接中断或无法登录；"
+                                  "需人工在带外控制台确认后执行（或登记豁免）。")
     return action, ""
 
 
@@ -73,7 +93,15 @@ def rules_for_asset(rules: list[dict], os_family: str) -> list[dict]:
     return [r for r in rules if os_family in r.get("applies_to", [])]
 
 
-def precheck(order: dict, actor: str) -> dict:
+def precheck(order: dict, actor: str, progress=None) -> dict:
+    """只读预检查。progress 为可选的进度回调，签名为 progress(**kwargs)。"""
+    def _prog(**kw):
+        if progress:
+            try:
+                progress(**kw)
+            except Exception:  # noqa: BLE001 - 进度上报失败不能影响体检本身
+                pass
+
     due = _order_assets(order)
     if not due:
         raise ApiError(E_PRECHECK, "运行记录里没有主机", 422)
@@ -83,6 +111,7 @@ def precheck(order: dict, actor: str) -> dict:
     ex = get_executor()
     hosts: list[dict] = []
     scan_ref = db.next_id("SCAN")
+    _prog(message="探测主机连通性与系统信息…", percent=4)
 
     for asset_id in due:
         row = assets_svc.raw_asset(asset_id)
@@ -115,7 +144,16 @@ def precheck(order: dict, actor: str) -> dict:
         states: dict[str, str] = {}
         findings: list[dict] = []
         if probe.reachable and host_rules:
-            read = ex.read_states(dict(row), host_rules)
+            total_rules = len(host_rules)
+            _prog(message=f"读取 {row['hostname']} 基线配置（0/{total_rules}）…",
+                  percent=8, done=0, total=total_rules)
+
+            def _rule_progress(i: int, total: int, code: str) -> None:
+                pct = 8 + int(84 * i / max(1, total))
+                _prog(message=f"读取 {row['hostname']} 基线配置（{i}/{total}）…",
+                      percent=pct, done=i, total=total)
+
+            read = ex.read_states(dict(row), host_rules, on_progress=_rule_progress)
             states = read.values
             for rule in host_rules:
                 value = read.values.get(engine.state_key(rule), "unknown")
@@ -124,6 +162,7 @@ def precheck(order: dict, actor: str) -> dict:
                     item["status"] = "unknown"
                     item["current"] = "读取失败：" + read.errors[rule["code"]]
                 findings.append(item)
+            _prog(message="判定规则并刷新合规基线…", percent=94, done=total_rules, total=total_rules)
             assets_svc.refresh_compliance(row["id"], pack_version, findings, scan_ref)
             db.update("assets", "id", row["id"], {"status": "online", "updated_at": db.utcnow()})
         elif probe.reachable:
@@ -140,6 +179,7 @@ def precheck(order: dict, actor: str) -> dict:
                 "os": f"{row['os_name']} {row['os_version']} ({row['arch']})",
                 "os_family": row["os_family"],
                 "credential_ref": row["credential_ref"],
+                "has_password": bool(row.get("ssh_password")),
                 "environment": row["environment"],
                 "environment_label": policy.ENV_LABEL.get(row["environment"], row["environment"]),
                 "compat": row["compat"],

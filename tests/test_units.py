@@ -543,7 +543,39 @@ act6, _ = planner._downgrade_unfixable({"value": "yes"}, "confirm", set_root, ro
 check("非 root 接入时禁止 root 登录仍为 confirm", act6 == "confirm")
 act7, _ = planner._downgrade_unfixable({"value": "yes"}, "auto", {"action": "set_sshd", "value": "no", "mode": "auto"},
                                        {"check": {"kind": "sshd_config", "key": "PasswordAuthentication"}}, {"credential_ref": "root"})
-check("禁用口令登录不受 root 接入影响", act7 == "auto")
+check("禁用口令登录不受 root 接入影响（公钥接入场景）", act7 == "auto")
+pw_rule = {"check": {"kind": "sshd_config", "key": "PasswordAuthentication", "expect": "no"}}
+set_pw_no = {"action": "set_sshd", "value": "no", "mode": "confirm"}
+act8, note8 = planner._downgrade_unfixable({"value": "yes"}, "confirm", set_pw_no, pw_rule,
+                                            {"credential_ref": "taoge", "has_password": True})
+check("口令登录管理的主机：关闭口令认证 → 降级 manual（防断连无法回滚）",
+      act8 == "manual" and "口令" in note8, f"{act8} / {note8}")
+act9, _ = planner._downgrade_unfixable({"value": "yes"}, "confirm", set_pw_no, pw_rule,
+                                       {"credential_ref": "taoge", "has_password": False})
+check("公钥登录管理的主机：关闭口令认证仍为 confirm", act9 == "confirm")
+login_access_rule = {"check": {"kind": "sshd_config", "key": "AllowUsers", "expect": "ops"}}
+act10, note10 = planner._downgrade_unfixable({"value": "unset"}, "auto", {"action": "set_sshd", "value": "ops"},
+                                             login_access_rule, {"credential_ref": "taoge"})
+check("SSH 接入白名单类变更 → 降级 manual", act10 == "manual" and "SSH" in note10, f"{act10} / {note10}")
+act11, _ = planner._downgrade_unfixable({"value": "100"}, "auto", {"action": "set_sshd", "value": "4"},
+                                        {"check": {"kind": "sshd_config", "key": "MaxAuthTries"}},
+                                        {"credential_ref": "taoge", "has_password": True})
+check("MaxAuthTries 等非接入项仍可自动执行", act11 == "auto")
+_ssh_guard = ssh.SSHExecutor().apply(
+    {"id": "A", "ssh_password": "enc", "credential_ref": "taoge"},
+    {"code": "SSH-002", "check": {"kind": "sshd_config", "key": "PasswordAuthentication"},
+     "remediate": {"action": "set_sshd", "value": "no"}}, "yes")
+check("执行器兜底：口令通道拒绝下发 PasswordAuthentication no",
+      _ssh_guard.ok is False and "拒绝" in _ssh_guard.detail, _ssh_guard.detail)
+from app.services import check_progress as _cp  # noqa: E402
+_cp.start("A-PROG", "准备")
+_cp.update("A-PROG", message="读取", percent=50, done=10, total=20)
+_p1 = _cp.get("A-PROG")
+_cp.finish("A-PROG", True)
+_p2 = _cp.get("A-PROG")
+check("体检进度：运行中可读到百分比/文案，结束后 running=False",
+      _p1["running"] is True and _p1["percent"] == 50 and _p1["done"] == 10
+      and _p2["running"] is False and _p2["percent"] == 100)
 
 print("== 老系统兼容：OpenSSH 5.3 / SysV / openSUSE 16 ==")
 
