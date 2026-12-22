@@ -578,7 +578,7 @@ async function renderHome() {
       </div></td>
       <td><span class="badge err"><span class="dot"></span>${r.noncompliant} 项</span></td>
       <td><div class="prog-row">${progressBar(r.rate, rateCls(r.rate))}<b>${r.rate == null ? '—' : r.rate + '%'}</b></div></td>
-      <td class="col-actions"><button class="btn sm soft" onclick="openCheck('${esc(r.asset_id)}')">去处理 ${ico('arrowRight')}</button></td>
+      <td class="col-actions"><button class="btn sm soft" onclick="openCheck('${esc(r.asset_id)}', { skipProbe: true })">去处理 ${ico('arrowRight')}</button></td>
     </tr>`).join('') : '';
 
   const envs = a.by_environment || [];
@@ -794,7 +794,69 @@ function clearHostFilter() {
   paintHostTable();
 }
 
-function openCheck(assetId) {
+/* 体检前先检查主机连通性：连通性异常只提示，不进入体检/不下发体检 */
+S.connPass = {};
+
+async function probeHostForCheck(assetId, opts) {
+  const o = opts || {};
+  const cached = S.connPass && S.connPass[assetId];
+  if (o.useCache && cached && Date.now() - cached.at < 30000) return { ok: true, r: cached.r };
+  try {
+    const r = await api('POST', `/api/v1/assets/${encodeURIComponent(assetId)}/test`, {});
+    const ok = r.reachable !== false && r.ok !== false;
+    if (ok) S.connPass[assetId] = { at: Date.now(), r };
+    else if (S.connPass) delete S.connPass[assetId];
+    return { ok, r };
+  } catch (e) {
+    if (S.connPass) delete S.connPass[assetId];
+    return { ok: false, error: e };
+  }
+}
+
+function connFailDetail(pr) {
+  if (pr.error) return (pr.error.message || '连通性检查失败') + (pr.error.hint ? '（' + pr.error.hint + '）' : '');
+  return (pr.r && pr.r.detail) || '主机不可达';
+}
+
+function showConnFail(rows, batch) {
+  const list = rows || [];
+  if (!list.length) return;
+  const multi = batch && list.length > 1;
+  const items = list.map(({ asset, pr }) => {
+    const a = asset || {};
+    return `<tr>
+      <td><b>${esc(a.hostname || a.id || '')}</b><div class="cell-sub mono">${esc(a.management_ip || '')}</div></td>
+      <td class="small">${esc(connFailDetail(pr))}</td>
+    </tr>`;
+  }).join('');
+  const only = list.length === 1 ? list[0].asset || {} : null;
+  const needCred = only && only.cloud && only.cloud.instance_id && !only.credential_ref && !only.has_password;
+  openModal(`
+    ${modalHead(multi ? '无法体检：主机连通性异常' : '无法体检：主机连通性异常', only ? `${only.hostname || only.id} · ${only.management_ip || ''}` : `${list.length} 台主机`)}
+    <div class="modal-body">
+      <div class="banner err">${ico('xCircle')}<div><b>${multi ? `以下 ${list.length} 台主机连通性检查未通过，已取消体检：` : '连通性检查未通过，无法开始体检。'}</b></div></div>
+      <div class="tbl-wrap mt12"><table class="tbl"><thead><tr><th>主机</th><th>失败原因</th></tr></thead><tbody>${items}</tbody></table></div>
+      <div class="small muted mt12">请先确认目标主机网络可达、SSH 用户名/密码正确，并在主机管理「信任主机指纹」登记指纹；连通性恢复后再进行体检。</div>
+      ${needCred ? `<div class="banner info mt12">${ico('cloud')}<div>该主机为天翼云云主机，尚未录入 SSH 登录凭据：主机侧体检需先点击「编辑主机」补全 SSH 用户名和密码；云侧只读检查（VPC 子网、安全组入方向）可在体检页下方「天翼云云资源只读检查」查看，不受 SSH 连通性影响。</div></div>` : ''}
+    </div>
+    <div class="modal-foot">
+      ${only && can('asset.write') ? `<button class="btn" onclick="closeModal();openHostEdit('${esc(only.id || '')}')">${ico('edit')}编辑主机 / 补全凭据</button>` : ''}
+      <button class="btn primary" onclick="closeModal()">知道了</button>
+    </div>`, true);
+}
+
+async function openCheck(assetId, opts) {
+  const o = opts || {};
+  if (!o.skipProbe) {
+    const a = (S.assets || []).find((x) => x.id === assetId) || { id: assetId, hostname: assetId, management_ip: '' };
+    toast('正在检查主机连通性…');
+    const pr = await probeHostForCheck(assetId, { useCache: true });
+    if (!pr.ok) {
+      showConnFail([{ asset: a, pr }], false);
+      try { await loadAssets(); if (S.page === 'hosts') paintHostTable(); } catch (_) { /* ignore */ }
+      return;
+    }
+  }
   S.hostId = assetId;
   S.selHosts = [assetId];
   S.fromBatch = false;
@@ -1890,6 +1952,10 @@ async function doCheck() {
   if (!S.hostId) return;
   const aid = S.hostId;
   const bp = currentBpValue();
+  const _asset = (S.assets || []).find((x) => x.id === aid) || { id: aid, hostname: aid, management_ip: '' };
+  toast('正在检查主机连通性…');
+  const _pr = await probeHostForCheck(aid, { useCache: true });
+  if (!_pr.ok) { showConnFail([{ asset: _asset, pr: _pr }], false); return; }
   const btn = document.getElementById('btnCheck');
   if (btn) { btn.disabled = true; btn.innerHTML = `${ico('refresh')}体检中…`; }
   showCheckProgress('体检进行中…');
@@ -1921,6 +1987,17 @@ async function doCheck() {
 async function doBatchCheck() {
   const ids = S.selHosts.slice();
   if (!ids.length) return;
+  toast(`正在检查 ${ids.length} 台主机连通性…`);
+  const probes = await Promise.all(ids.map(async (id) => ({
+    asset: (S.assets || []).find((x) => x.id === id) || { id, hostname: id, management_ip: '' },
+    pr: await probeHostForCheck(id, { useCache: true }),
+  })));
+  const bad = probes.filter((x) => !x.pr.ok);
+  if (bad.length) {
+    showConnFail(bad.map((x) => ({ asset: x.asset, pr: x.pr })), true);
+    try { await loadAssets(); paintCheckPicks(); } catch (_) { /* ignore */ }
+    return;
+  }
   const bp = currentBpValue();
   const btn = document.getElementById('btnCheck');
   if (btn) { btn.disabled = true; btn.innerHTML = `${ico('refresh')}批量体检中（${ids.length} 台）…`; }
