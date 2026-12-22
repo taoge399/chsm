@@ -296,6 +296,14 @@ def sync_packs(force: bool = False) -> list[dict]:
         for pack in raw:
             db.set_setting(f"rules_pack_error:{pack['pack_version']}", "")
             existing = db.query_one("SELECT checksum FROM rule_packs WHERE version=?", (pack["pack_version"],))
+            # 旧版本/旧校验和留下的、已不在当前包里的快照行必须清掉，避免删减规则后接口仍返回旧规则。
+            codes = [r["code"] for r in pack["rules"]]
+            if codes:
+                marks = ",".join("?" for _ in codes)
+                db.execute(
+                    f"DELETE FROM rule_pack_rules WHERE pack_version=? AND code NOT IN ({marks})",
+                    (pack["pack_version"], *codes),
+                )
             if existing and existing["checksum"] == pack["_checksum"] and not force:
                 continue
             if not existing:

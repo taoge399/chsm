@@ -244,7 +244,7 @@ def main() -> int:
         st, res = admin.call("GET", "/api/v1/rules")
         rules_data = res.get("data") or {}
         rule_list = rules_data.get("rules") or []
-        check("规则库含 70 条标准基线规则", st == 200 and len(rule_list) == 70, len(rule_list))
+        check("规则库含 67 条标准基线规则", st == 200 and len(rule_list) == 67, len(rule_list))
         check("规则库返回 4 项标准目录（CHSM-HSB/等保/CIS/ISO）", len(rules_data.get("standards") or []) == 4, rules_data.get("standards"))
         check("规则库每条规则首项标准为 CHSM-HSB", all((r.get("standards") or [""])[0].startswith("CHSM-HSB") for r in rule_list))
         check("每条规则带标准依据", all(r.get("standards") for r in rule_list))

@@ -268,8 +268,8 @@ if new_pack:
     check("每条规则都带标准映射", all(r.get("standards") for r in rules_new))
     check("每条规则首项挂 CHSM-HSB 等级", all(r["standards"][0].startswith("chsm-hsb#L") for r in rules_new))
     l1_codes = {r["code"] for r in rules_new if "chsm-hsb#L1" in r["standards"]}
-    check("L1 基础合规 28 条且同时属于 L2",
-          len(l1_codes) == 28 and all("chsm-hsb#L2" in r["standards"]
+    check("L1 基础合规 27 条且同时属于 L2",
+          len(l1_codes) == 27 and all("chsm-hsb#L2" in r["standards"]
                                       for r in rules_new if r["code"] in l1_codes), len(l1_codes))
     check("所有规则均属于 L2，非 L1 规则只挂 L2",
           all("chsm-hsb#L2" in r["standards"] for r in rules_new)
@@ -280,7 +280,7 @@ if new_pack:
           and all(len({x.split("#")[0] for x in r["standards"]} - {"chsm-hsb"}) >= 2 for r in rules_new))
     check("ISO 27001 参考映射为控制项级",
           all(any(x.startswith("iso27001-2022#A.") for x in r["standards"]) for r in rules_new))
-    check("规则数量覆盖完整基线 70 条", len(rules_new) == 70, len(rules_new))
+    check("规则数量覆盖完整基线 67 条", len(rules_new) == 67, len(rules_new))
     check("新检查器 config_value/kernel_module 已出现",
           any(r["check"]["kind"] == "config_value" for r in rules_new)
           and any(r["check"]["kind"] == "kernel_module" for r in rules_new))
@@ -290,9 +290,10 @@ if new_pack:
            "SYSCTL-015", "SYSCTL-016", "SYSCTL-017", "SYSCTL-018"} <= new_codes,
           sorted(new_codes - {"ACCT-014", "ACCT-015", "ACCT-016", "ACCT-017", "SSH-012",
                               "SYSCTL-015", "SYSCTL-016", "SYSCTL-017", "SYSCTL-018"}))
-    check("fstab 挂载类规则均为人工、不自动修改",
-          all((r.get("remediate") or {}).get("action") is None and (r.get("remediate") or {}).get("mode") == "manual"
-              for r in rules_new if r["code"].startswith("MNT-")))
+    check("不处理也不检测 /etc/fstab（规则包无挂载类规则）",
+          not any(r["code"].startswith("MNT-") for r in rules_new)
+          and not any(r["check"]["kind"] == "mount_option" for r in rules_new)
+          and not any("fstab" in json.dumps(r, ensure_ascii=False).lower() for r in rules_new))
     _ssh12 = next(r for r in rules_new if r["code"] == "SSH-012")
     check("SSH 端口规范项不自动改端口（人工）",
           _ssh12["check"]["key"] == "Port" and _ssh12["check"]["expect"] == "51958"
@@ -367,10 +368,10 @@ check("预生产推荐 L2，测试与初始交付推荐 L1",
       bp_svc.recommend({"compat": "verified", "provider": "idc", "environment": "staging"}) == "bp-hardened-linux"
       and bp_svc.recommend({"compat": "verified", "provider": "public_cloud", "environment": "test"}) == "bp-std-linux"
       and bp_svc.recommend({"compat": "verified", "provider": "virtualization", "environment": "delivery"}) == "bp-std-linux")
-check("L2 与只读核查展开为全量 70 条，L1 为 28 条",
+check("L2 与只读核查展开为全量 67 条，L1 为 27 条",
       len(bp_svc.get("bp-hardened-linux")["rule_codes"]) == len(new_pack["rules"])
       and len(bp_svc.get("bp-check-linux")["rule_codes"]) == len(new_pack["rules"])
-      and len(bp_svc.get("bp-std-linux")["rule_codes"]) == 28)
+      and len(bp_svc.get("bp-std-linux")["rule_codes"]) == 27)
 check("兼容性未验证只推荐只读核查",
       bp_svc.recommend({"compat": "pending", "provider": "public_cloud", "environment": "production"}) == "bp-check-linux")
 from app.services import assets as assets_partial  # noqa: E402
@@ -507,21 +508,15 @@ pwq_rule = {"code": "ACCT-011", "name": "口令复杂度", "category": "account"
                       "expect": "8", "op": "ge",
                       "display": "pwquality minlen = {value}", "target_display": "pwquality minlen ≥ 8"},
             "remediate": {"action": "set_config", "value": "8", "mode": "confirm", "rollback": "auto"}}
-mnt_rule = {"code": "MNT-002", "name": "/var/tmp 挂载加固", "category": "filesystem", "category_label": "文件系统",
-            "severity": "medium",
-            "check": {"kind": "mount_option", "key": "/var/tmp", "expect": "noexec,nodev,nosuid",
-                      "display": "/var/tmp 挂载选项 {value}", "target_display": "含 noexec,nodev,nosuid"},
-            "remediate": {"action": None, "mode": "manual", "rollback": "manual"}}
 exr = FakeReadSSH({
     ("stat", "-c", "%a", "/etc/crontab"): (1, "", "stat: cannot statx '/etc/crontab': No such file or directory"),
     ("cat", "/etc/audit/auditd.conf"): (1, "", "cat: /etc/audit/auditd.conf: No such file or directory"),
     ("test", "-d", "/etc/audit"): (1, "", ""),
     ("cat", "/etc/security/pwquality.conf"): (1, "", "cat: /etc/security/pwquality.conf: No such file or directory"),
     ("test", "-d", "/etc/security"): (0, "", ""),
-    ("findmnt", "-no", "OPTIONS", "/var/tmp"): (1, "", ""),
 })
 asset_r = {"id": "AST-R", "privilege": "none"}
-read = exr.read_states(asset_r, [fp_rule, auditd_rule, pwq_rule, mnt_rule])
+read = exr.read_states(asset_r, [fp_rule, auditd_rule, pwq_rule])
 check("缺文件/未挂载不记为读取错误", read.errors == {}, str(read.errors))
 check("file_permission 缺文件返回 missing", read.values[engine.state_key(fp_rule)] == "missing", str(read.values))
 check("缺文件的权限项按不适用视为合规", engine.evaluate(fp_rule, read.values[engine.state_key(fp_rule)])["status"] == "compliant")
@@ -529,10 +524,6 @@ check("配置目录缺失返回 missing-dir", read.values[engine.state_key(audit
 check("missing-dir 按未知处理（不自动新建孤立配置）", engine.evaluate(auditd_rule, "missing-dir")["status"] == "unknown")
 check("目录存在时缺配置返回 missing", read.values[engine.state_key(pwq_rule)] == "missing", str(read.values))
 check("缺配置文件的合法项仍判不合规可修", engine.evaluate(pwq_rule, "missing")["status"] == "noncompliant")
-check("未挂载的挂载点返回 unmounted", read.values[engine.state_key(mnt_rule)] == "unmounted", str(read.values))
-check("unmounted 判不合规（人工项）", engine.evaluate(mnt_rule, "unmounted")["status"] == "noncompliant")
-check("非 1 的 findmnt 错误仍算读取失败",
-      exr._read_one(asset_r, {**mnt_rule, "check": {**mnt_rule["check"], "key": "/nope"}}, {})[0] == "unknown")
 
 print("== RHEL 系真机兼容：probe/老 systemd/rpm 虚拟提供 ==")
 
@@ -1230,6 +1221,27 @@ finally:
     _cfg2.VAR_DIR, _cfg2.DB_PATH, _cfg2.ADMIN_PASSWORD = _saved_cfg
     shutil.rmtree(_tmp_a, ignore_errors=True)
     shutil.rmtree(_tmp_b, ignore_errors=True)
+
+# 同版本规则包删减规则后，数据库快照必须同步删除旧规则（不能在体检/列表里残留）
+_saved_cfg3 = (_cfg2.VAR_DIR, _cfg2.DB_PATH)
+_tmp_c = pathlib.Path(tempfile.mkdtemp(prefix="chsm-pack-sync-"))
+try:
+    _cfg2.VAR_DIR, _cfg2.DB_PATH = _tmp_c, _tmp_c / "chsm.db"
+    _db2.close()
+    _db2.init_db()
+    _active_ver = sorted(p["pack_version"] for p in engine.load_pack_files(force=True))[-1]
+    engine.sync_packs(force=True)
+    _db2.insert("rule_pack_rules", {"pack_version": _active_ver, "code": "MNT-001",
+                                    "payload": json.dumps({"code": "MNT-001"})})
+    engine._PACK_CACHE.clear()
+    engine.sync_packs(force=False)
+    _codes = {r["code"] for r in engine.pack_rules(_active_ver)}
+    check("规则包删减规则后旧快照同步清理（无 MNT-001 残留）",
+          "MNT-001" not in _codes and len(_codes) == 67, len(_codes))
+finally:
+    _db2.close()
+    _cfg2.VAR_DIR, _cfg2.DB_PATH = _saved_cfg3
+    shutil.rmtree(_tmp_c, ignore_errors=True)
 
 print("== Python 3.11 语法兼容 ==")
 import ast  # noqa: E402

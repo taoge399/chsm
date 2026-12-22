@@ -6,7 +6,7 @@
 
 ## [按操作系统安全配置规范补齐基线 2026-12-22]
 
-按《操作系统安全配置规范》（以麒麟 V10 为例）补齐 9 条基线规则（规则包仍为 `rp-2026.12.4`，共 70 条，L1 28 条 / L2 70 条）：
+按《操作系统安全配置规范》（以麒麟 V10 为例）补齐 9 条基线规则，并随后移除 `/etc/fstab` 挂载类规则；规则包 `rp-2026.12.4` 最终为 67 条（L1 27 条 / L2 67 条）：
 
 - **弱口令防范**：新增 `ACCT-014`（`/etc/pam.d/system-auth` 的 `pam_pwquality.so`：`retry=3 minlen=8 difok=3 ucredit=-1 lcredit=-1 dcredit=-1 ocredit=-1 enforce_for_root`）、
   `ACCT-015`（`pam_tally2.so onerr=fail audit silent deny=5 unlock_time=180`），RHEL/Kylin/openEuler 适用；
@@ -16,8 +16,8 @@
 - **资源限制与内核参数**：新增 `ACCT-017`（`limits.conf` nofile/nproc）、`SYSCTL-015/016`（`kernel.msgmax/msgmnb=65536`）、
   `SYSCTL-017/018`（`net.ipv6.conf.all/default.disable_ipv6=1`，confirm 模式）；新增 4 个 sysctl 目标值均为 L2。
 - **SSH 端口规范**：新增 `SSH-012`（`Port 51958`，L2，**manual**）。平台不自动改 SSH 端口：改端口涉及防火墙放行、SELinux 端口标签与平台接入端口，自动执行失败会失联；规则说明中给出人工步骤。
-- **`/etc/fstab` 不自动处理**：`MNT-001` 改为无动作 manual（与 `MNT-002/003` 一致），三条挂载规则均只检测、不自动改 fstab。
-- 蓝图版本升至 4.1.0；单测 226 项、端到端 102 项全部通过。
+- **`/etc/fstab` 不处理也不检测**：原 `MNT-001~003` 三条挂载规则已从规则包与蓝图移除，执行器删除 `mount_option`/`findmnt` 读取及快照中的 `/etc/fstab`，体检不再读取、判定或提示 fstab，也不会生成挂载类修复计划。
+- 蓝图版本升至 4.2.0；单测 223 项、端到端 102 项全部通过。
 
 ## [修复 SSH 加固断连与体检进度 2026-12-22]
 

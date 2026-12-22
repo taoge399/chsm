@@ -6,7 +6,7 @@
 ## 1. 来源声明（先读这一段）
 
 - **主标准是本平台自研的 `CHSM-HSB`（CHSM Host Security Baseline，CHSM 主机安全基线）v1.0**：
-  由本平台定义控制域、等级与阈值，并随规则包版本化演进。规则包 `rp-2026.12.4`（70 条规则）
+  由本平台定义控制域、等级与阈值，并随规则包版本化演进。规则包 `rp-2026.12.4`（67 条规则）
   按 `CHSM-HSB` 的检查域抽象重写，统一使用平台可执行的检查器/动作，不写 Shell 字符串。
 - **对外挂三类公开行业标准作为「外部坐标」**（均为人工对照的近似映射）：
   - **等保 2.0 三级**：《信息安全技术 网络安全等级保护基本要求》GB/T 22239-2019 安全计算环境（条款级）
@@ -32,9 +32,9 @@
 
 | 等级 | 规则数 | 定位 | 对应蓝图 |
 |---|---|---|---|
-| **CHSM-HSB L1 · 基础合规级** | 28 条（L2 的子集） | 新机交付、测试与初始交付环境的最小安全底线 | `bp-std-linux` |
-| **CHSM-HSB L2 · 生产加固级** | 70 条（全量） | 生产与预生产主机的完整加固基线 | `bp-hardened-linux` |
-| 只读核查（执行模式，不单列等级） | 70 条 | 只采集、只判定，不写入任何配置 | `bp-check-linux` |
+| **CHSM-HSB L1 · 基础合规级** | 27 条（L2 的子集） | 新机交付、测试与初始交付环境的最小安全底线 | `bp-std-linux` |
+| **CHSM-HSB L2 · 生产加固级** | 67 条（全量） | 生产与预生产主机的完整加固基线 | `bp-hardened-linux` |
+| 只读核查（执行模式，不单列等级） | 67 条 | 只采集、只判定，不写入任何配置 | `bp-check-linux` |
 
 | 控制域（自研编号沿用中性规则代码） | 条数 | 规则编号 | L1 包含 |
 |---|---|---|---|
@@ -46,7 +46,7 @@
 | 系统服务 | 5 | SVC-001~005 | 001/002/003 |
 | 网络安全（防火墙与强制访问控制） | 4 | FW-001~004 | 001/002 |
 | 日志与审计 | 6 | LOG-001~006 | 001 |
-| 文件系统与内核模块 | 4 | MNT-001~003、MOD-001 | 001 |
+| 文件系统与内核模块 | 1 | MOD-001 | 0 条 |
 | 软件管理 | 1 | PKG-001 | 001 |
 | 系统补丁 | 1 | KERN-001 | 001 |
 
@@ -59,9 +59,9 @@
 | 8.1.4.1 | 身份鉴别 | 账户唯一性、空口令、口令生命周期/复杂度/长度、哈希算法、SSH 认证方式、时间同步 |
 | 8.1.4.2 | 访问控制 | 关键文件权限（passwd/shadow/group/gshadow/crontab）、root 远程登录限制、SELinux/AppArmor |
 | 8.1.4.3 | 安全审计 | auditd/rsyslog、审计文件容量、cron 权限、日志级别、伪造源地址记录 |
-| 8.1.4.4 | 入侵防范 | 内核网络参数、服务最小化、防火墙、SSH 防暴力破解、挂载加固、无用模块、内核补丁 |
+| 8.1.4.4 | 入侵防范 | 内核网络参数、服务最小化、防火墙、SSH 防暴力破解、无用模块、内核补丁 |
 
-CIS Linux 章节对照：`#1` 初始设置（时区、基础工具、挂载、强制访问控制）· `#2` 服务（冗余服务停用）·
+CIS Linux 章节对照：`#1` 初始设置（时区、基础工具、强制访问控制）· `#2` 服务（冗余服务停用）·
 `#3` 网络配置（内核网络参数与主机防火墙）· `#4` 日志与审计（auditd/rsyslog/journald）·
 `#5` 访问认证与授权（账户口令策略、SSH 加固、关键文件权限）。
 
@@ -72,13 +72,13 @@ A.8.17 时钟同步、A.8.20 网络安全、A.8.24 密码技术使用。具体�
 > 以上章节/条款/控制项归属均为**人工对照的近似映射**，用于报告展示与合规沟通，不构成测评或认证结论；
 > 正式测评由测评机构依据当前标准文本判定。
 
-## 3. 规则总览（70 条）
+## 3. 规则总览（67 条）
 
-规则包 `rp-2026.12.4`（`released_at: 2026-12-21`）：70 条规则，覆盖 10 个检查类别、14 种检查器。
+规则包 `rp-2026.12.4`（`released_at: 2026-12-21`）：67 条规则，覆盖 10 个检查类别、13 种检查器。
 
 > 2026-12-22 增补：按《操作系统安全配置规范》（以麒麟 V10 为例）补齐 PAM 口令复杂度/登录失败锁定、
 > 命令历史记录审计增强、系统资源限制（nofile/nproc）、消息队列参数、IPv6 禁用、SSH 端口规范（51958）共 9 条规则；
-> `/etc/fstab` 相关规则（MNT-001~003）保持**只检测、不自动修改**。
+> **`/etc/fstab` 不处理也不检测**：原 `MNT-001~003`（/tmp、/var/tmp、/dev/shm 挂载选项）已从规则包移除，体检不读取 fstab、不调用 findmnt，也不生成任何挂载类计划或变更。
 
 | 类别 | 条数 | 规则编号段 |
 |---|---|---|
@@ -89,11 +89,11 @@ A.8.17 时钟同步、A.8.20 网络安全、A.8.24 密码技术使用。具体�
 | 系统服务 | 5 | SVC-001~005 |
 | 网络安全 | 4 | FW-001~004 |
 | 日志审计 | 6 | LOG-001~006 |
-| 文件系统 | 4 | MNT-001~003、MOD-001 |
+| 文件系统 | 1 | MOD-001 |
 | 软件管理 | 1 | PKG-001 |
 | 系统补丁 | 1 | KERN-001 |
 
-执行模式分布：`auto` 32 · `confirm` 24 · `manual` 8 · `check`（只检查）5 · `forbidden`（只检查、
+执行模式分布：`auto` 32 · `confirm` 24 · `manual` 5 · `check`（只检查）5 · `forbidden`（只检查、
 禁止自动修复）1。
 
 ### 3.1 账户与口令（等保 8.1.4.1 / 8.1.4.2，CIS 5）
@@ -190,9 +190,6 @@ SYSCTL-001~016 为 `set_sysctl`（auto），SYSCTL-017/018（禁用 IPv6）为 `
 | LOG-004 | `journald.conf` `Storage=persistent` | low | 无（manual） |
 | LOG-005 | `/etc/crontab` 权限 ≤600 | medium | `set_file_mode`（confirm） |
 | LOG-006 | `/etc/cron.d` 权限 ≤700 | medium | `set_file_mode`（confirm） |
-| MNT-001 | `/tmp` 挂载含 `noexec,nodev,nosuid` | medium | 无（manual，平台不自动修改 `/etc/fstab`） |
-| MNT-002 | `/var/tmp` 同上 | medium | 无（manual） |
-| MNT-003 | `/dev/shm` 同上 | medium | 无（manual） |
 | MOD-001 | 未加载 `cramfs,freevxfs,jffs2,hfs,hfsplus,udf` | low | `kernel_module` / `disable_module`（confirm） |
 | PKG-001 | 基础工具 `curl,vim,chrony` 已安装 | low | `install_packages`（auto） |
 | KERN-001 | 内核为最新安全版本 | high | `advisory`（forbidden，只提示不自动升级） |
@@ -201,8 +198,8 @@ SYSCTL-001~016 为 `set_sysctl`（auto），SYSCTL-017/018（禁用 IPv6）为 `
 
 | 蓝图 | 对应等级 | 说明 | 对齐标准 |
 |---|---|---|---|
-| `bp-std-linux` | CHSM-HSB L1 | 新机交付默认：28 条基础项 | CHSM-HSB L1、等保三级、CIS、ISO 27001 |
-| `bp-hardened-linux` | CHSM-HSB L2 | 生产加固：继承 L1 并补齐至全量 70 条 | CHSM-HSB L1/L2、等保三级、CIS、ISO 27001 |
+| `bp-std-linux` | CHSM-HSB L1 | 新机交付默认：27 条基础项 | CHSM-HSB L1、等保三级、CIS、ISO 27001 |
+| `bp-hardened-linux` | CHSM-HSB L2 | 生产加固：继承 L1 并补齐至全量 67 条 | CHSM-HSB L1/L2、等保三级、CIS、ISO 27001 |
 | `bp-check-linux` | 只读核查 | 全量检查，不写入任何配置 | 同 `bp-hardened-linux` |
 
 蓝图推荐只由**兼容性与环境**决定，不再依赖部署形态或任何厂商画像：
@@ -240,8 +237,8 @@ SYSCTL-001~016 为 `set_sysctl`（auto），SYSCTL-017/018（禁用 IPv6）为 `
 
 ## 7. 验证状态与已知边界
 
-- 规则包解析、70 条规则的**检查器评估与仿真执行**、蓝图展开与推荐、自研/行业标准映射、阈值边界由
-  `tests/test_units.py`（226 项）与 `tests/api_flow.py`（102 项）覆盖，全部通过。
+- 规则包解析、67 条规则的**检查器评估与仿真执行**、蓝图展开与推荐、自研/行业标准映射、阈值边界由
+  `tests/test_units.py`（223 项）与 `tests/api_flow.py`（102 项）覆盖，全部通过。
 - **真机复核（Ubuntu 26.04.1，SSH 通道，普通账号 + `sudo -n`）**：`config_value`、`kernel_module`
   读取与 `set_config`（改写 `/etc/login.defs` 并保留原 Tab 分隔符、新建 `/etc/security/pwquality.conf`、
   回读校验）已实测通过；`bp-std-linux` 全部 6 项可自动/确认项一键修复 12.4s 成功、复验 5.8s
@@ -271,7 +268,7 @@ SYSCTL-001~016 为 `set_sysctl`（auto），SYSCTL-017/018（禁用 IPv6）为 `
   `ACCT-016`（`/root/.bashrc` 补 `HISTTIMEFORMAT`）、`ACCT-017`（`limits.conf` 补 6 行）、`SYSCTL-015/016`
   （`kernel.msgmax/msgmnb=65536`）、`SYSCTL-017/018`（禁用 IPv6）实测检出并由计划修复（6 项全部成功、复验
   `still_bad=0`，`/etc/sysctl.d/99-chsm.conf` 持久化正确）；`SSH-012` 正确检出端口 22 并标为人工处理（未改动 sshd 端口，
-  管理通道保持可用）；`MNT-001~003` 均只检测、未修改 `/etc/fstab`。`ACCT-014/015` 仅适用于 RHEL/Kylin/openEuler
+  管理通道保持可用）。其后按用户要求将原 `MNT-001~003` 彻底移出规则包（`/etc/fstab` 不处理也不检测）。`ACCT-014/015` 仅适用于 RHEL/Kylin/openEuler
   （`/etc/pam.d/system-auth`），由 `FakePamSSH` 单测覆盖读取、替换参数保留原前缀、模块缺失拒绝写入；因当前无麒麟 V10 真机可达，
   尚未在麒麟真机实测这两条规则。
 - **`disable_module`（写 `/etc/modprobe.d/chsm-disable.conf` 并 `modprobe -r`）尚未真机触发**：

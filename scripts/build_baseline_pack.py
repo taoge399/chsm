@@ -61,7 +61,7 @@ STD_CODES = [
     "SYSCTL-001", "SYSCTL-009", "SYSCTL-010",
     "SVC-001", "SVC-002", "SVC-003",
     "FW-001", "FW-002",
-    "LOG-001", "PKG-001", "MNT-001", "KERN-001",
+    "LOG-001", "PKG-001", "KERN-001",
 ]
 
 # ISO/IEC 27001:2022 Annex A 控制项参考映射（按控制域归类，非认证结论）
@@ -90,7 +90,6 @@ ISO_MAP = {
     "FW-001": ["A.8.20"], "FW-002": ["A.8.20"], "FW-003": ["A.8.9"], "FW-004": ["A.8.9"],
     "LOG-001": ["A.8.15"], "LOG-002": ["A.8.15"], "LOG-003": ["A.8.15"],
     "LOG-004": ["A.8.15"], "LOG-005": ["A.8.15"], "LOG-006": ["A.8.15"],
-    "MNT-001": ["A.8.9"], "MNT-002": ["A.8.9"], "MNT-003": ["A.8.9"],
     "MOD-001": ["A.8.9"], "PKG-001": ["A.8.9"], "KERN-001": ["A.8.8"],
 }
 
@@ -596,33 +595,6 @@ RULES += [
 # ============================================================ 文件系统与模块
 
 RULES += [
-    rule("MNT-001", "/tmp 挂载加固", "filesystem", "文件系统", "medium", ALL,
-         "可执行位的临时目录常被用于投放提权载荷。",
-         {"kind": "mount_option", "key": "/tmp", "expect": "noexec,nodev,nosuid",
-          "display": "/tmp 挂载选项 {value}", "target_display": "含 noexec,nodev,nosuid"},
-         manual("平台不自动修改 /etc/fstab（影响面过大），此项仅检测并提示：如需加固，请在维护窗口人工调整 "
-                "fstab 挂载选项（noexec,nodev,nosuid）并重新挂载 /tmp，确认依赖 /tmp 执行的程序不受影响。",
-                rollback="manual", restart=True),
-         {"good": "rw,nosuid,nodev,noexec,relatime", "bad": ["rw,relatime", "rw,nosuid,nodev,relatime"], "weight": 48},
-         refs("8.1.4.4", "1")),
-    rule("MNT-002", "/var/tmp 挂载加固", "filesystem", "文件系统", "medium", ALL,
-         "/var/tmp 同样应禁止执行设备文件与 setuid。",
-         {"kind": "mount_option", "key": "/var/tmp", "expect": "noexec,nodev,nosuid",
-          "display": "/var/tmp 挂载选项 {value}", "target_display": "含 noexec,nodev,nosuid"},
-         manual("平台不自动修改 /etc/fstab（影响面过大），此项仅检测并提示：未单独挂载 /var/tmp 时需人工"
-                "改为 bind 挂载到 /tmp 或在 fstab 配置独立分区，需维护窗口处理。",
-                rollback="manual", restart=True),
-         {"good": "rw,nosuid,nodev,noexec,relatime", "bad": ["rw,relatime", "unmounted"], "weight": 34},
-         refs("8.1.4.2", "1")),
-    rule("MNT-003", "/dev/shm 挂载加固", "filesystem", "文件系统", "medium", ALL,
-         "共享内存可被写入并执行恶意载荷，应禁止执行设备文件与 setuid。",
-         {"kind": "mount_option", "key": "/dev/shm", "expect": "noexec,nodev,nosuid",
-          "display": "/dev/shm 挂载选项 {value}", "target_display": "含 noexec,nodev,nosuid"},
-         manual("平台不自动修改 /etc/fstab（影响面过大），此项仅检测并提示：如需加固，请人工在 fstab 中为 "
-                "/dev/shm 配置 noexec,nodev,nosuid 并重新挂载。",
-                rollback="manual", restart=True),
-         {"good": "rw,nosuid,nodev,noexec", "bad": ["rw,nosuid,nodev", "rw,relatime"], "weight": 34},
-         refs("8.1.4.2", "1")),
     rule("MOD-001", "禁用无用文件系统模块", "filesystem", "文件系统", "low", ALL,
          "cramfs/freevxfs/jffs2/hfs/hfsplus/udf 等模块在服务器上几乎不用，加载面越小越安全。",
          {"kind": "kernel_module", "key": "cramfs,freevxfs,jffs2,hfs,hfsplus,udf", "expect": "absent",
@@ -691,10 +663,10 @@ def main() -> None:
     write_json(BP_DIR / "bp-std-linux.json", {
         "blueprint_id": "bp-std-linux",
         "name": "CHSM-HSB L1 · 基础合规（Linux）",
-        "version": "4.1.0",
+        "version": "4.2.0",
         "tier": "standard",
         "summary": "新机交付默认蓝图：对应 CHSM-HSB L1 基础合规级 %d 条规则，覆盖时间同步、账户与口令基础（含 PAM 复杂度/锁定）、"
-                   "历史命令审计、SSH 基础加固、内核网络参数、服务最小化、防火墙、审计服务、基础工具、/tmp 挂载与内核补丁提示。"
+                   "历史命令审计、SSH 基础加固、内核网络参数、服务最小化、防火墙、审计服务、基础工具与内核补丁提示。"
                    % len(STD_CODES),
         "applies_to": ALL,
         "rules_pack": PACK_VERSION,
@@ -702,18 +674,17 @@ def main() -> None:
         "check_only": False,
         "rule_codes": STD_CODES,
         "overrides": {
-            "MNT-001": {"mode": "manual"},
             "KERN-001": {"mode": "forbidden"},
         },
     })
     write_json(BP_DIR / "bp-hardened-linux.json", {
         "blueprint_id": "bp-hardened-linux",
         "name": "CHSM-HSB L2 · 生产加固（Linux）",
-        "version": "4.1.0",
+        "version": "4.2.0",
         "tier": "hardened",
         "summary": "生产环境推荐：在 L1 基础上补齐至 CHSM-HSB L2 生产加固级全量 %d 条规则，覆盖口令生命周期/复杂度/哈希算法、"
                    "SSH 全量加固与端口规范、全部内核/消息队列/IPv6 参数、资源限制、SELinux/AppArmor、日志容量与 cron 权限、"
-                   "临时目录加固与无用模块禁用。" % len(RULES),
+                   "无用模块禁用等（/etc/fstab 挂载类规则不检测、不处理）。" % len(RULES),
         "applies_to": ALL,
         "rules_pack": PACK_VERSION,
         "aligned_standards": ALIGNED_FULL,
@@ -722,14 +693,13 @@ def main() -> None:
         "overrides": {
             "SSH-002": {"mode": "confirm"},
             "FW-001": {"mode": "confirm"},
-            "MNT-001": {"mode": "manual"},
             "KERN-001": {"mode": "forbidden"},
         },
     })
     write_json(BP_DIR / "bp-check-linux.json", {
         "blueprint_id": "bp-check-linux",
         "name": "只读核查 · 全量基线检查（Linux）",
-        "version": "4.1.0",
+        "version": "4.2.0",
         "tier": "check",
         "summary": "只采集、只判定，不写入任何配置。覆盖 CHSM-HSB L2 全量规则（含人工项与禁止自动项），"
                    "适用于兼容性未验证的主机、生产变更前评估与出报告。",

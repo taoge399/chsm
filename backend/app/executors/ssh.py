@@ -1259,15 +1259,6 @@ class SSHExecutor(Executor):
                     return "not-installed", ""
             return state, ""
 
-        if kind == "mount_option":
-            code, out, err = self._run(asset, ["findmnt", "-no", "OPTIONS", key], timeout=15)
-            if code != 0:
-                if code == 1:
-                    # findmnt 返回 1 = 该挂载点不存在（如未单独挂载的 /var/tmp），是确定状态
-                    return "unmounted", ""
-                return "unknown", self._fail_reason(code, err)
-            return out.strip(), ""
-
         if kind == "timezone":
             if not self._has_systemd(asset, cache):
                 code, out, _ = self._run(asset, ["cat", "/etc/sysconfig/clock"], timeout=10)
@@ -1318,7 +1309,7 @@ class SSHExecutor(Executor):
 
     def snapshot(self, asset: dict) -> dict:
         snap = {"asset_id": asset["id"], "at": db.utcnow(), "files": {}}
-        for path in (SSHD_CONFIG, SYSCTL_PERSIST, "/etc/fstab"):
+        for path in (SSHD_CONFIG, SYSCTL_PERSIST):
             code, out, _ = self._run(asset, ["cat", path], timeout=15)
             snap["files"][path] = out if code == 0 else None
         return snap
