@@ -7,7 +7,8 @@ const S = {
   ver: null, dash: null,
   hostId: null, state: null, task: null, poll: null, checkTab: 'all', bpId: '',
   selHosts: [], batch: null, batchView: 'single', fromBatch: false, batchSel: [],
-  scripts: [], scriptRuns: [], scriptRun: null, scriptPoll: null, scriptHostSel: [], scriptRunScriptId: null,
+  scripts: [], scriptRuns: [], scriptRun: null, scriptPoll: null, scriptPollGen: 0, scriptPollKick: null,
+  scriptHostSel: [], scriptRunScriptId: null,
   vuln: null, vulnDb: null, vulnSel: [], vulnInit: false, vulnHistory: [], vulnBusy: false, vulnSyncPoll: null,
   report: null, hostQ: '', hostEnv: 'all', confirmCb: null,
 };
@@ -242,6 +243,11 @@ window.addEventListener('hashchange', () => {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeModal();
 });
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) kickScriptPoll();
+});
+window.addEventListener('focus', () => kickScriptPoll());
 
 /* ---------------- 外壳 ---------------- */
 
@@ -2314,27 +2320,75 @@ function scriptStatusMeta(st) {
 }
 
 function stopScriptPoll() {
-  if (S.scriptPoll) { clearInterval(S.scriptPoll); S.scriptPoll = null; }
+  S.scriptPollGen = (S.scriptPollGen || 0) + 1;
+  if (S.scriptPoll) { clearTimeout(S.scriptPoll); S.scriptPoll = null; }
+  S.scriptPollKick = null;
+  S.scriptPollFails = 0;
 }
 
+// 脚本执行记录轮询：用 setTimeout 串联避免请求重叠；瞬时网络/接口错误不再终止轮询（自动重试），
+// 同时刷新执行记录列表，页面刷新/切回前台后会立即拉一次最新状态，避免停在「执行中」。
 function startScriptPoll(runId) {
   stopScriptPoll();
-  S.scriptPoll = setInterval(async () => {
-    if (S.page !== 'scripts') { stopScriptPoll(); return; }
+  if (S.page !== 'scripts') return;
+  const gen = S.scriptPollGen;
+  let target = runId || null;
+  let inFlight = false;
+  let fails = 0;
+  const tick = async () => {
+    if (gen !== S.scriptPollGen || S.page !== 'scripts') return;
+    if (inFlight) { S.scriptPoll = setTimeout(tick, 300); return; }
+    inFlight = true;
+    let delay = 1000;
+    let hasRunning = true;
     try {
-      const r = await api('GET', `/api/v1/script-runs/${runId}`);
-      if (!S.scriptRun || S.scriptRun.id !== runId) return;
-      S.scriptRun = r;
-      paintScriptRun();
-      if (r.status !== 'running') {
-        stopScriptPoll();
-        const st = scriptStatusMeta(r.status);
-        toast('脚本执行结束：' + st.label, r.status === 'failed');
-        await loadScriptRunList();
-        if (S.page === 'scripts') { paintScriptRunHistory(); paintScriptRun(); }
+      if (target) {
+        const r = await api('GET', `/api/v1/script-runs/${target}`);
+        if (gen !== S.scriptPollGen) return;
+        if (S.scriptRun && S.scriptRun.id === target) {
+          const prev = S.scriptRun.status;
+          S.scriptRun = r;
+          if (S.page === 'scripts') paintScriptRun();
+          if (prev === 'running' && r.status !== 'running') {
+            const st = scriptStatusMeta(r.status);
+            toast('脚本执行结束：' + st.label, r.status === 'failed' || r.status === 'partial');
+          }
+        }
       }
-    } catch (e) { stopScriptPoll(); showErr(e); }
-  }, 900);
+      await loadScriptRunList();
+      if (gen !== S.scriptPollGen) return;
+      if (S.page === 'scripts') paintScriptRunHistory();
+      fails = 0;
+      const curRun = (S.scriptRun && S.scriptRun.status === 'running') ? S.scriptRun.id : null;
+      const listRun = (S.scriptRuns || []).find((x) => x.status === 'running');
+      target = curRun || (listRun ? listRun.id : null);
+      hasRunning = !!target;
+    } catch (e) {
+      // 瞬时失败（网络抖动、服务重启等）不停止：每 2 秒重试，连续失败 3 次提示一次
+      fails += 1;
+      if (fails === 3) showErr(e);
+      delay = 2000;
+      hasRunning = true;
+    } finally {
+      inFlight = false;
+    }
+    if (gen !== S.scriptPollGen || S.page !== 'scripts') return;
+    if (!hasRunning) { stopScriptPoll(); return; }
+    S.scriptPoll = setTimeout(tick, delay);
+  };
+  S.scriptPollKick = () => {
+    if (gen !== S.scriptPollGen) return;
+    clearTimeout(S.scriptPoll);
+    S.scriptPoll = setTimeout(tick, 30);
+  };
+  S.scriptPoll = setTimeout(tick, runId ? 900 : 30);
+}
+
+// 页面切换到前台/重新获得焦点时立即拉一次脚本执行状态（后台标签定时器会被浏览器节流）
+function kickScriptPoll() {
+  if (S.page === 'scripts' && S.scriptPoll && S.scriptPollKick) {
+    try { S.scriptPollKick(); } catch (_) { /* ignore */ }
+  }
 }
 
 async function loadScriptRunList() {
@@ -2388,7 +2442,9 @@ async function renderScripts() {
   paintScriptRunForm();
   paintScriptRun();
   paintScriptRunHistory();
+  const runningRow = (S.scriptRuns || []).find((r) => r.status === 'running');
   if (S.scriptRun && S.scriptRun.status === 'running') startScriptPoll(S.scriptRun.id);
+  else if (runningRow) startScriptPoll(runningRow.id);
 }
 
 function paintScriptList() {
@@ -2543,7 +2599,10 @@ async function openScriptRun(id) {
     if (S.page === 'scripts') {
       paintScriptRun();
       paintScriptRunHistory();
-      if (S.scriptRun.status === 'running') startScriptPoll(id); else stopScriptPoll();
+      const runningRow = (S.scriptRuns || []).find((r) => r.status === 'running');
+      if (S.scriptRun.status === 'running') startScriptPoll(id);
+      else if (runningRow) startScriptPoll(runningRow.id);
+      else stopScriptPoll();
       const panel = document.getElementById('scriptRunPanel');
       if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
