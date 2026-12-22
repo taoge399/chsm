@@ -10,8 +10,10 @@
 - **主机管理关联天翼云云主机（只读 OpenAPI）**：新增 `backend/app/services/ctyun.py`，实现天翼云 EOP 签名与只读查询
   （`list-instances`、`vpc/list`、`vpc/list-subnet`、`vpc/query-security-groups`，内置 48 个资源池）；
   数据库迁移 v9 为 `assets` 增加 `cloud_provider / cloud_region_id / cloud_instance_id / cloud_vpc_id / cloud_subnet_ids / cloud_security_groups` 等关联字段。
-  主机管理新增「识别天翼云主机」与单机「关联云主机」：遍历所选资源池按管理 IP / 业务 IP 自动匹配云主机私网/公网 IP，
-  也可从实例列表手动关联；关联仅影响平台记录，不修改云资源。
+  主机管理新增「识别天翼云主机」与单机「关联云主机」：遍历所选资源池按实例 ID / 管理 IP / 业务 IP 自动匹配云主机，
+  未匹配到已有资产的云主机自动导入主机列表（公网 IP 作管理 IP、私网 IP 作业务 IP，环境「初始交付」、兼容性待验证，
+  标记「云主机」，重复识别按实例 ID 关联不重复导入；管理 IP 被占用时跳过并说明原因）；
+  也可从实例列表手动关联；关联与导入仅影响平台记录，不修改云资源。
 - **只读 AK/SK 配置**：系统设置新增「天翼云只读凭据（AK/SK）」卡片，AK/SK 经 `core.vault` 加密保存于 settings，
   接口只返回 AK 掩码与配置状态，不返回 SK 明文、不写入审计明文；支持测试连通性（48/48 个资源池可访问）与自定义资源池范围。
 - **云侧基线规则 `CLOUD-001` / `CLOUD-002`（只读 check 模式，L1/L2）**：

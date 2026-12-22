@@ -491,14 +491,21 @@ def _cloud_columns(inst: dict, match_note: str = "") -> dict:
     }
 
 
-def _refresh_asset_cloud_columns(asset_id: str, inst: dict) -> None:
+def _refresh_asset_cloud_columns(asset_id: str, inst: dict, vpc_cache: dict | None = None) -> None:
     data = _cloud_columns(inst)
     if not data.get("cloud_vpc_cidr"):
         # 尝试补齐 VPC CIDR（失败不影响绑定）
         try:
             ak, sk = _stored_credentials()
-            if ak and sk and data.get("cloud_region_id"):
-                for vpc in list_vpcs(ak, sk, data["cloud_region_id"]):
+            rid = data.get("cloud_region_id")
+            if ak and sk and rid:
+                if vpc_cache is not None and rid in vpc_cache:
+                    vpcs = vpc_cache[rid]
+                else:
+                    vpcs = list_vpcs(ak, sk, rid)
+                    if vpc_cache is not None:
+                        vpc_cache[rid] = vpcs
+                for vpc in vpcs:
                     if vpc.get("vpcID") == data.get("cloud_vpc_id"):
                         data["cloud_vpc_cidr"] = vpc.get("CIDR") or ""
                         data["cloud_vpc_name"] = data["cloud_vpc_name"] or vpc.get("name") or ""
@@ -509,6 +516,82 @@ def _refresh_asset_cloud_columns(asset_id: str, inst: dict) -> None:
     db.update("assets", "id", asset_id, data)
 
 
+def _pick_management_ip(inst: dict) -> str:
+    """选择主机管理 IP：优先公网 IP（平台可直连），否则私网 IP。"""
+    for ip in inst.get("ips") or []:
+        try:
+            addr = ipaddress.ip_address(str(ip).strip())
+        except ValueError:
+            continue
+        if addr.version == 4 and not (addr.is_private or addr.is_loopback or addr.is_link_local
+                                      or addr.is_reserved or addr.is_multicast or addr.is_unspecified):
+            return str(addr)
+    priv = str(inst.get("private_ip") or "").strip()
+    if priv:
+        try:
+            return str(ipaddress.ip_address(priv))
+        except ValueError:
+            pass
+    for ip in inst.get("ips") or []:
+        try:
+            return str(ipaddress.ip_address(str(ip).strip()))
+        except ValueError:
+            continue
+    return ""
+
+
+def _import_cloud_instance(inst: dict, actor: str = "system") -> tuple[str | None, str]:
+    """把未匹配到已有资产的云主机自动导入主机列表（只读识别，不改动云上资源）。
+
+    返回 (asset_id, 跳过原因)；IP 冲突或无可用 IP 时跳过。
+    """
+    mgmt = _pick_management_ip(inst)
+    if not mgmt:
+        return None, "云主机实例没有可用 IP，未导入"
+    takeover = db.query_one("SELECT id, hostname FROM assets WHERE management_ip=? AND deleted_at IS NULL", (mgmt,))
+    if takeover:
+        return None, f"管理 IP {mgmt} 已被主机 {takeover['hostname']}（{takeover['id']}）占用，未自动导入"
+    now = db.utcnow()
+    asset_id = db.next_id("AST")
+    inst_name = str(inst.get("instance_name") or inst.get("display_name") or inst.get("instance_id") or "").strip()
+    priv = str(inst.get("private_ip") or "").strip()
+    data = {
+        "id": asset_id,
+        "hostname": (inst_name or mgmt)[:120],
+        "management_ip": mgmt,
+        "business_ip": priv if priv and priv != mgmt else None,
+        "provider": "other",
+        "environment": "delivery",
+        "os_family": "other",
+        "os_name": "未知",
+        "os_version": "待探测",
+        "arch": "",
+        "access_type": "ssh",
+        "credential_ref": None,
+        "ssh_password": None,
+        "sudo_mode": "",
+        "privilege": "none",
+        "ssh_port": 22,
+        "status": "unknown",
+        "compat": "pending",
+        "lifecycle": "supported",
+        "business": None,
+        "owner": None,
+        "sim_profile": "typical",
+        "tags": ["云主机"],
+        "note": "由天翼云只读 OpenAPI 自动识别导入；尚未录入 SSH 登录凭据，云侧基线检查（VPC/安全组）可直接执行，主机侧检查需补全登录凭据。",
+        "created_at": now,
+        "updated_at": now,
+    }
+    data.update(_cloud_columns(inst))
+    db.insert("assets", data)
+    audit.audit(actor, "cloud.ctyun_import_asset", asset_id, detail={
+        "instance_id": inst.get("instance_id") or "", "region_id": inst.get("region_id") or "",
+        "management_ip": mgmt, "vpc_id": inst.get("vpc_id") or "",
+    })
+    return asset_id, ""
+
+
 def _raw_asset(asset_id: str) -> dict:
     row = db.query_one("SELECT * FROM assets WHERE id=? AND deleted_at IS NULL", (asset_id,))
     if not row:
@@ -517,39 +600,73 @@ def _raw_asset(asset_id: str) -> dict:
 
 
 def sync_hosts(actor: str, payload: dict | None = None, region_ids: list[str] | None = None) -> dict:
-    """识别云主机并按 IP 自动关联：拉取所选资源池的实例，与资产表逐台匹配。"""
+    """识别云主机：与已有资产按实例 ID / IP 自动关联，未匹配的云主机自动导入主机列表。
+
+    只读调用 OpenAPI，不改动云上资源。payload.import_unmatched=false 时仅匹配、不导入。
+    """
     payload = payload or {}
     fetched = fetch_instances(region_ids=region_ids)
     instances = fetched["instances"]
     matched: list[dict] = []
+    imported: list[dict] = []
+    skipped: list[dict] = []
     unmatched = 0
+    used: set[str] = set()
+    vpc_cache: dict = {}
     for row in db.query("SELECT * FROM assets WHERE deleted_at IS NULL ORDER BY hostname"):
         inst, note = _match_instance(row, instances)
-        if not inst:
+        if not inst or inst["instance_id"] in used:
             unmatched += 1
             continue
-        _refresh_asset_cloud_columns(row["id"], inst)
+        used.add(inst["instance_id"])
+        _refresh_asset_cloud_columns(row["id"], inst, vpc_cache)
         matched.append({
             "asset_id": row["id"], "hostname": row["hostname"], "management_ip": row["management_ip"],
             "instance_id": inst["instance_id"], "instance_name": inst["instance_name"],
             "region_id": inst["region_id"], "region_name": inst["region_name"],
             "vpc_id": inst["vpc_id"], "vpc_name": inst["vpc_name"],
-            "match": note,
+            "match": note, "created": False,
         })
-    if matched:
+    want_import = payload.get("import_unmatched", True) is not False
+    if want_import:
+        seen: set[str] = set()
+        for inst in instances:
+            iid = inst.get("instance_id") or ""
+            if not iid or iid in used or iid in seen:
+                continue
+            seen.add(iid)
+            asset_id, reason = _import_cloud_instance(inst, actor)
+            if not asset_id:
+                skipped.append({"instance_id": iid, "instance_name": inst.get("instance_name") or "",
+                                "region_name": inst.get("region_name") or "", "reason": reason})
+                continue
+            _refresh_asset_cloud_columns(asset_id, inst, vpc_cache)
+            mgmt = _pick_management_ip(inst)
+            imported.append({
+                "asset_id": asset_id, "hostname": inst.get("instance_name") or inst.get("instance_id") or "",
+                "management_ip": mgmt, "instance_id": iid, "instance_name": inst.get("instance_name") or "",
+                "region_id": inst.get("region_id") or "", "region_name": inst.get("region_name") or "",
+                "vpc_id": inst.get("vpc_id") or "", "vpc_name": inst.get("vpc_name") or "",
+                "match": "新增导入主机列表", "created": True,
+            })
+    added = matched + imported
+    if added:
         from . import assets as assets_svc  # 延迟导入避免循环依赖
 
-        for item in matched:
+        for item in added:
             item["asset"] = assets_svc.get_asset(item["asset_id"])
     audit.audit(actor, "cloud.ctyun_sync_hosts", "assets", result="success",
                 detail={"regions": fetched["region_count"], "instances": len(instances), "matched": len(matched),
-                        "errors": len(fetched["errors"])})
+                        "imported": len(imported), "skipped": len(skipped), "errors": len(fetched["errors"])})
     return {
         "instance_count": len(instances),
         "region_count": fetched["region_count"],
         "matched_count": len(matched),
         "unmatched_count": unmatched,
+        "imported_count": len(imported),
         "matched": matched,
+        "imported": imported,
+        "skipped": skipped,
         "errors": fetched["errors"][:20],
         "instances": instances,
     }

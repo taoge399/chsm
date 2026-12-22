@@ -983,14 +983,19 @@ async function syncCloudHosts() {
     const r = await api('POST', '/api/v1/cloud/ctyun/sync-hosts', {});
     await renderHosts();
     const matched = r.matched || [];
+    const imported = r.imported || [];
+    const skipped = r.skipped || [];
     const errors = r.errors || [];
+    const done = matched.length + imported.length;
+    const allRows = matched.concat(imported);
     openModal(`
-      ${modalHead('识别天翼云主机', '只读调用 OpenAPI 拉取云主机实例，并按主机管理 IP / 业务 IP 自动匹配')}
+      ${modalHead('识别天翼云主机', '只读调用 OpenAPI 拉取云主机实例，自动关联已有主机，未匹配的云主机自动导入主机列表')}
       <div class="modal-body">
-        <div class="banner ${r.matched_count ? 'ok' : 'warn'}">${ico(r.matched_count ? 'checkCircle' : 'alert')}<div>已扫描 <b>${r.region_count}</b> 个资源池，发现 <b>${r.instance_count}</b> 台云主机，自动关联 <b>${r.matched_count}</b> 台主机${r.unmatched_count ? `，<b>${r.unmatched_count}</b> 台主机未匹配` : ''}。</div></div>
-        ${matched.length ? `<div class="tbl-wrap mt12"><table class="tbl"><thead><tr><th>主机</th><th>云主机实例</th><th>资源池 / VPC</th><th>匹配方式</th></tr></thead><tbody>${matched.map((m) => `<tr><td>${esc(m.hostname)}<div class="cell-sub mono">${esc(m.management_ip || '')}</div></td><td>${esc(m.instance_name || m.instance_id)}<div class="cell-sub mono">${esc(m.instance_id)}</div></td><td>${esc(m.region_name || m.region_id)}<div class="cell-sub">${esc(m.vpc_name || m.vpc_id || '')}</div></td><td class="small muted">${esc(m.match || '')}</td></tr>`).join('')}</tbody></table></div>` : ''}
+        <div class="banner ${done ? 'ok' : 'warn'}">${ico(done ? 'checkCircle' : 'alert')}<div>已扫描 <b>${r.region_count}</b> 个资源池，发现 <b>${r.instance_count}</b> 台云主机：关联已有主机 <b>${matched.length}</b> 台，新增导入主机列表 <b>${imported.length}</b> 台${r.unmatched_count ? `；<b>${r.unmatched_count}</b> 台已纳管主机暂未匹配到云主机` : ''}${skipped.length ? `；<b>${skipped.length}</b> 台未导入` : ''}。</div></div>
+        ${allRows.length ? `<div class="tbl-wrap mt12"><table class="tbl"><thead><tr><th>处理</th><th>主机</th><th>云主机实例</th><th>资源池 / VPC</th><th>说明</th></tr></thead><tbody>${allRows.map((m) => `<tr><td>${m.created ? '<span class="tag blue">新增导入</span>' : '<span class="tag">已关联</span>'}</td><td>${esc(m.hostname)}<div class="cell-sub mono">${esc(m.management_ip || '')}</div></td><td>${esc(m.instance_name || m.instance_id)}<div class="cell-sub mono">${esc(m.instance_id)}</div></td><td>${esc(m.region_name || m.region_id)}<div class="cell-sub">${esc(m.vpc_name || m.vpc_id || '')}</div></td><td class="small muted">${esc(m.match || '')}${m.created ? '<div class="cell-sub">环境：初始交付，待补全 SSH 凭据</div>' : ''}</td></tr>`).join('')}</tbody></table></div>` : ''}
+        ${skipped.length ? `<div class="banner warn mt12">${ico('alert')}<div>${skipped.length} 台云主机未导入：${esc(skipped.slice(0, 3).map((s) => (s.instance_name || s.instance_id) + ' ' + s.reason).join('；'))}${skipped.length > 3 ? ' 等' : ''}</div></div>` : ''}
         ${errors.length ? `<div class="banner err mt12">${ico('alert')}<div>${errors.length} 个资源池调用失败：${esc(errors.slice(0, 3).map((e) => (e.region_name || e.region_id) + ' ' + e.error).join('；'))}${errors.length > 3 ? ' 等' : ''}</div></div>` : ''}
-        ${!r.instance_count && !errors.length ? `<div class="banner info mt12">${ico('info')}<div>所选资源池下没有发现云主机实例，因此没有可自动关联的云主机。可以在主机行点击「关联云主机」手动选择实例；如账号下确实没有云主机，可到「系统设置 → 天翼云只读凭据」或本页下方使用云资源只读检查查看 VPC/安全组是否存在不合规项。</div></div>` : ''}
+        ${!r.instance_count && !errors.length ? `<div class="banner info mt12">${ico('info')}<div>所选资源池下没有发现云主机实例，因此没有可自动关联或导入的云主机。如账号下确实没有云主机，可到「系统设置 → 天翼云只读凭据」或体检页下方使用云资源只读检查查看 VPC/安全组是否存在不合规项。</div></div>` : ''}
       </div>
       <div class="modal-foot">
         <button class="btn" onclick="closeModal();go('settings')">云凭据设置</button>

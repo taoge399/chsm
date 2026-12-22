@@ -1658,6 +1658,44 @@ _m2, _ = ctyun._match_instance({"management_ip": "9.9.9.9", "cloud_instance_id":
 check("云主机按已关联实例 ID 匹配", _m2 is not None and _m2["instance_id"] == "ecs-1")
 check("无匹配实例返回 None", ctyun._match_instance({"management_ip": "9.9.9.9"}, [_inst])[0] is None)
 
+# 未匹配到已有资产的云主机：识别时自动导入主机列表（只读，不改云上资源），重复识别不重复导入
+_saved_ci = (_pc.VAR_DIR, _pc.DB_PATH)
+_tmp_ci = pathlib.Path(tempfile.mkdtemp(prefix="chsm-cloud-import-"))
+try:
+    _pc.VAR_DIR, _pc.DB_PATH = _tmp_ci, _tmp_ci / "chsm.db"
+    _pdb.close()
+    _pdb.init_db()
+    _orig_fetch = ctyun.fetch_instances
+    ctyun.fetch_instances = lambda region_ids=None: {"instances": [_inst], "region_count": 1, "errors": []}
+    try:
+        _sr = ctyun.sync_hosts("tester", {})
+        _crow = _pdb.query("SELECT * FROM assets WHERE deleted_at IS NULL")
+        check("未匹配云主机自动导入主机列表（公网 IP 作管理 IP、私网 IP 作业务 IP）",
+              _sr["imported_count"] == 1 and len(_crow) == 1
+              and _crow[0]["cloud_instance_id"] == "ecs-1" and _crow[0]["management_ip"] == "1.2.3.4"
+              and _crow[0]["business_ip"] == "10.0.0.5" and _crow[0]["os_family"] == "other"
+              and _crow[0]["compat"] == "pending" and "云主机" in (_crow[0]["tags"] or ""), str(_sr)[:300])
+        _sr2 = ctyun.sync_hosts("tester", {})
+        _crow2 = _pdb.query("SELECT * FROM assets WHERE deleted_at IS NULL")
+        check("再次识别不重复导入并按实例 ID 关联已有资产",
+              _sr2["imported_count"] == 0 and _sr2["matched_count"] == 1 and len(_crow2) == 1
+              and "实例 ID 匹配" in _sr2["matched"][0]["match"], str(_sr2)[:200])
+        _sr3 = ctyun.sync_hosts("tester", {"import_unmatched": False})
+        check("import_unmatched=false 时仅匹配不导入", _sr3["imported_count"] == 0 and _sr3["matched_count"] == 1)
+        _pdb.insert("assets", {"id": "AST-CONFLICT", "hostname": "other", "management_ip": "1.2.3.4", "provider": "other",
+                               "environment": "delivery", "os_family": "other", "os_name": "x", "os_version": "1",
+                               "arch": "x86_64", "access_type": "ssh", "ssh_port": 22, "status": "unknown",
+                               "compat": "pending", "lifecycle": "supported", "sim_profile": "typical", "tags": [],
+                               "created_at": _pdb.utcnow(), "updated_at": _pdb.utcnow()})
+        _aid, _reason = ctyun._import_cloud_instance(_inst, "tester")
+        check("管理 IP 已被其它主机占用时跳过导入并说明原因", _aid is None and "占用" in _reason, _reason)
+    finally:
+        ctyun.fetch_instances = _orig_fetch
+finally:
+    _pdb.close()
+    _pc.VAR_DIR, _pc.DB_PATH = _saved_ci
+    shutil.rmtree(_tmp_ci, ignore_errors=True)
+
 print("== Python 3.11 语法兼容 ==")
 import ast  # noqa: E402
 
