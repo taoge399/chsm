@@ -823,6 +823,10 @@ S.connPass = {};
 
 async function probeHostForCheck(assetId, opts) {
   const o = opts || {};
+  if (o.reuseOnline !== false) {
+    const a = (S.assets || []).find((x) => x.id === assetId);
+    if (a && a.status === 'online') return { ok: true, reused: true, r: { reachable: true, reused: true } };
+  }
   const cached = S.connPass && S.connPass[assetId];
   if (o.useCache && cached && Date.now() - cached.at < 30000) return { ok: true, r: cached.r };
   try {
@@ -874,12 +878,14 @@ async function openCheck(assetId, opts) {
   if (!o.skipProbe) {
     const a = (S.assets || []).find((x) => x.id === assetId) || { id: assetId, hostname: assetId, management_ip: '', environment: '' };
     if (!a.environment) { showEnvMissing([a], false); return; }
-    toast('正在检查主机连通性…');
-    const pr = await probeHostForCheck(assetId, { useCache: true });
-    if (!pr.ok) {
-      showConnFail([{ asset: a, pr }], false);
-      try { await loadAssets(); if (S.page === 'hosts') paintHostTable(); } catch (_) { /* ignore */ }
-      return;
+    if (a.status !== 'online') {
+      toast('正在检查主机连通性…');
+      const pr = await probeHostForCheck(assetId, { useCache: true });
+      if (!pr.ok) {
+        showConnFail([{ asset: a, pr }], false);
+        try { await loadAssets(); if (S.page === 'hosts') paintHostTable(); } catch (_) { /* ignore */ }
+        return;
+      }
     }
   }
   S.hostId = assetId;
@@ -2043,9 +2049,11 @@ async function doCheck() {
   const bp = currentBpValue();
   const _asset = (S.assets || []).find((x) => x.id === aid) || { id: aid, hostname: aid, management_ip: '', environment: '' };
   if (!_asset.environment) { showEnvMissing([_asset], false); return; }
-  toast('正在检查主机连通性…');
-  const _pr = await probeHostForCheck(aid, { useCache: true });
-  if (!_pr.ok) { showConnFail([{ asset: _asset, pr: _pr }], false); return; }
+  if (_asset.status !== 'online') {
+    toast('正在检查主机连通性…');
+    const _pr = await probeHostForCheck(aid, { useCache: true });
+    if (!_pr.ok) { showConnFail([{ asset: _asset, pr: _pr }], false); return; }
+  }
   const btn = document.getElementById('btnCheck');
   if (btn) { btn.disabled = true; btn.innerHTML = `${ico('refresh')}体检中…`; }
   showCheckProgress('体检进行中…');
@@ -2079,9 +2087,13 @@ async function doBatchCheck() {
   if (!ids.length) return;
   const _envBad = envMissingRows(ids);
   if (_envBad.length) { showEnvMissing(_envBad, true); return; }
-  toast(`正在检查 ${ids.length} 台主机连通性…`);
-  const probes = await Promise.all(ids.map(async (id) => ({
-    asset: (S.assets || []).find((x) => x.id === id) || { id, hostname: id, management_ip: '' },
+  const _assetOf = (id) => (S.assets || []).find((x) => x.id === id) || { id, hostname: id, management_ip: '' };
+  const _needProbe = ids.filter((id) => _assetOf(id).status !== 'online');
+  if (_needProbe.length) {
+    toast(`正在检查 ${_needProbe.length} 台主机连通性…`);
+  }
+  const probes = await Promise.all(_needProbe.map(async (id) => ({
+    asset: _assetOf(id),
     pr: await probeHostForCheck(id, { useCache: true }),
   })));
   const bad = probes.filter((x) => !x.pr.ok);
