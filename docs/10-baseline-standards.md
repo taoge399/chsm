@@ -6,7 +6,7 @@
 ## 1. 来源声明（先读这一段）
 
 - **主标准是本平台自研的 `CHSM-HSB`（CHSM Host Security Baseline，CHSM 主机安全基线）v1.0**：
-  由本平台定义控制域、等级与阈值，并随规则包版本化演进。规则包 `rp-2026.12.4`（67 条规则）
+  由本平台定义控制域、等级与阈值，并随规则包版本化演进。规则包 `rp-2026.12.4`（70 条规则）
   按 `CHSM-HSB` 的检查域抽象重写，统一使用平台可执行的检查器/动作，不写 Shell 字符串。
 - **对外挂三类公开行业标准作为「外部坐标」**（均为人工对照的近似映射）：
   - **等保 2.0 三级**：《信息安全技术 网络安全等级保护基本要求》GB/T 22239-2019 安全计算环境（条款级）
@@ -32,19 +32,18 @@
 
 | 等级 | 规则数 | 定位 | 对应蓝图 |
 |---|---|---|---|
-| **CHSM-HSB L1 · 基础合规级** | 27 条（L2 的子集） | 新机交付、测试与初始交付环境的最小安全底线 | `bp-std-linux` |
-| **CHSM-HSB L2 · 生产加固级** | 67 条（全量） | 生产与预生产主机的完整加固基线 | `bp-hardened-linux` |
-| 只读核查（执行模式，不单列等级） | 67 条 | 只采集、只判定，不写入任何配置 | `bp-check-linux` |
+| **CHSM-HSB L1 · 基础合规级** | 30 条（L2 的子集） | 新机交付、测试与初始交付环境的最小安全底线 | `bp-std-linux` |
+| **CHSM-HSB L2 · 生产加固级** | 70 条（全量） | 生产与预生产主机的完整加固基线 | `bp-hardened-linux` |
+| 只读核查（执行模式，不单列等级） | 70 条 | 只采集、只判定，不写入任何配置 | `bp-check-linux` |
 
 | 控制域（自研编号沿用中性规则代码） | 条数 | 规则编号 | L1 包含 |
 |---|---|---|---|
-| 系统信息（时区与时间同步） | 2 | SYS-001~002 | 2 条 |
-| 系统信息与资源限制 | 3 | SYS-001~002、ACCT-017 | 2 条 |
+| 系统信息（时区同步与资源限制） | 3 | SYS-001~002、ACCT-017 | SYS-001/002（2 条） |
 | 账户与口令 | 16 | ACCT-001~016 | 001/002/003/009/011/014/015/016 |
 | SSH 远程接入 | 12 | SSH-001~012 | 001/002/003/004/006/007 |
 | 内核网络与系统参数 | 18 | SYSCTL-001~018 | 001/009/010 |
 | 系统服务 | 5 | SVC-001~005 | 001/002/003 |
-| 网络安全（防火墙与强制访问控制） | 4 | FW-001~004 | 001/002 |
+| 网络安全（防火墙、强制访问控制与端口暴露） | 7 | FW-001~004、PORT-001~003 | FW-001/002、PORT-001/002/003 |
 | 日志与审计 | 6 | LOG-001~006 | 001 |
 | 文件系统与内核模块 | 1 | MOD-001 | 0 条 |
 | 软件管理 | 1 | PKG-001 | 001 |
@@ -72,13 +71,17 @@ A.8.17 时钟同步、A.8.20 网络安全、A.8.24 密码技术使用。具体�
 > 以上章节/条款/控制项归属均为**人工对照的近似映射**，用于报告展示与合规沟通，不构成测评或认证结论；
 > 正式测评由测评机构依据当前标准文本判定。
 
-## 3. 规则总览（67 条）
+## 3. 规则总览（70 条）
 
-规则包 `rp-2026.12.4`（`released_at: 2026-12-21`）：67 条规则，覆盖 10 个检查类别、13 种检查器。
+规则包 `rp-2026.12.4`（`released_at: 2026-12-21`）：70 条规则，覆盖 10 个检查类别、15 种检查器。
 
 > 2026-12-22 增补：按《操作系统安全配置规范》（以麒麟 V10 为例）补齐 PAM 口令复杂度/登录失败锁定、
 > 命令历史记录审计增强、系统资源限制（nofile/nproc）、消息队列参数、IPv6 禁用、SSH 端口规范（51958）共 9 条规则；
 > **`/etc/fstab` 不处理也不检测**：原 `MNT-001~003`（/tmp、/var/tmp、/dev/shm 挂载选项）已从规则包移除，体检不读取 fstab、不调用 findmnt，也不生成任何挂载类计划或变更。
+> **初始化基线新增端口暴露检查**：`PORT-001~003`（L1，`listening_port`，仅判定、人工加固）：
+> 445/139/135 文件共享端口、21/23/69/512/513/514 明文远程端口、以及 111/1433/2049/2375/3306/5432/5900/6379/11211/9200/27017 的对外监听。
+> **LOG-002 兼容纯 journald**：rsyslog 启用，或 systemd-journald 运行且日志持久化（`/var/log/journal`），均判合规。
+> **ACCT-007 修正**：同时检查 `/etc/passwd` 主组 GID 0 的账户与 `/etc/group` 中 GID 0 的组，正常仅 root 时判合规（原实现读错列导致误报）。
 
 | 类别 | 条数 | 规则编号段 |
 |---|---|---|
@@ -87,13 +90,13 @@ A.8.17 时钟同步、A.8.20 网络安全、A.8.24 密码技术使用。具体�
 | SSH 配置 | 12 | SSH-001~012 |
 | 内核参数 | 18 | SYSCTL-001~018 |
 | 系统服务 | 5 | SVC-001~005 |
-| 网络安全 | 4 | FW-001~004 |
+| 网络安全 | 7 | FW-001~004、PORT-001~003 |
 | 日志审计 | 6 | LOG-001~006 |
 | 文件系统 | 1 | MOD-001 |
 | 软件管理 | 1 | PKG-001 |
 | 系统补丁 | 1 | KERN-001 |
 
-执行模式分布：`auto` 32 · `confirm` 24 · `manual` 5 · `check`（只检查）5 · `forbidden`（只检查、
+执行模式分布：`auto` 32 · `confirm` 24 · `manual` 8 · `check`（只检查）5 · `forbidden`（只检查、
 禁止自动修复）1。
 
 ### 3.1 账户与口令（等保 8.1.4.1 / 8.1.4.2，CIS 5）
@@ -106,7 +109,7 @@ A.8.17 时钟同步、A.8.20 网络安全、A.8.24 密码技术使用。具体�
 | ACCT-004 | `/etc/shadow` 权限 ≤640 | high | `file_permission:no_more` | `set_file_mode`（confirm） |
 | ACCT-005 | `/etc/group` 权限 644 | medium | `file_permission` | `set_file_mode`（confirm） |
 | ACCT-006 | `/etc/gshadow` 权限 ≤640 | medium | `file_permission:no_more` | `set_file_mode`（confirm） |
-| ACCT-007 | GID 0 账户唯一（仅 root） | medium | `account_check:gid0_unique` | 无（人工） |
+| ACCT-007 | GID 0 账户/组唯一（仅 root；检查主组 GID 0 的账户与 GID 0 的组） | medium | `account_check:gid0_unique` | 无（人工） |
 | ACCT-008 | 系统账户禁止登录 shell | medium | `account_check:system_shell` | 无（人工） |
 | ACCT-009 | `PASS_MAX_DAYS ≤ 90`（`/etc/login.defs`） | medium | `config_value:le` | `set_config`（confirm） |
 | ACCT-010 | `PASS_MIN_DAYS ≥ 1` | low | `config_value:ge` | `set_config`（confirm） |
@@ -180,12 +183,23 @@ SYSCTL-001~016 为 `set_sysctl`（auto），SYSCTL-017/018（禁用 IPv6）为 `
 > 系统无对应 unit 时（如 Ubuntu 没有 `telnet.socket`），`disable_service` 视为**合法无操作**
 > （`changed=false`）：不算修复失败，也不计入"已执行变更"。
 
+### 3.4.1 高危端口暴露（初始化基线，等保 8.1.4.4，CIS 2/3）
+
+| 编号 | 检查项 | 严重级 | 检查方式 | 修复动作（模式） |
+|---|---|---|---|---|
+| PORT-001 | 未监听文件共享端口 135/137/138/139/445 | high | `listening_port`（任何地址） | 无（manual：停用 smbd/nmbd 或 smb/nmb，防火墙限制来源） |
+| PORT-002 | 未监听明文远程端口 21/23/69/512/513/514 | high | `listening_port`（任何地址） | 无（manual：停用 telnet/rsh/tftp/ftp 服务，改用 SSH/SFTP） |
+| PORT-003 | 数据/缓存/管理端口不对外监听：111/1433/2049/2375/3306/5432/5900/6379/11211/9200/27017 | medium | `listening_port`（仅非回环监听；127.0.0.1 视为合规） | 无（manual：绑定 127.0.0.1 或防火墙限制来源） |
+
+端口检查通过 `ss -lntu` 采集（缺失时回退 `netstat -lntu`），按「端口/协议@监听地址」报告命中项；
+不自动停用未知业务进程，避免误伤，只在报告中给出对应服务与人工加固命令。
+
 ### 3.5 日志审计、文件系统与补丁（等保 8.1.4.3 / 8.1.4.2 / 8.1.4.4）
 
 | 编号 | 检查项 | 严重级 | 检查/修复 |
 |---|---|---|---|
 | LOG-001 | auditd 运行中 | medium | `enable_service`（confirm） |
-| LOG-002 | rsyslog 启用 | medium | `enable_service`（auto） |
+| LOG-002 | 系统日志服务可用（rsyslog 启用，或 journald 持久化） | medium | `log_service` / `enable_service`（auto，未安装且 journald 未持久化时降级人工） |
 | LOG-003 | `auditd.conf` `max_log_file ≥ 8`（MB） | low | `config_value:ge` / `set_config`（confirm） |
 | LOG-004 | `journald.conf` `Storage=persistent` | low | 无（manual） |
 | LOG-005 | `/etc/crontab` 权限 ≤600 | medium | `set_file_mode`（confirm） |
@@ -198,8 +212,8 @@ SYSCTL-001~016 为 `set_sysctl`（auto），SYSCTL-017/018（禁用 IPv6）为 `
 
 | 蓝图 | 对应等级 | 说明 | 对齐标准 |
 |---|---|---|---|
-| `bp-std-linux` | CHSM-HSB L1 | 新机交付默认：27 条基础项 | CHSM-HSB L1、等保三级、CIS、ISO 27001 |
-| `bp-hardened-linux` | CHSM-HSB L2 | 生产加固：继承 L1 并补齐至全量 67 条 | CHSM-HSB L1/L2、等保三级、CIS、ISO 27001 |
+| `bp-std-linux` | CHSM-HSB L1 | 新机交付默认：30 条基础项 | CHSM-HSB L1、等保三级、CIS、ISO 27001 |
+| `bp-hardened-linux` | CHSM-HSB L2 | 生产加固：继承 L1 并补齐至全量 70 条 | CHSM-HSB L1/L2、等保三级、CIS、ISO 27001 |
 | `bp-check-linux` | 只读核查 | 全量检查，不写入任何配置 | 同 `bp-hardened-linux` |
 
 蓝图推荐只由**兼容性与环境**决定，不再依赖部署形态或任何厂商画像：
@@ -237,8 +251,8 @@ SYSCTL-001~016 为 `set_sysctl`（auto），SYSCTL-017/018（禁用 IPv6）为 `
 
 ## 7. 验证状态与已知边界
 
-- 规则包解析、67 条规则的**检查器评估与仿真执行**、蓝图展开与推荐、自研/行业标准映射、阈值边界由
-  `tests/test_units.py`（223 项）与 `tests/api_flow.py`（102 项）覆盖，全部通过。
+- 规则包解析、70 条规则的**检查器评估与仿真执行**、蓝图展开与推荐、自研/行业标准映射、阈值边界由
+  `tests/test_units.py`（238 项）与 `tests/api_flow.py`（102 项）覆盖，全部通过。
 - **真机复核（Ubuntu 26.04.1，SSH 通道，普通账号 + `sudo -n`）**：`config_value`、`kernel_module`
   读取与 `set_config`（改写 `/etc/login.defs` 并保留原 Tab 分隔符、新建 `/etc/security/pwquality.conf`、
   回读校验）已实测通过；`bp-std-linux` 全部 6 项可自动/确认项一键修复 12.4s 成功、复验 5.8s

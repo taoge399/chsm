@@ -2,7 +2,7 @@
   "pack_version": "rp-2026.12.4",
   "schema_version": 1,
   "released_at": "2026-12-21",
-  "notes": "自研主机安全基线 CHSM-HSB v1.0（L1 基础合规 27 条 / L2 生产加固 67 条），每条规则同时映射等保2.0三级、CIS Linux Benchmark 章节与 ISO/IEC 27001:2022 Annex A 控制项（近似映射）。",
+  "notes": "自研主机安全基线 CHSM-HSB v1.0（L1 基础合规 30 条 / L2 生产加固 70 条），每条规则同时映射等保2.0三级、CIS Linux Benchmark 章节与 ISO/IEC 27001:2022 Annex A 控制项（近似映射）。",
   "standards": [
     {
       "id": "chsm-hsb",
@@ -2608,6 +2608,141 @@
       ]
     },
     {
+      "code": "PORT-001",
+      "name": "高危文件共享端口未监听（135/137/138/139/445）",
+      "category": "network",
+      "category_label": "网络安全",
+      "severity": "high",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "SMB/NetBIOS 文件共享是勒索病毒与蠕虫（如永恒之蓝类漏洞）最常利用的入口；初始化交付主机不应监听 445/139 等文件共享端口。网络修复只做判定，避免误停未知业务。",
+      "check": {
+        "kind": "listening_port",
+        "key": "135,137,138,139,445",
+        "expect": "none",
+        "scope": "any",
+        "display": "监听的高危共享端口：{value}",
+        "target_display": "未监听 135/137/138/139/445"
+      },
+      "remediate": {
+        "action": null,
+        "mode": "manual",
+        "requires_restart": false,
+        "rollback": "manual",
+        "note": "确认业务不需要 Samba/文件共享后停用相关服务并取消开机自启：Ubuntu/Debian 执行 systemctl disable --now smbd nmbd；RHEL 系执行 systemctl disable --now smb nmb；如确需共享，用防火墙/安全组限制来源网段并登记豁免。可用 ss -ltnp 定位监听进程。"
+      },
+      "sim": {
+        "good": "none",
+        "bad": [
+          "445/tcp@0.0.0.0",
+          "139/tcp@0.0.0.0,445/tcp@0.0.0.0"
+        ],
+        "weight": 48
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#2",
+        "iso27001-2022#A.8.20"
+      ]
+    },
+    {
+      "code": "PORT-002",
+      "name": "明文远程服务端口未监听（21/23/69/512/513/514）",
+      "category": "network",
+      "category_label": "网络安全",
+      "severity": "high",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "telnet(23)、ftp(21)、tftp(69)、rsh/rlogin/rexec(512/513/514) 均明文传输凭据或命令，历史上是僵尸网络与暴力破解的主要目标；初始化主机不应运行这类服务。",
+      "check": {
+        "kind": "listening_port",
+        "key": "21,23,69,512,513,514",
+        "expect": "none",
+        "scope": "any",
+        "display": "监听的明文/高危端口：{value}",
+        "target_display": "未监听 21/23/69/512/513/514"
+      },
+      "remediate": {
+        "action": null,
+        "mode": "manual",
+        "requires_restart": false,
+        "rollback": "manual",
+        "note": "确认没有明文远程/文件传输需求后停用对应服务并取消开机自启：telnet.socket、rsh.socket、tftp.socket、vsftpd/proftpd/pure-ftpd 等；统一改用 SSH/SFTP。可用 ss -ltnp 定位占用进程后按业务逐项确认。"
+      },
+      "sim": {
+        "good": "none",
+        "bad": [
+          "23/tcp@0.0.0.0",
+          "21/tcp@0.0.0.0,23/tcp@0.0.0.0"
+        ],
+        "weight": 42
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#2",
+        "iso27001-2022#A.8.20"
+      ]
+    },
+    {
+      "code": "PORT-003",
+      "name": "数据库/缓存/管理端口不对外监听（1433/3306/5432/6379/11211/9200/2375/27017/111/2049/5900）",
+      "category": "network",
+      "category_label": "网络安全",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "数据库、缓存、搜索、容器 API 与远程桌面/网络文件系统端口若监听 0.0.0.0 或对外网卡，易被未授权访问、挖矿或勒索利用（如 Redis 未授权、Docker 2375 无认证 API）。仅监听 127.0.0.1/::1 视为合规，需要跨机访问时应由防火墙限制来源。",
+      "check": {
+        "kind": "listening_port",
+        "key": "111,1433,2049,2375,3306,5432,5900,6379,11211,9200,27017",
+        "expect": "none",
+        "scope": "external",
+        "display": "对外监听的数据/管理端口：{value}",
+        "target_display": "上述端口仅监听本机回环或未监听"
+      },
+      "remediate": {
+        "action": null,
+        "mode": "manual",
+        "requires_restart": false,
+        "rollback": "manual",
+        "note": "把对应服务改为只监听 127.0.0.1，或用防火墙/安全组仅放行必要来源 IP；Docker 2375 未加密 API 禁止对外（改用 2376 TLS 或 unix socket）；Redis/Memcached/Elasticsearch/MongoDB 同时启用认证并绑定内网地址；如业务确需对外监听，请在蓝图中登记豁免并保留防火墙限制。可用 ss -ltnp 定位进程。"
+      },
+      "sim": {
+        "good": "none",
+        "bad": [
+          "3306/tcp@0.0.0.0",
+          "6379/tcp@0.0.0.0,2375/tcp@0.0.0.0"
+        ],
+        "weight": 36
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#3",
+        "iso27001-2022#A.8.20"
+      ]
+    },
+    {
       "code": "LOG-001",
       "name": "审计服务 auditd 运行中",
       "category": "audit",
@@ -2654,7 +2789,7 @@
     },
     {
       "code": "LOG-002",
-      "name": "系统日志服务 rsyslog 启用",
+      "name": "系统日志服务可用（rsyslog 或 journald 持久化）",
       "category": "audit",
       "category_label": "日志审计",
       "severity": "medium",
@@ -2665,13 +2800,14 @@
         "kylin",
         "suse"
       ],
-      "rationale": "rsyslog 负责把认证、sudo、计划任务等日志落盘；未启用会丢失关键审计信息。",
+      "rationale": "系统日志需可靠落盘以便事后追溯。RHEL/CentOS 等默认由 rsyslog 落盘；部分精简系统（如 Ubuntu 26.04）默认不装 rsyslog，由 systemd-journald 落盘到 /var/log/journal，只要 journald 在运行且日志为持久化存储（Storage=persistent，或 auto 且 /var/log/journal 存在）即等效满足。",
       "check": {
-        "kind": "service_state",
+        "kind": "log_service",
         "key": "rsyslog",
-        "expect": "enabled",
-        "display": "rsyslog：{value}",
-        "target_display": "rsyslog 已启用"
+        "expect": "enabled,journald",
+        "op": "in",
+        "display": "系统日志服务：{value}",
+        "target_display": "rsyslog 已启用，或 journald 持久化"
       },
       "remediate": {
         "action": "enable_service",
@@ -2679,13 +2815,13 @@
         "mode": "auto",
         "requires_restart": false,
         "rollback": "auto",
-        "note": "若目标机未安装 rsyslog，请先安装对应软件包；纯 journald 方案需登记豁免并确保日志持久化。"
+        "note": "rsyslog 已安装但未启用时自动启用；未安装且 journald 未持久化时标为人工处理：可安装并启用 rsyslog，或设置 journald Storage=persistent 并创建 /var/log/journal。"
       },
       "sim": {
         "good": "enabled",
         "bad": [
           "disabled",
-          "inactive"
+          "not-found"
         ],
         "weight": 30
       },

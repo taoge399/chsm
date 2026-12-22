@@ -49,6 +49,8 @@ CHECK_KINDS: dict[str, str] = {
     "kernel_module": "mod",
     "pam_policy": "pam",
     "file_lines": "lines",
+    "listening_port": "port",
+    "log_service": "log",
 }
 
 # 修复动作白名单：action -> 允许的 check.kind
@@ -57,7 +59,7 @@ REMEDIATE_ACTIONS: dict[str, set[str]] = {
     "set_sysctl": {"sysctl"},
     "set_file_mode": {"file_permission"},
     "disable_service": {"service_state"},
-    "enable_service": {"service_state"},
+    "enable_service": {"service_state", "log_service"},
     "install_packages": {"package_state"},
     "enable_firewall": {"firewall_state"},
     "set_mount_option": {"mount_option"},

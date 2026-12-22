@@ -6,7 +6,7 @@
 
 ## [按操作系统安全配置规范补齐基线 2026-12-22]
 
-按《操作系统安全配置规范》（以麒麟 V10 为例）补齐 9 条基线规则，并随后移除 `/etc/fstab` 挂载类规则；规则包 `rp-2026.12.4` 最终为 67 条（L1 27 条 / L2 67 条）：
+按《操作系统安全配置规范》（以麒麟 V10 为例）补齐 9 条基线规则，并随后移除 `/etc/fstab` 挂载类规则；规则包 `rp-2026.12.4` 最终为 70 条（L1 30 条 / L2 70 条）：
 
 - **弱口令防范**：新增 `ACCT-014`（`/etc/pam.d/system-auth` 的 `pam_pwquality.so`：`retry=3 minlen=8 difok=3 ucredit=-1 lcredit=-1 dcredit=-1 ocredit=-1 enforce_for_root`）、
   `ACCT-015`（`pam_tally2.so onerr=fail audit silent deny=5 unlock_time=180`），RHEL/Kylin/openEuler 适用；
@@ -17,7 +17,11 @@
   `SYSCTL-017/018`（`net.ipv6.conf.all/default.disable_ipv6=1`，confirm 模式）；新增 4 个 sysctl 目标值均为 L2。
 - **SSH 端口规范**：新增 `SSH-012`（`Port 51958`，L2，**manual**）。平台不自动改 SSH 端口：改端口涉及防火墙放行、SELinux 端口标签与平台接入端口，自动执行失败会失联；规则说明中给出人工步骤。
 - **`/etc/fstab` 不处理也不检测**：原 `MNT-001~003` 三条挂载规则已从规则包与蓝图移除，执行器删除 `mount_option`/`findmnt` 读取及快照中的 `/etc/fstab`，体检不再读取、判定或提示 fstab，也不会生成挂载类修复计划。
-- 蓝图版本升至 4.2.0；单测 223 项、端到端 102 项全部通过。
+- **初始化基线新增高危端口暴露检查**：`PORT-001`（135/137/138/139/445 文件共享，high）、`PORT-002`（21/23/69/512/513/514 明文远程，high）、
+  `PORT-003`（111/1433/2049/2375/3306/5432/5900/6379/11211/9200/27017 仅检查对外监听，medium），均属 L1、`listening_port` 检查器、人工加固。
+- **LOG-002 兼容纯 journald 系统**：新增 `log_service` 检查器，rsyslog 启用或 journald 运行且 `/var/log/journal` 持久化均判合规（Ubuntu 26.04 默认未装 rsyslog 不再误报）。
+- **修复 ACCT-007 GID 0 误报**：原实现把 `/etc/group` 第 4 列（成员）当 GID，正常机器也得到 `none` 判不合规；改为同时检查 `/etc/passwd` 主组 GID 0 的账户与 `/etc/group` 中 GID 0 的组。
+- 蓝图版本升至 4.3.0；单测 238 项、端到端 102 项全部通过。
 
 ## [修复 SSH 加固断连与体检进度 2026-12-22]
 

@@ -1,9 +1,9 @@
 {
   "blueprint_id": "bp-hardened-linux",
   "name": "CHSM-HSB L2 · 生产加固（Linux）",
-  "version": "4.2.0",
+  "version": "4.3.0",
   "tier": "hardened",
-  "summary": "生产环境推荐：在 L1 基础上补齐至 CHSM-HSB L2 生产加固级全量 67 条规则，覆盖口令生命周期/复杂度/哈希算法、SSH 全量加固与端口规范、全部内核/消息队列/IPv6 参数、资源限制、SELinux/AppArmor、日志容量与 cron 权限、无用模块禁用等（/etc/fstab 挂载类规则不检测、不处理）。",
+  "summary": "生产环境推荐：在 L1 基础上补齐至 CHSM-HSB L2 生产加固级全量 70 条规则，覆盖口令生命周期/复杂度/哈希算法、SSH 全量加固与端口规范、全部内核/消息队列/IPv6 参数、资源限制、SELinux/AppArmor、日志容量与 cron 权限、数据库/缓存/管理端口不对外监听、无用模块禁用等（/etc/fstab 挂载类规则不检测、不处理）。",
   "applies_to": [
     "rhel",
     "debian",

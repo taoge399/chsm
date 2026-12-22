@@ -63,17 +63,17 @@ python run.py                     # http://127.0.0.1:8788
 ## 基线标准
 
 基线主标准是本平台自研的 **CHSM-HSB（CHSM Host Security Baseline，CHSM 主机安全基线）v1.0**，
-内置规则包 `rp-2026.12.4`（67 条规则）；每条规则首项挂自研基线的等级引用，同时映射公开行业标准，
+内置规则包 `rp-2026.12.4`（70 条规则）；每条规则首项挂自研基线的等级引用，同时映射公开行业标准，
 报告逐项展示：
 
 | 标准 | 说明 |
 |---|---|
-| **CHSM-HSB v1.0（自研主标准）** | `L1 基础合规级`（27 条，新机交付）/ `L2 生产加固级`（67 条，生产主机）；按账户口令、SSH、内核参数、服务、防火墙、日志审计、文件系统、补丁等控制域组织 |
+| **CHSM-HSB v1.0（自研主标准）** | `L1 基础合规级`（30 条，新机交付）/ `L2 生产加固级`（70 条，生产主机）；按账户口令、SSH、内核参数、服务、高危端口暴露、防火墙、日志审计、文件系统、补丁等控制域组织 |
 | 等保 2.0 三级（GB/T 22239-2019 安全计算环境） | 条款级映射：8.1.4.1 身份鉴别 / .2 访问控制 / .3 安全审计 / .4 入侵防范 |
 | CIS Linux Benchmark | 章节级映射：1 初始设置 / 2 服务 / 3 网络配置 / 4 日志审计 / 5 访问认证授权 |
 | ISO/IEC 27001:2022 Annex A | 控制项级参考映射（如 A.5.15、A.5.17、A.8.5、A.8.9、A.8.15） |
 
-蓝图 3 套：`bp-std-linux`（CHSM-HSB L1，27 条）→ `bp-hardened-linux`（CHSM-HSB L2，全量 67 条）→
+蓝图 3 套：`bp-std-linux`（CHSM-HSB L1，30 条）→ `bp-hardened-linux`（CHSM-HSB L2，全量 70 条）→
 `bp-check-linux`（只读核查）；推荐只按兼容性与环境决定（未验证→只读核查，生产/预生产→L2，测试/交付→L1）。
 
 > **来源声明**：CHSM-HSB 为本平台自研基线，阈值为通用推荐值；等保条款、CIS 章节、ISO 控制项均为
@@ -128,7 +128,7 @@ CHSM_EXECUTOR=simulate python run.py
 
 真机联调覆盖四个系统族、七台次主机（记录见 `docs/09`）：Ubuntu 26.04.1 / 22.04.5（debian 族）、
 CentOS Linux 8 / CentOS 6.8（rhel 族，后者为无 systemd 的 SysV 老系统、OpenSSH 5.3）、CTyunOS 4 25.07、
-openEuler 22.03 LTS-SP3、openSUSE Leap 16.0（suse 族）。67 条规则已完成只读复核与修复验证（其中 2026-12-22 按操作系统安全配置规范新增的 9 条已在 Ubuntu 26.04.1 真机验证
+openEuler 22.03 LTS-SP3、openSUSE Leap 16.0（suse 族）。70 条规则已完成只读复核与修复验证（其中 2026-12-22 按操作系统安全配置规范新增的 9 条已在 Ubuntu 26.04.1 真机验证
 历史/资源限制/内核参数/SSH 端口检查，PAM 规则由执行器单测覆盖）：`config_value`、`kernel_module`、`sshd_config`
 读取与 `set_config`（改写 `/etc/login.defs`、新建 `pwquality.conf`）已真机实测，`install_packages` 的
 `apt-get` 路径已真机验证（`chrony`），`bp-std-linux` 全部可自动/确认项一键修复成功、复验 `still_bad=0`；
@@ -154,7 +154,7 @@ docker compose --env-file .env up -d --build
 | 文档 | 内容 |
 |---|---|
 | **`docs/07-architecture-and-runbook.md`** | **架构、数据模型、体检修复时序、安全设计、故障处置、已知边界** |
-| **`docs/10-baseline-standards.md`** | **自研基线 CHSM-HSB、67 条规则与等保/CIS/ISO 27001 映射、阈值、未覆盖边界** |
+| **`docs/10-baseline-standards.md`** | **自研基线 CHSM-HSB、70 条规则与等保/CIS/ISO 27001 映射、阈值、未覆盖边界** |
 | `docs/08-deploy-and-upgrade.md` | 部署、纳管、首次变更、备份恢复（补丁章节已过时） |
 | `docs/09-real-machine-validation.md` | 真机联调记录 |
 | `docs/01-charter.md` ~ `docs/06-prototype.md` | V1.0 阶段的历史文档（审批/补丁/审计链已移除） |

@@ -62,6 +62,7 @@ STD_CODES = [
     "SVC-001", "SVC-002", "SVC-003",
     "FW-001", "FW-002",
     "LOG-001", "PKG-001", "KERN-001",
+    "PORT-001", "PORT-002", "PORT-003",
 ]
 
 # ISO/IEC 27001:2022 Annex A 控制项参考映射（按控制域归类，非认证结论）
@@ -91,6 +92,7 @@ ISO_MAP = {
     "LOG-001": ["A.8.15"], "LOG-002": ["A.8.15"], "LOG-003": ["A.8.15"],
     "LOG-004": ["A.8.15"], "LOG-005": ["A.8.15"], "LOG-006": ["A.8.15"],
     "MOD-001": ["A.8.9"], "PKG-001": ["A.8.9"], "KERN-001": ["A.8.8"],
+    "PORT-001": ["A.8.20"], "PORT-002": ["A.8.20"], "PORT-003": ["A.8.20"],
 }
 
 
@@ -539,6 +541,49 @@ RULES += [
          refs("8.1.4.2", "1")),
 ]
 
+# ============================================================ 高危端口暴露（初始化基线）
+
+RULES += [
+    rule("PORT-001", "高危文件共享端口未监听（135/137/138/139/445）", "network", "网络安全", "high", ALL,
+         "SMB/NetBIOS 文件共享是勒索病毒与蠕虫（如永恒之蓝类漏洞）最常利用的入口；"
+         "初始化交付主机不应监听 445/139 等文件共享端口。网络修复只做判定，避免误停未知业务。",
+         {"kind": "listening_port", "key": "135,137,138,139,445", "expect": "none", "scope": "any",
+          "display": "监听的高危共享端口：{value}", "target_display": "未监听 135/137/138/139/445"},
+         manual("确认业务不需要 Samba/文件共享后停用相关服务并取消开机自启："
+                "Ubuntu/Debian 执行 systemctl disable --now smbd nmbd；RHEL 系执行 systemctl disable --now smb nmb；"
+                "如确需共享，用防火墙/安全组限制来源网段并登记豁免。可用 ss -ltnp 定位监听进程。",
+                rollback="manual"),
+         {"good": "none", "bad": ["445/tcp@0.0.0.0", "139/tcp@0.0.0.0,445/tcp@0.0.0.0"], "weight": 48},
+         refs("8.1.4.4", "2")),
+    rule("PORT-002", "明文远程服务端口未监听（21/23/69/512/513/514）", "network", "网络安全", "high", ALL,
+         "telnet(23)、ftp(21)、tftp(69)、rsh/rlogin/rexec(512/513/514) 均明文传输凭据或命令，"
+         "历史上是僵尸网络与暴力破解的主要目标；初始化主机不应运行这类服务。",
+         {"kind": "listening_port", "key": "21,23,69,512,513,514", "expect": "none", "scope": "any",
+          "display": "监听的明文/高危端口：{value}", "target_display": "未监听 21/23/69/512/513/514"},
+         manual("确认没有明文远程/文件传输需求后停用对应服务并取消开机自启："
+                "telnet.socket、rsh.socket、tftp.socket、vsftpd/proftpd/pure-ftpd 等；"
+                "统一改用 SSH/SFTP。可用 ss -ltnp 定位占用进程后按业务逐项确认。",
+                rollback="manual"),
+         {"good": "none", "bad": ["23/tcp@0.0.0.0", "21/tcp@0.0.0.0,23/tcp@0.0.0.0"], "weight": 42},
+         refs("8.1.4.4", "2")),
+    rule("PORT-003", "数据库/缓存/管理端口不对外监听（1433/3306/5432/6379/11211/9200/2375/27017/111/2049/5900）",
+         "network", "网络安全", "medium", ALL,
+         "数据库、缓存、搜索、容器 API 与远程桌面/网络文件系统端口若监听 0.0.0.0 或对外网卡，"
+         "易被未授权访问、挖矿或勒索利用（如 Redis 未授权、Docker 2375 无认证 API）。"
+         "仅监听 127.0.0.1/::1 视为合规，需要跨机访问时应由防火墙限制来源。",
+         {"kind": "listening_port", "key": "111,1433,2049,2375,3306,5432,5900,6379,11211,9200,27017",
+          "expect": "none", "scope": "external",
+          "display": "对外监听的数据/管理端口：{value}",
+          "target_display": "上述端口仅监听本机回环或未监听"},
+         manual("把对应服务改为只监听 127.0.0.1，或用防火墙/安全组仅放行必要来源 IP；"
+                "Docker 2375 未加密 API 禁止对外（改用 2376 TLS 或 unix socket）；"
+                "Redis/Memcached/Elasticsearch/MongoDB 同时启用认证并绑定内网地址；"
+                "如业务确需对外监听，请在蓝图中登记豁免并保留防火墙限制。可用 ss -ltnp 定位进程。",
+                rollback="manual"),
+         {"good": "none", "bad": ["3306/tcp@0.0.0.0", "6379/tcp@0.0.0.0,2375/tcp@0.0.0.0"], "weight": 36},
+         refs("8.1.4.4", "3")),
+]
+
 # ============================================================ 日志与审计
 
 RULES += [
@@ -550,13 +595,16 @@ RULES += [
              note="启用审计服务会增加磁盘写入，容量规划需确认。"),
          {"good": "enabled", "bad": ["disabled", "inactive"], "weight": 35},
          refs("8.1.4.3", "4")),
-    rule("LOG-002", "系统日志服务 rsyslog 启用", "audit", "日志审计", "medium", ALL,
-         "rsyslog 负责把认证、sudo、计划任务等日志落盘；未启用会丢失关键审计信息。",
-         {"kind": "service_state", "key": "rsyslog", "expect": "enabled",
-          "display": "rsyslog：{value}", "target_display": "rsyslog 已启用"},
+    rule("LOG-002", "系统日志服务可用（rsyslog 或 journald 持久化）", "audit", "日志审计", "medium", ALL,
+         "系统日志需可靠落盘以便事后追溯。RHEL/CentOS 等默认由 rsyslog 落盘；"
+         "部分精简系统（如 Ubuntu 26.04）默认不装 rsyslog，由 systemd-journald 落盘到 /var/log/journal，"
+         "只要 journald 在运行且日志为持久化存储（Storage=persistent，或 auto 且 /var/log/journal 存在）即等效满足。",
+         {"kind": "log_service", "key": "rsyslog", "expect": "enabled,journald", "op": "in",
+          "display": "系统日志服务：{value}", "target_display": "rsyslog 已启用，或 journald 持久化"},
          rem("enable_service", "enabled", "auto",
-             note="若目标机未安装 rsyslog，请先安装对应软件包；纯 journald 方案需登记豁免并确保日志持久化。"),
-         {"good": "enabled", "bad": ["disabled", "inactive"], "weight": 30},
+             note="rsyslog 已安装但未启用时自动启用；未安装且 journald 未持久化时标为人工处理："
+                  "可安装并启用 rsyslog，或设置 journald Storage=persistent 并创建 /var/log/journal。"),
+         {"good": "enabled", "bad": ["disabled", "not-found"], "weight": 30},
          refs("8.1.4.3", "4")),
     rule("LOG-003", "auditd 单文件容量上限", "audit", "日志审计", "low", ALL,
          "audit.log 容量过小会过早轮转覆盖，影响事件追溯；建议单文件不小于 8 MB。",
@@ -663,10 +711,10 @@ def main() -> None:
     write_json(BP_DIR / "bp-std-linux.json", {
         "blueprint_id": "bp-std-linux",
         "name": "CHSM-HSB L1 · 基础合规（Linux）",
-        "version": "4.2.0",
+        "version": "4.3.0",
         "tier": "standard",
         "summary": "新机交付默认蓝图：对应 CHSM-HSB L1 基础合规级 %d 条规则，覆盖时间同步、账户与口令基础（含 PAM 复杂度/锁定）、"
-                   "历史命令审计、SSH 基础加固、内核网络参数、服务最小化、防火墙、审计服务、基础工具与内核补丁提示。"
+                   "历史命令审计、SSH 基础加固、内核网络参数、服务最小化、高危端口暴露（445/23 等，仅判定）、防火墙、审计服务、基础工具与内核补丁提示。"
                    % len(STD_CODES),
         "applies_to": ALL,
         "rules_pack": PACK_VERSION,
@@ -680,11 +728,11 @@ def main() -> None:
     write_json(BP_DIR / "bp-hardened-linux.json", {
         "blueprint_id": "bp-hardened-linux",
         "name": "CHSM-HSB L2 · 生产加固（Linux）",
-        "version": "4.2.0",
+        "version": "4.3.0",
         "tier": "hardened",
         "summary": "生产环境推荐：在 L1 基础上补齐至 CHSM-HSB L2 生产加固级全量 %d 条规则，覆盖口令生命周期/复杂度/哈希算法、"
                    "SSH 全量加固与端口规范、全部内核/消息队列/IPv6 参数、资源限制、SELinux/AppArmor、日志容量与 cron 权限、"
-                   "无用模块禁用等（/etc/fstab 挂载类规则不检测、不处理）。" % len(RULES),
+                   "数据库/缓存/管理端口不对外监听、无用模块禁用等（/etc/fstab 挂载类规则不检测、不处理）。" % len(RULES),
         "applies_to": ALL,
         "rules_pack": PACK_VERSION,
         "aligned_standards": ALIGNED_FULL,
@@ -699,7 +747,7 @@ def main() -> None:
     write_json(BP_DIR / "bp-check-linux.json", {
         "blueprint_id": "bp-check-linux",
         "name": "只读核查 · 全量基线检查（Linux）",
-        "version": "4.2.0",
+        "version": "4.3.0",
         "tier": "check",
         "summary": "只采集、只判定，不写入任何配置。覆盖 CHSM-HSB L2 全量规则（含人工项与禁止自动项），"
                    "适用于兼容性未验证的主机、生产变更前评估与出报告。",

@@ -147,6 +147,72 @@ def parse_empty_password(output: str) -> str:
     return ",".join(sorted(names)) or "none"
 
 
+def _split_addr_port(local: str) -> tuple[str, int | None]:
+    """把 ss/netstat 的本地地址字段拆成 (host, port)；去掉 %iface 与方括号。"""
+    local = (local or "").strip()
+    if ":" not in local:
+        return "", None
+    host, _, port_s = local.rpartition(":")
+    host = host.split("%", 1)[0].strip()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if host in ("*", ""):
+        host = "0.0.0.0"
+    try:
+        port = int(port_s)
+    except ValueError:
+        return host, None
+    return host, port
+
+
+def parse_listeners(output: str) -> list[tuple[str, str, int]]:
+    """解析 `ss -lntu` 或 `netstat -lntu` 输出，返回 [(proto, host, port)]。"""
+    out: list[tuple[str, str, int]] = []
+    for line in (output or "").splitlines():
+        toks = line.split()
+        if len(toks) < 4:
+            continue
+        netid = toks[0].lower()
+        if netid not in ("tcp", "udp", "tcp6", "udp6"):
+            continue
+        proto = "tcp" if netid.startswith("tcp") else "udp"
+        if netid in ("tcp6", "udp6"):
+            local = toks[3]  # netstat：Proto Recv-Q Send-Q Local ...
+        elif toks[1].upper() in ("LISTEN", "UNCONN"):
+            local = toks[4]  # ss：Netid State Recv-Q Send-Q Local ...
+        else:
+            local = toks[3]
+        host, port = _split_addr_port(local)
+        if port is None:
+            continue
+        out.append((proto, host, port))
+    return out
+
+
+def _is_loopback(host: str) -> bool:
+    return host.startswith("127.") or host in ("::1", "localhost")
+
+
+def listening_ports_value(listeners: list[tuple[str, str, int]], ports: list[str],
+                          scope: str = "any") -> str:
+    """把命中的监听端口拼成状态值；无命中返回 none。
+
+    scope=any 时任意监听（含回环）都算命中；scope=external 时只算非回环监听
+    （0.0.0.0 / :: / 具体网卡 IP），用于数据库、缓存等允许本机使用但不应对外开放的端口。
+    """
+    want = {str(p).strip() for p in ports if str(p).strip()}
+    hits: set[str] = set()
+    for proto, host, port in listeners:
+        if str(port) not in want:
+            continue
+        if scope == "external" and _is_loopback(host):
+            continue
+        hits.add(f"{port}/{proto}@{host}")
+    if not hits:
+        return "none"
+    return ",".join(sorted(hits, key=lambda x: (int(x.split("/", 1)[0]), x)))
+
+
 def os_family_of(*tokens: str) -> str:
     """把 os-release 的 ID / ID_LIKE / 发行版名称归并为平台系统族。"""
     words: set[str] = set()
@@ -1154,10 +1220,20 @@ class SSHExecutor(Executor):
                     return "unknown", self._fail_reason(code, err)
                 return parse_empty_password(out), ""
             if key == "gid0_unique":
-                code, out, err = self._run(asset, ["awk", "-F:", "$4==0{print $1}", "/etc/group"], timeout=15)
+                # 同时检查：主组 GID 为 0 的账户（/etc/passwd 第 4 列）与 GID 为 0 的组（/etc/group 第 3 列）。
+                # 旧实现把 /etc/group 的成员列(第 4 列)当 GID 比较，正常机器也会得到 none 被误判不合规。
+                code, out, err = self._run(
+                    asset, ["awk", "-F:", "$4==0{print $1}", "/etc/passwd"], timeout=15
+                )
                 if code != 0:
                     return "unknown", self._fail_reason(code, err)
-                return parse_uid0(out), ""
+                code2, out2, err2 = self._run(
+                    asset, ["awk", "-F:", "$3==0{print $1}", "/etc/group"], timeout=15
+                )
+                if code2 != 0:
+                    return "unknown", self._fail_reason(code2, err2)
+                names = sorted({n.strip() for n in (out + "\n" + out2).split() if n.strip()})
+                return ",".join(names) or "none", ""
             if key == "system_shell":
                 code, out, err = self._run(
                     asset,
@@ -1302,6 +1378,57 @@ class SSHExecutor(Executor):
                     return "unknown", self._fail_reason(1, err)
             miss = missing_lines(content, required)
             return ("完整", "") if not miss else ("缺失：" + "；".join(miss), "")
+
+        if kind == "listening_port":
+            if "listeners" not in cache:
+                code, out, err = self._run(asset, ["ss", "-lntu"], timeout=15)
+                if code != 0:
+                    code2, out2, err2 = self._run(asset, ["netstat", "-lntu"], timeout=15)
+                    if code2 != 0:
+                        cache["listeners"] = None
+                        return "unknown", self._fail_reason(code, err or err2)
+                    cache["listeners"] = parse_listeners(out2)
+                else:
+                    cache["listeners"] = parse_listeners(out)
+            listeners = cache["listeners"]
+            if listeners is None:
+                return "unknown", "无法获取监听端口列表（ss/netstat 均不可用）"
+            ports = [x.strip() for x in str(key).split(",") if x.strip()]
+            return listening_ports_value(listeners, ports, str(check.get("scope") or "any")), ""
+
+        if kind == "log_service":
+            ck = f"log:{key}"
+            if ck in cache:
+                return cache[ck]
+            state, err = self._read_one(
+                asset, {"check": {"kind": "service_state", "key": key, "expect": "enabled"}}, cache
+            )
+            if err:
+                return "unknown", err
+            val = state
+            if state != "enabled" and self._has_systemd(asset, cache):
+                # 纯 journald 方案：服务在运行，且日志持久化（Storage=persistent，或 auto 且 /var/log/journal 存在）。
+                code_a, out_a, _ = self._run(asset, ["systemctl", "is-active", "systemd-journald"], timeout=10)
+                if code_a == 0 and out_a.strip() in ("active", "activating", "reloading"):
+                    exists, content, _rerr = self._read_file(asset, "/etc/systemd/journald.conf", cache)
+                    storage = ""
+                    for line in (content if exists else "").splitlines():
+                        t = line.strip()
+                        if t and not t.startswith("#") and "=" in t:
+                            k0, _, v0 = t.partition("=")
+                            if k0.strip() == "Storage":
+                                storage = v0.strip().lower()
+                    if storage == "volatile":
+                        persistent = False
+                    elif storage == "persistent":
+                        persistent = True
+                    else:
+                        code_d, _, _ = self._run(asset, ["test", "-d", "/var/log/journal"], timeout=10)
+                        persistent = code_d == 0
+                    if persistent:
+                        val = "journald"
+            cache[ck] = (val, "")
+            return val, ""
 
         return "unknown", f"未实现的检查器：{kind}"
 

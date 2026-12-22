@@ -268,8 +268,8 @@ if new_pack:
     check("每条规则都带标准映射", all(r.get("standards") for r in rules_new))
     check("每条规则首项挂 CHSM-HSB 等级", all(r["standards"][0].startswith("chsm-hsb#L") for r in rules_new))
     l1_codes = {r["code"] for r in rules_new if "chsm-hsb#L1" in r["standards"]}
-    check("L1 基础合规 27 条且同时属于 L2",
-          len(l1_codes) == 27 and all("chsm-hsb#L2" in r["standards"]
+    check("L1 基础合规 30 条且同时属于 L2",
+          len(l1_codes) == 30 and all("chsm-hsb#L2" in r["standards"]
                                       for r in rules_new if r["code"] in l1_codes), len(l1_codes))
     check("所有规则均属于 L2，非 L1 规则只挂 L2",
           all("chsm-hsb#L2" in r["standards"] for r in rules_new)
@@ -280,7 +280,7 @@ if new_pack:
           and all(len({x.split("#")[0] for x in r["standards"]} - {"chsm-hsb"}) >= 2 for r in rules_new))
     check("ISO 27001 参考映射为控制项级",
           all(any(x.startswith("iso27001-2022#A.") for x in r["standards"]) for r in rules_new))
-    check("规则数量覆盖完整基线 67 条", len(rules_new) == 67, len(rules_new))
+    check("规则数量覆盖完整基线 70 条", len(rules_new) == 70, len(rules_new))
     check("新检查器 config_value/kernel_module 已出现",
           any(r["check"]["kind"] == "config_value" for r in rules_new)
           and any(r["check"]["kind"] == "kernel_module" for r in rules_new))
@@ -298,6 +298,16 @@ if new_pack:
     check("SSH 端口规范项不自动改端口（人工）",
           _ssh12["check"]["key"] == "Port" and _ssh12["check"]["expect"] == "51958"
           and _ssh12["remediate"]["mode"] == "manual" and _ssh12["remediate"].get("action") is None)
+    _ports = {r["code"]: r for r in rules_new if r["code"].startswith("PORT-")}
+    check("初始化基线包含高危端口暴露检查（PORT-001~003，L1）",
+          set(_ports) == {"PORT-001", "PORT-002", "PORT-003"}
+          and all(r["check"]["kind"] == "listening_port" and "chsm-hsb#L1" in r["standards"]
+                  and (r.get("remediate") or {}).get("mode") == "manual" for r in _ports.values())
+          and "445" in _ports["PORT-001"]["check"]["key"] and "23" in _ports["PORT-002"]["check"]["key"]
+          and _ports["PORT-003"]["check"].get("scope") == "external",
+          {k: (v["check"].get("key"), v["check"].get("scope")) for k, v in _ports.items()})
+    check("LOG-002 接受 journald 持久化作为等效日志方案",
+          next(r for r in rules_new if r["code"] == "LOG-002")["check"]["kind"] == "log_service")
 
 print("== PAM 策略行读取与修复（麒麟 V10 规范） ==")
 
@@ -368,10 +378,10 @@ check("预生产推荐 L2，测试与初始交付推荐 L1",
       bp_svc.recommend({"compat": "verified", "provider": "idc", "environment": "staging"}) == "bp-hardened-linux"
       and bp_svc.recommend({"compat": "verified", "provider": "public_cloud", "environment": "test"}) == "bp-std-linux"
       and bp_svc.recommend({"compat": "verified", "provider": "virtualization", "environment": "delivery"}) == "bp-std-linux")
-check("L2 与只读核查展开为全量 67 条，L1 为 27 条",
+check("L2 与只读核查展开为全量 70 条，L1 为 30 条",
       len(bp_svc.get("bp-hardened-linux")["rule_codes"]) == len(new_pack["rules"])
       and len(bp_svc.get("bp-check-linux")["rule_codes"]) == len(new_pack["rules"])
-      and len(bp_svc.get("bp-std-linux")["rule_codes"]) == 27)
+      and len(bp_svc.get("bp-std-linux")["rule_codes"]) == 30)
 check("兼容性未验证只推荐只读核查",
       bp_svc.recommend({"compat": "pending", "provider": "public_cloud", "environment": "production"}) == "bp-check-linux")
 from app.services import assets as assets_partial  # noqa: E402
@@ -524,6 +534,79 @@ check("配置目录缺失返回 missing-dir", read.values[engine.state_key(audit
 check("missing-dir 按未知处理（不自动新建孤立配置）", engine.evaluate(auditd_rule, "missing-dir")["status"] == "unknown")
 check("目录存在时缺配置返回 missing", read.values[engine.state_key(pwq_rule)] == "missing", str(read.values))
 check("缺配置文件的合法项仍判不合规可修", engine.evaluate(pwq_rule, "missing")["status"] == "noncompliant")
+
+print("== 高危端口 / GID0 / 日志服务 ==")
+_ss_out = """Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+tcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:*
+tcp LISTEN 0 4096 [::]:22 [::]:*
+udp UNCONN 0 0 127.0.0.53%lo:53 0.0.0.0:*
+tcp LISTEN 0 4096 127.0.0.1:3306 0.0.0.0:*
+tcp LISTEN 0 4096 0.0.0.0:445 0.0.0.0:*
+"""
+_ls = ssh.parse_listeners(_ss_out)
+check("ss 输出解析监听端口",
+      ("tcp", "0.0.0.0", 22) in _ls and ("tcp", "::", 22) in _ls
+      and ("udp", "127.0.0.53", 53) in _ls and len(_ls) == 5, str(_ls))
+check("高危端口命中 445",
+      ssh.listening_ports_value(_ls, ["135", "137", "138", "139", "445"], "any") == "445/tcp@0.0.0.0",
+      ssh.listening_ports_value(_ls, ["135", "137", "138", "139", "445"], "any"))
+check("未监听高危端口返回 none", ssh.listening_ports_value(_ls, ["23", "21"], "any") == "none")
+check("仅回环监听的数据端口按 external 放行",
+      ssh.listening_ports_value(_ls, ["3306"], "external") == "none")
+check("数据端口监听所有地址判对外暴露",
+      ssh.listening_ports_value([("tcp", "0.0.0.0", 3306)], ["3306"], "external") == "3306/tcp@0.0.0.0")
+_ns_out = """Active Internet connections (only servers)
+Proto Recv-Q Send-Q Local Address Foreign Address State
+tcp 0 0 0.0.0.0:23 0.0.0.0:* LISTEN
+tcp6 0 0 :::445 :::* LISTEN
+udp 0 0 0.0.0.0:69 0.0.0.0:*
+"""
+_ns = ssh.parse_listeners(_ns_out)
+check("netstat 输出解析监听端口",
+      ("tcp", "0.0.0.0", 23) in _ns and ("tcp", "::", 445) in _ns and ("udp", "0.0.0.0", 69) in _ns, str(_ns))
+_port_rule = {"code": "PORT-001", "check": {"kind": "listening_port", "key": "135,137,138,139,445",
+                                            "expect": "none", "scope": "any"}}
+_ex_ports = FakeReadSSH({("ss", "-lntu"): (0, _ss_out, "")})
+_pv, _pe = _ex_ports._read_one({"id": "A", "privilege": "none"}, _port_rule, {})
+check("listening_port 读取命中 445", _pv == "445/tcp@0.0.0.0" and not _pe, f"{_pv} {_pe}")
+_ex_ports2 = FakeReadSSH({("ss", "-lntu"): (127, "", "ss: command not found"),
+                          ("netstat", "-lntu"): (0, _ns_out, "")})
+_pv2, _pe2 = _ex_ports2._read_one({"id": "A", "privilege": "none"}, _port_rule, {})
+check("ss 缺失时回退 netstat", _pv2 == "445/tcp@::" and not _pe2, f"{_pv2} {_pe2}")
+
+_gid_rule = {"code": "ACCT-007", "check": {"kind": "account_check", "key": "gid0_unique", "expect": "root"}}
+_ex_acct = FakeReadSSH({
+    ("awk", "-F:", "$4==0{print $1}", "/etc/passwd"): (0, "root\n", ""),
+    ("awk", "-F:", "$3==0{print $1}", "/etc/group"): (0, "root\n", ""),
+})
+_gv, _ge = _ex_acct._read_one({"id": "A", "privilege": "none"}, _gid_rule, {})
+check("GID 0 唯一读取正确字段（正常仅 root）", _gv == "root" and not _ge, f"{_gv} {_ge}")
+_ex_acct2 = FakeReadSSH({
+    ("awk", "-F:", "$4==0{print $1}", "/etc/passwd"): (0, "root\nops2\n", ""),
+    ("awk", "-F:", "$3==0{print $1}", "/etc/group"): (0, "root\n", ""),
+})
+_gv2, _ = _ex_acct2._read_one({"id": "A", "privilege": "none"}, _gid_rule, {})
+check("存在额外 GID 0 账户判不合规", _gv2 == "ops2,root" and not engine.compare("account_check", _gv2, "root"), _gv2)
+
+_log_rule = {"code": "LOG-002", "check": {"kind": "log_service", "key": "rsyslog",
+                                          "expect": "enabled,journald", "op": "in"}}
+_ex_log = FakeReadSSH({
+    ("sh", "-c", "command -v systemctl"): (0, "/usr/bin/systemctl\n", ""),
+    ("systemctl", "is-enabled", "rsyslog"): (1, "not-found\n", ""),
+    ("systemctl", "is-active", "systemd-journald"): (0, "active\n", ""),
+    ("test", "-d", "/var/log/journal"): (0, "", ""),
+    ("cat", "/etc/systemd/journald.conf"): (1, "", "cat: /etc/systemd/journald.conf: No such file or directory"),
+})
+_lv, _le = _ex_log._read_one({"id": "A", "privilege": "none"}, _log_rule, {})
+check("未装 rsyslog 但 journald 持久化时 LOG-002 合规",
+      _lv == "journald" and not _le and engine.compare("log_service", _lv, "enabled,journald", "in"),
+      f"{_lv} {_le}")
+_ex_log2 = FakeReadSSH({
+    ("sh", "-c", "command -v systemctl"): (0, "/usr/bin/systemctl\n", ""),
+    ("systemctl", "is-enabled", "rsyslog"): (0, "enabled\n", ""),
+})
+_lv2, _ = _ex_log2._read_one({"id": "A", "privilege": "none"}, _log_rule, {})
+check("rsyslog 已启用时 LOG-002 合规", _lv2 == "enabled" and engine.compare("log_service", _lv2, "enabled,journald", "in"), _lv2)
 
 print("== RHEL 系真机兼容：probe/老 systemd/rpm 虚拟提供 ==")
 
@@ -1237,7 +1320,7 @@ try:
     engine.sync_packs(force=False)
     _codes = {r["code"] for r in engine.pack_rules(_active_ver)}
     check("规则包删减规则后旧快照同步清理（无 MNT-001 残留）",
-          "MNT-001" not in _codes and len(_codes) == 67, len(_codes))
+          "MNT-001" not in _codes and len(_codes) == len(engine.load_pack_files(force=True)[-1]["rules"]), len(_codes))
 finally:
     _db2.close()
     _cfg2.VAR_DIR, _cfg2.DB_PATH = _saved_cfg3
