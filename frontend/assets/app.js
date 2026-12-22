@@ -1328,8 +1328,6 @@ async function openHostEdit(assetId) {
   const envs = [['delivery', '初始交付'], ['test', '测试环境'], ['staging', '预生产'], ['production', '生产环境']];
   const envOpts = `<option value="" ${form.environment ? '' : 'selected'} disabled>请选择环境（必填）</option>` +
     envs.map(([v, l]) => `<option value="${v}" ${form.environment === v ? 'selected' : ''}>${l}</option>`).join('');
-  const compats = [['verified', '已验证（可选 L1 / L2 基线）'], ['pending', '待验证（仅允许只读核查）'], ['eol', '已停止维护（EOL）']];
-  const compatOpts = compats.map(([v, l]) => `<option value="${v}" ${form.compat === v ? 'selected' : ''}>${l}</option>`).join('');
   openModal(`
     ${modalHead('编辑主机', `${a.hostname || ''} · ${origIp}`)}
     <div class="modal-body">
@@ -1339,13 +1337,9 @@ async function openHostEdit(assetId) {
         <div class="field"><label>SSH 密码 *</label><input id="e_pass" type="password" autocomplete="new-password" value="${esc(origPass)}" placeholder="登录口令"></div>
         <div class="field"><label>SSH 端口</label><input id="e_port" value="${esc(origPort)}"></div>
         <div class="field"><label>环境 *</label><select id="e_env">${envOpts}</select></div>
+        <div class="field" style="grid-column:1/-1"><label>备注</label><input id="e_note" value="${esc(form.note || '')}" placeholder="可选"></div>
       </div>
-      <div class="form-grid mt12">
-        <div class="field"><label>系统兼容性</label><select id="e_compat">${compatOpts}</select></div>
-        <div class="field"><label>负责人</label><input id="e_owner" value="${esc(form.owner || '')}" placeholder="可选"></div>
-        <div class="field"><label>备注</label><input id="e_note" value="${esc(form.note || '')}" placeholder="可选"></div>
-      </div>
-      <div class="banner info">${ico('info')}<div>${form.has_password ? '该主机已保存 SSH 口令（密码栏已自动填入），状态正常时直接复用现有连接：' : '该主机尚未保存 SSH 口令（如自动导入的云主机），填写后才能连接：'}只改环境、兼容性、负责人或备注会直接保存，<b>不会重新连接校验</b>；只有修改管理 IP、SSH 账号、密码或端口时才重新连接并核对主机指纹。</div></div>
+      <div class="banner info">${ico('info')}<div>${form.has_password ? '该主机已保存 SSH 口令（密码栏已自动填入），状态正常时直接复用现有连接：' : '该主机尚未保存 SSH 口令（如自动导入的云主机），填写后才能连接：'}只改环境或备注会直接保存，<b>不会重新连接校验</b>；只有修改管理 IP、SSH 账号、密码或端口时才重新连接并核对主机指纹，系统兼容性由系统按识别结果自动判断。</div></div>
     </div>
     <div class="modal-foot">
       <button class="btn" onclick="closeModal()">取消</button>
@@ -1362,8 +1356,6 @@ async function submitHostEdit(assetId) {
   const port = String(parseInt(val('e_port') || '22', 10) || 22);
   const environment = val('e_env');
   const envLabel = { delivery: '初始交付', test: '测试环境', staging: '预生产', production: '生产环境' }[environment] || environment;
-  const compat = val('e_compat');
-  const owner = val('e_owner').trim();
   const note = val('e_note').trim();
   if (!ip || !username) { toast('请填写管理 IP 和 SSH 用户名', true); return; }
   if (!password && !(S.editOrig && S.editOrig.password)) { toast('请填写 SSH 密码', true); return; }
@@ -1374,8 +1366,6 @@ async function submitHostEdit(assetId) {
   if (!connChanged) {
     const payload = {};
     if (environment && environment !== a.environment) payload.environment = environment;
-    if (compat && compat !== a.compat) payload.compat = compat;
-    if (owner !== (a.owner || '')) payload.owner = owner || null;
     if (note !== (a.note || '')) payload.note = note || null;
     if (!Object.keys(payload).length) { closeModal(); return; }
     if (btn) btn.disabled = true;
@@ -1402,7 +1392,6 @@ async function submitHostEdit(assetId) {
   }
   if (btn) { btn.disabled = false; btn.textContent = oldText; }
   const fam = OS_FAMILY_LABELS[info.os_family] || info.os_family || '其他';
-  const compatLabel = { verified: '已验证（可选 L1 / L2 基线）', pending: '待验证（仅允许只读核查）', eol: '已停止维护（EOL）' }[compat] || compat;
   confirmDialog({
     title: '确认保存主机',
     sub: `${info.hostname || ip} · ${ip}`,
@@ -1414,7 +1403,7 @@ async function submitHostEdit(assetId) {
         <dt>管理 IP</dt><dd class="mono">${esc(ip)}${info.ssh_port && info.ssh_port !== 22 ? ':' + esc(String(info.ssh_port)) : ''}</dd>
         <dt>操作系统</dt><dd>${esc(info.os_name)} ${esc(info.os_version)}（${esc(info.arch)}）</dd>
         <dt>系统族</dt><dd>${esc(fam)}</dd>
-        <dt>兼容性</dt><dd>${esc(compatLabel)}</dd>
+        <dt>系统兼容性</dt><dd>${info.compat === 'verified' ? '已验证（可选 L1 / L2 基线）' : '待验证（仅允许只读核查）'}</dd>
         <dt>SSH 账号</dt><dd>${esc(info.username)}</dd>
         <dt>提权方式</dt><dd>${esc(info.privilege_label || '不提权')}</dd>
         <dt>环境</dt><dd>${esc(envLabel)}</dd>
@@ -1424,7 +1413,7 @@ async function submitHostEdit(assetId) {
     onOk: async () => {
       await api('POST', `/api/v1/assets/${assetId}/reconnect`, {
         management_ip: ip, username, password, ssh_port: parseInt(port, 10), fingerprint: info.fingerprint,
-        environment, compat, owner, note,
+        environment, note,
       });
       toast('主机已更新：连接参数与系统信息已刷新');
       await renderHosts();

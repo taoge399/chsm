@@ -1728,10 +1728,11 @@ try:
     _admin = {"username": "admin", "display": "平台管理员", "role": "admin"}
     _viewer = {"username": "viewer", "display": "只读", "role": "viewer"}
     _ef = assets_svc.edit_form("AST-EDIT-1", _admin)
-    check("编辑主机表单回填：已保存的 SSH 口令解密预填",
+    check("编辑主机表单回填：已保存的 SSH 口令解密预填，不含兼容性/负责人",
           _ef["password"] == "OldPass#2026" and _ef["has_password"] is True
           and _ef["username"] == "olduser" and _ef["management_ip"] == "10.1.2.3"
-          and _ef["ssh_port"] == 22 and _ef["environment"] == "", str(_ef)[:200])
+          and _ef["ssh_port"] == 22 and _ef["environment"] == ""
+          and "compat" not in _ef and "owner" not in _ef, str(_ef)[:200])
     try:
         assets_svc.edit_form("AST-EDIT-1", _viewer)
         _ef_blocked = False
@@ -1800,13 +1801,13 @@ try:
         _rec = assets_svc.reconnect_asset("AST-EDIT-1", {
             "management_ip": "10.1.2.3", "username": "olduser", "password": "NewPass#2026",
             "ssh_port": 2222, "environment": "test", "fingerprint": "SHA256:fakefinger",
-            "owner": "张三", "note": "已补全连接", "compat": "verified",
+            "note": "已补全连接",
         }, _admin)
         _erow = _pdb.query_one("SELECT * FROM assets WHERE id=?", ("AST-EDIT-1",))
-        check("编辑主机重新连接成功后写回连接参数与探测信息",
+        check("编辑主机重新连接成功后写回连接参数与探测信息（兼容性由系统判定）",
               _rec["environment"] == "test" and _rec["compat"] == "verified"
               and _rec["management_ip"] == "10.1.2.3" and _rec["ssh_port"] == 2222
-              and _rec["owner"] == "张三" and _rec["note"] == "已补全连接"
+              and _rec["owner"] is None and _rec["note"] == "已补全连接"
               and _rec["status"] == "online" and _rec["os_name"] == "Ubuntu"
               and _rec["privilege"] == "sudo" and _rec["hostname"] == "old-name"
               and _rec["has_password"] is True, str(_rec)[:300])

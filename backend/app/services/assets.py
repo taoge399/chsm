@@ -419,8 +419,6 @@ def edit_form(asset_id: str, user: dict) -> dict:
         "password": password,
         "has_password": bool(row.get("ssh_password")),
         "environment": row.get("environment") or "",
-        "compat": row.get("compat") or "pending",
-        "owner": row.get("owner") or "",
         "note": row.get("note") or "",
     }
 
@@ -429,7 +427,7 @@ def reconnect_asset(asset_id: str, payload: dict, user: dict) -> dict:
     """编辑主机时更新连接参数：与新增主机一样「探测 → 核对指纹 → 写回」。
 
     指纹必须与探测时展示的一致；密码留空时沿用该主机已保存的口令（未保存口令则必须填写）。
-    系统族/OS/提权方式等由探测结果更新；环境、兼容性、负责人、备注按表单提交。
+    系统族/OS/提权方式/兼容性结论均由探测结果自动判定；环境、备注按表单提交。
     """
     require(user, "asset.write", "编辑主机")
     row = raw_asset(asset_id)
@@ -452,14 +450,11 @@ def reconnect_asset(asset_id: str, payload: dict, user: dict) -> dict:
                        hint="可选：production / staging / test / delivery")
     if env != row.get("environment"):
         require(user, "system.admin", "变更主机环境属性")
-    compat_in = str(payload.get("compat") or "").strip().lower()
-    if compat_in and compat_in not in COMPAT_VALUES:
-        raise ApiError(E_PARAM, f"未知兼容性取值：{compat_in}", 422,
-                       hint=f"可选：{'/'.join(sorted(COMPAT_VALUES))}")
     info = _discover(ip, port, username, password)
     if info["fingerprint"] != fingerprint:
         raise ApiError(E_CONFLICT, f"主机指纹不一致（探测到 {info['fingerprint']}），已拒绝保存", 409,
                        hint="主机密钥可能在两次连接间发生变化，请重新探测并核对")
+    compat = _initial_compat(info["os_family"])
     data = {
         "management_ip": ip,
         "ssh_port": port,
@@ -472,18 +467,11 @@ def reconnect_asset(asset_id: str, payload: dict, user: dict) -> dict:
         "privilege": info["privilege"],
         "sudo_mode": info["sudo_mode"],
         "environment": env,
+        "compat": compat,
         "status": "online",
     }
     if not row.get("hostname") and info.get("hostname"):
         data["hostname"] = info["hostname"]
-    if compat_in:
-        if compat_in != row.get("compat"):
-            require(user, "system.admin", "变更兼容性验证结论")
-            data["compat"] = compat_in
-    elif not row.get("compat") or row.get("compat") == "pending":
-        data["compat"] = _initial_compat(info["os_family"])
-    if "owner" in payload:
-        data["owner"] = payload.get("owner") or None
     if "note" in payload:
         data["note"] = payload.get("note") or None
     try:
@@ -499,7 +487,7 @@ def reconnect_asset(asset_id: str, payload: dict, user: dict) -> dict:
     audit.audit(user["username"], "asset.reconnected", asset_id, result="success",
                 detail={"ip": ip, "os": f"{info['os_name']} {info['os_version']}",
                         "family": info["os_family"], "privilege": info["privilege"],
-                        "env": env, "compat": data.get("compat") or row.get("compat")})
+                        "env": env, "compat": compat})
     return get_asset(asset_id)
 
 
