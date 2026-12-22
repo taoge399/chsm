@@ -1868,6 +1868,38 @@ function sevLabel(sev) {
   return sev || '';
 }
 
+function cloudItemCompact(it) {
+  // 体检结果表的云侧检查项只显示结论摘要，逐条明细统一由页面下方「天翼云云资源只读检查」面板展示
+  const raw = String(it.value || '');
+  const i = raw.indexOf('|');
+  if (i < 0) return null;
+  const head = raw.slice(0, i).trim().toLowerCase();
+  const detail = raw.slice(i + 1).trim();
+  const code = String(it.code || '');
+  if (head === 'not-cloud') return { text: '未关联天翼云主机，不适用', note: '' };
+  const note = '完整明细见下方「天翼云云资源只读检查」';
+  if (code === 'CLOUD-001') {
+    const m = detail.match(/共\s*(\d+)\s*个子网/);
+    const n = m ? Number(m[1]) : null;
+    // 兼容历史体检记录：旧版判定头为子网数量（≥2 合规）
+    const ok = head === 'compliant' || (/^\d+$/.test(head) && Number(head) >= 2);
+    if (ok) return { text: `符合要求（${n == null ? '子网规划可扩展' : '共 ' + n + ' 个子网'}）`, note };
+    return { text: `不符合要求（${n ? '共 ' + n + ' 个子网' : '无子网'}）`, note };
+  }
+  if (code === 'CLOUD-002') {
+    if (head === 'compliant') return { text: '符合要求（安全组入方向规则最小化）', note };
+    if (detail.indexOf('未关联任何安全组') >= 0) return { text: '不符合要求（云主机未关联任何安全组）', note };
+    if (detail.indexOf('在云侧不存在') >= 0 || detail.indexOf('的安全组不存在') >= 0) {
+      return { text: '不符合要求（关联的安全组在云侧不存在）', note };
+    }
+    const parts = detail.split('｜').map((x) => x.trim()).filter(Boolean);
+    const groups = parts.filter((p) => /：\s*入方向/.test(p) || p.indexOf('：入方向') >= 0).length || parts.length;
+    const violations = (detail.match(/入方向\s+/g) || []).length;
+    return { text: `不符合要求（${groups} 个安全组，${violations} 条违规规则）`, note };
+  }
+  return null;
+}
+
 function renderCheckBody(keepScroll) {
   const el = document.getElementById('checkBody');
   if (!el) return;
@@ -1965,11 +1997,14 @@ function renderCheckBody(keepScroll) {
     const stt = itemStatus(it, run);
     const canFix = !verified && (it.action === 'auto' || it.action === 'confirm') && !it.skipped;
     const sev = it.severity ? `<span class="sev ${esc(it.severity)}">${esc(sevLabel(it.severity))}</span>` : '';
-    const same = it.action === 'compliant' || String(it.current) === String(it.target);
+    const isSame = it.action === 'compliant' || String(it.current) === String(it.target);
     const wideCls = String(it.code || '').startsWith('CLOUD-') ? ' wide' : '';
-    const valHtml = same
-      ? `<span class="val-box${wideCls} ${it.action === 'compliant' ? 'good' : ''}">${esc(it.current)}</span>`
-      : `<span class="val-box bad${wideCls}">${esc(it.current)}</span><span class="val-arrow">→</span><span class="val-box good${wideCls}">${esc(it.target)}</span>`;
+    const compact = String(it.code || '').startsWith('CLOUD-') ? cloudItemCompact(it) : null;
+    const curTxt = compact ? compact.text : it.current;
+    const valHtml = (isSame
+      ? `<span class="val-box${wideCls} ${it.action === 'compliant' ? 'good' : ''}">${esc(curTxt)}</span>`
+      : `<span class="val-box bad${wideCls}">${esc(curTxt)}</span><span class="val-arrow">→</span><span class="val-box good${wideCls}">${esc(it.target)}</span>`)
+      + (compact && compact.note ? `<div class="small muted" style="margin-top:3px">${esc(compact.note)}</div>` : '');
     return `<tr>
       <td class="nowrap">${badge(stt.cls, stt.label)}</td>
       <td>

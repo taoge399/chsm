@@ -1028,9 +1028,11 @@ def cloud_security_group_value(ctx: dict) -> str:
         if missing:
             parts.append("关联的安全组不存在：" + "、".join(missing))
         return "noncompliant|" + " ｜ ".join(parts)
+    if missing:
+        # 关联的安全组在云侧查不到：入方向规则无从核对，不能按合规处理
+        return "noncompliant|关联的安全组在云侧不存在：" + "、".join(missing)
     names = "、".join(f"{sg.get('security_group_name') or sg.get('security_group_id')}({sg.get('security_group_id')})" for sg in sgs)
-    tail = ("；关联的安全组不存在：" + "、".join(missing)) if missing else ""
-    return f"compliant|安全组 {names or '（无）'} 入方向规则符合最小化要求{tail}"
+    return f"compliant|安全组 {names or '（无）'} 入方向规则符合最小化要求"
 
 
 def asset_cloud_check(asset_id: str) -> dict:

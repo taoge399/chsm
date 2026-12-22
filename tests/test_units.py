@@ -1641,6 +1641,11 @@ check("安全组规则值格式与判定：不合规列出安全组与规则，�
       and engine.evaluate(_cloud_sg_rule, ctyun.cloud_security_group_value(_c1))["status"] == "noncompliant"
       and ctyun.cloud_security_group_value(_c2).startswith("compliant|")
       and engine.evaluate(_cloud_sg_rule, ctyun.cloud_security_group_value(_c2))["status"] == "compliant")
+_sg_missing = {"linked": True, "security_groups": [], "missing_security_group_ids": ["sg-gone"]}
+check("关联的安全组在云侧不存在时判不合规（不当作合规）",
+      ctyun.cloud_security_group_value(_sg_missing).startswith("noncompliant|")
+      and "sg-gone" in ctyun.cloud_security_group_value(_sg_missing)
+      and engine.evaluate(_cloud_sg_rule, ctyun.cloud_security_group_value(_sg_missing))["status"] == "noncompliant")
 check("非云主机（未关联）云检查项判不适用视为合规，显示不适用文案",
       ctyun.cloud_vpc_value({"linked": False}).startswith("not-cloud|")
       and engine.evaluate(_cloud_rule, ctyun.cloud_vpc_value({"linked": False}))["status"] == "compliant"
