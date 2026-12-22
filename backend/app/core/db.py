@@ -455,6 +455,14 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
             "ALTER TABLE assets ADD COLUMN cloud_synced_at TEXT",
         ],
     ),
+    (
+        10,
+        [
+            # 环境改为必填项、不设默认：此前由云主机自动识别导入时默认写入的「初始交付」重置为待补充
+            "UPDATE assets SET environment='' WHERE cloud_instance_id <> '' AND environment='delivery' "
+            "AND note LIKE '%由天翼云只读 OpenAPI 自动识别导入%'",
+        ],
+    ),
 ]
 
 

@@ -117,6 +117,8 @@ def precheck(order: dict, actor: str, progress=None) -> dict:
         row = assets_svc.raw_asset(asset_id)
         blockers: list[str] = []
         warnings: list[str] = []
+        if not row["environment"] or row["environment"] not in policy.ENV_POLICY:
+            blockers.append("主机环境待补充，请先补充主机环境")
         probe = ex.probe(row)
         if not probe.reachable:
             blockers.append(probe.detail or "主机不可达")
@@ -181,7 +183,7 @@ def precheck(order: dict, actor: str, progress=None) -> dict:
                 "credential_ref": row["credential_ref"],
                 "has_password": bool(row.get("ssh_password")),
                 "environment": row["environment"],
-                "environment_label": policy.ENV_LABEL.get(row["environment"], row["environment"]),
+                "environment_label": policy.ENV_LABEL.get(row["environment"], row["environment"]) if row["environment"] else "待补充",
                 "compat": row["compat"],
                 "lifecycle": row["lifecycle"],
                 "reachable": probe.reachable,

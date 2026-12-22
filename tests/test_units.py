@@ -1675,6 +1675,17 @@ try:
               and _crow[0]["cloud_instance_id"] == "ecs-1" and _crow[0]["management_ip"] == "1.2.3.4"
               and _crow[0]["business_ip"] == "10.0.0.5" and _crow[0]["os_family"] == "other"
               and _crow[0]["compat"] == "pending" and "云主机" in (_crow[0]["tags"] or ""), str(_sr)[:300])
+        check("自动导入云主机环境不设默认（待补充）",
+              _crow[0]["environment"] == "" and assets_svc.get_asset(_crow[0]["id"])["environment_label"] == "待补充")
+        from app.services import orders as _orders_svc
+        try:
+            _orders_svc.check(_crow[0]["id"], {"username": "admin", "display": "平台管理员", "role": "admin"})
+            _blocked = False
+            _berr = ""
+        except ApiError as _bexc:
+            _blocked = True
+            _berr = _bexc.message
+        check("环境待补充时后端拒绝体检", _blocked and "环境待补充" in _berr, _berr)
         _sr2 = ctyun.sync_hosts("tester", {})
         _crow2 = _pdb.query("SELECT * FROM assets WHERE deleted_at IS NULL")
         check("再次识别不重复导入并按实例 ID 关联已有资产",

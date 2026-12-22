@@ -154,6 +154,7 @@ const ENV_META = {
   staging: { badge: 'warn', ava: 'amber' },
   test: { badge: 'info', ava: '' },
   delivery: { badge: 'violet', ava: 'violet' },
+  '': { badge: 'warn', ava: '' },
 };
 
 function envBadgeCls(env) { return (ENV_META[env] || {}).badge || 'slate'; }
@@ -684,8 +685,8 @@ async function renderHosts() {
 
   const envCounts = { all: S.assets.length };
   S.assets.forEach((a) => { envCounts[a.environment] = (envCounts[a.environment] || 0) + 1; });
-  const envOrder = ['production', 'staging', 'test', 'delivery'];
-  const envLabelMap = { production: '生产', staging: '预生产', test: '测试', delivery: '初始交付' };
+  const envOrder = ['production', 'staging', 'test', 'delivery', ''];
+  const envLabelMap = { production: '生产', staging: '预生产', test: '测试', delivery: '初始交付', '': '待补充' };
   const present = envOrder.filter((k) => envCounts[k]);
   const segHtml = [['all', '全部']].concat(present.map((k) => [k, envLabelMap[k] || k])).map(([k, label]) =>
     `<button class="${S.hostEnv === k ? 'on' : ''}" onclick="setHostEnv('${k}')">${esc(label)} <span class="cnt">${envCounts[k] || 0}</span></button>`).join('');
@@ -772,9 +773,7 @@ function paintHostTable() {
       <td class="col-actions"><div class="acts">
         ${canRun ? `<button class="btn sm soft" onclick="openCheck('${esc(a.id)}')">${ico('shield')}体检</button>` : ''}
         <button class="btn sm icon act-secondary" title="连通测试" aria-label="连通测试" onclick="hostAction('${esc(a.id)}','test')">${ico('activity')}</button>
-        ${canWrite ? `<button class="btn sm icon act-secondary" title="关联天翼云云主机" aria-label="关联天翼云云主机" onclick="openCloudBind('${esc(a.id)}')">${ico('cloud')}</button>
-        <button class="btn sm icon act-secondary" title="编辑主机" aria-label="编辑主机" onclick="openHostEdit('${esc(a.id)}')">${ico('edit')}</button>
-        <button class="btn sm icon act-secondary" title="信任主机指纹" aria-label="信任主机指纹" onclick="hostAction('${esc(a.id)}','trust-host')">${ico('key')}</button>
+        ${canWrite ? `<button class="btn sm icon act-secondary" title="编辑主机" aria-label="编辑主机" onclick="openHostEdit('${esc(a.id)}')">${ico('edit')}</button>
         <button class="btn sm icon danger act-secondary" title="删除主机" aria-label="删除主机" onclick="hostDelete('${esc(a.id)}')">${ico('trash')}</button>` : ''}
       </div></td>
     </tr>`;
@@ -792,6 +791,31 @@ function clearHostFilter() {
   const seg = document.getElementById('envSeg');
   if (seg) seg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.getAttribute('data-env') === 'all'));
   paintHostTable();
+}
+
+/* 体检前置条件：环境已补充 + 连通性正常，二者同时满足才允许体检 */
+function showEnvMissing(rows, batch) {
+  const list = rows || [];
+  if (!list.length) return;
+  const multi = batch && list.length > 1;
+  const items = list.map((a) => `<tr><td><b>${esc(a.hostname || a.id || '')}</b><div class="cell-sub mono">${esc(a.management_ip || '')}</div></td><td><span class="tag amber">待补充</span></td></tr>`).join('');
+  const only = list.length === 1 ? list[0] : null;
+  openModal(`
+    ${modalHead('无法体检：主机环境待补充', only ? `${only.hostname || only.id} · ${only.management_ip || ''}` : `${list.length} 台主机`)}
+    <div class="modal-body">
+      <div class="banner warn">${ico('alert')}<div><b>${multi ? `以下 ${list.length} 台主机环境待补充，已取消体检：` : '主机环境待补充，无法开始体检。'}</b>环境为必填项，请先补充环境（生产环境 / 预生产 / 测试环境 / 初始交付）。</div></div>
+      <div class="tbl-wrap mt12"><table class="tbl"><thead><tr><th>主机</th><th>环境</th></tr></thead><tbody>${items}</tbody></table></div>
+      <div class="small muted mt12">环境还会决定体检默认推荐的蓝图（生产/预生产 → L2 加固，测试/初始交付 → L1 基础合规）与修复并发策略。</div>
+    </div>
+    <div class="modal-foot">
+      ${only && can('asset.write') ? `<button class="btn" onclick="closeModal();openHostEdit('${esc(only.id || '')}')">${ico('edit')}编辑主机 / 补充环境</button>` : ''}
+      <button class="btn primary" onclick="closeModal()">知道了</button>
+    </div>`, true);
+}
+
+function envMissingRows(ids) {
+  return ids.map((id) => (S.assets || []).find((x) => x.id === id) || { id, hostname: id, management_ip: '', environment: '' })
+    .filter((a) => !a.environment);
 }
 
 /* 体检前先检查主机连通性：连通性异常只提示，不进入体检/不下发体检 */
@@ -848,7 +872,8 @@ function showConnFail(rows, batch) {
 async function openCheck(assetId, opts) {
   const o = opts || {};
   if (!o.skipProbe) {
-    const a = (S.assets || []).find((x) => x.id === assetId) || { id: assetId, hostname: assetId, management_ip: '' };
+    const a = (S.assets || []).find((x) => x.id === assetId) || { id: assetId, hostname: assetId, management_ip: '', environment: '' };
+    if (!a.environment) { showEnvMissing([a], false); return; }
     toast('正在检查主机连通性…');
     const pr = await probeHostForCheck(assetId, { useCache: true });
     if (!pr.ok) {
@@ -1054,7 +1079,7 @@ async function syncCloudHosts() {
       ${modalHead('识别天翼云主机', '只读调用 OpenAPI 拉取云主机实例，自动关联已有主机，未匹配的云主机自动导入主机列表')}
       <div class="modal-body">
         <div class="banner ${done ? 'ok' : 'warn'}">${ico(done ? 'checkCircle' : 'alert')}<div>已扫描 <b>${r.region_count}</b> 个资源池，发现 <b>${r.instance_count}</b> 台云主机：关联已有主机 <b>${matched.length}</b> 台，新增导入主机列表 <b>${imported.length}</b> 台${r.unmatched_count ? `；<b>${r.unmatched_count}</b> 台已纳管主机暂未匹配到云主机` : ''}${skipped.length ? `；<b>${skipped.length}</b> 台未导入` : ''}。</div></div>
-        ${allRows.length ? `<div class="tbl-wrap mt12"><table class="tbl"><thead><tr><th>处理</th><th>主机</th><th>云主机实例</th><th>资源池 / VPC</th><th>说明</th></tr></thead><tbody>${allRows.map((m) => `<tr><td>${m.created ? '<span class="tag blue">新增导入</span>' : '<span class="tag">已关联</span>'}</td><td>${esc(m.hostname)}<div class="cell-sub mono">${esc(m.management_ip || '')}</div></td><td>${esc(m.instance_name || m.instance_id)}<div class="cell-sub mono">${esc(m.instance_id)}</div></td><td>${esc(m.region_name || m.region_id)}<div class="cell-sub">${esc(m.vpc_name || m.vpc_id || '')}</div></td><td class="small muted">${esc(m.match || '')}${m.created ? '<div class="cell-sub">环境：初始交付，待补全 SSH 凭据</div>' : ''}</td></tr>`).join('')}</tbody></table></div>` : ''}
+        ${allRows.length ? `<div class="tbl-wrap mt12"><table class="tbl"><thead><tr><th>处理</th><th>主机</th><th>云主机实例</th><th>资源池 / VPC</th><th>说明</th></tr></thead><tbody>${allRows.map((m) => `<tr><td>${m.created ? '<span class="tag blue">新增导入</span>' : '<span class="tag">已关联</span>'}</td><td>${esc(m.hostname)}<div class="cell-sub mono">${esc(m.management_ip || '')}</div></td><td>${esc(m.instance_name || m.instance_id)}<div class="cell-sub mono">${esc(m.instance_id)}</div></td><td>${esc(m.region_name || m.region_id)}<div class="cell-sub">${esc(m.vpc_name || m.vpc_id || '')}</div></td><td class="small muted">${esc(m.match || '')}${m.created ? '<div class="cell-sub">环境待补充、SSH 凭据待补全</div>' : ''}</td></tr>`).join('')}</tbody></table></div>` : ''}
         ${skipped.length ? `<div class="banner warn mt12">${ico('alert')}<div>${skipped.length} 台云主机未导入：${esc(skipped.slice(0, 3).map((s) => (s.instance_name || s.instance_id) + ' ' + s.reason).join('；'))}${skipped.length > 3 ? ' 等' : ''}</div></div>` : ''}
         ${errors.length ? `<div class="banner err mt12">${ico('alert')}<div>${errors.length} 个资源池调用失败：${esc(errors.slice(0, 3).map((e) => (e.region_name || e.region_id) + ' ' + e.error).join('；'))}${errors.length > 3 ? ' 等' : ''}</div></div>` : ''}
         ${!r.instance_count && !errors.length ? `<div class="banner info mt12">${ico('info')}<div>所选资源池下没有发现云主机实例，因此没有可自动关联或导入的云主机。如账号下确实没有云主机，可到「系统设置 → 天翼云只读凭据」或体检页下方使用云资源只读检查查看 VPC/安全组是否存在不合规项。</div></div>` : ''}
@@ -1216,7 +1241,8 @@ function openHostModal() {
         <div class="field"><label>SSH 用户名 *</label><input id="f_user" placeholder="root" value="root"></div>
         <div class="field"><label>SSH 密码 *</label><input id="f_pass" type="password" autocomplete="new-password" placeholder="登录口令"></div>
         <div class="field"><label>SSH 端口</label><input id="f_port" value="22"></div>
-        <div class="field"><label>环境</label><select id="f_env">
+        <div class="field"><label>环境 *</label><select id="f_env">
+          <option value="" selected disabled>请选择环境（必填）</option>
           <option value="delivery">初始交付</option>
           <option value="test">测试环境</option>
           <option value="staging">预生产</option>
@@ -1237,10 +1263,14 @@ async function submitHost() {
   const username = val('f_user').trim();
   const password = val('f_pass');
   const port = parseInt(val('f_port') || '22', 10) || 22;
-  const environment = val('f_env') || 'delivery';
+  const environment = val('f_env');
   const envLabel = { delivery: '初始交付', test: '测试环境', staging: '预生产', production: '生产环境' }[environment] || environment;
   if (!ip || !username || !password) {
     toast('请填写管理 IP、SSH 用户名和密码', true);
+    return;
+  }
+  if (!environment) {
+    toast('请选择主机环境（必填项）', true);
     return;
   }
   const btn = document.getElementById('hostProbeBtn');
@@ -1288,7 +1318,8 @@ function openHostEdit(assetId) {
   const a = S.assets.find((x) => x.id === assetId);
   if (!a) return;
   const envs = [['delivery', '初始交付'], ['test', '测试环境'], ['staging', '预生产'], ['production', '生产环境']];
-  const opts = envs.map(([v, l]) => `<option value="${v}" ${a.environment === v ? 'selected' : ''}>${l}</option>`).join('');
+  const opts = `<option value="" ${a.environment ? '' : 'selected'} disabled>待补充（必选）</option>` +
+    envs.map(([v, l]) => `<option value="${v}" ${a.environment === v ? 'selected' : ''}>${l}</option>`).join('');
   const compats = [['verified', '已验证（可选 L1 / L2 基线）'], ['pending', '待验证（仅允许只读核查）'], ['eol', '已停止维护（EOL）']];
   const compatOpts = compats.map(([v, l]) => `<option value="${v}" ${a.compat === v ? 'selected' : ''}>${l}</option>`).join('');
   openModal(`
@@ -1312,6 +1343,7 @@ async function submitHostEdit(assetId) {
   const val = (id) => (document.getElementById(id) || {}).value || '';
   const a = S.assets.find((x) => x.id === assetId) || {};
   const payload = {};
+  if (!a.environment && !val('e_env')) { toast('请选择主机环境（必填项）', true); return; }
   if (val('e_env') && val('e_env') !== a.environment) payload.environment = val('e_env');
   if (val('e_compat') && val('e_compat') !== a.compat) payload.compat = val('e_compat');
   const owner = val('e_owner').trim();
@@ -1952,7 +1984,8 @@ async function doCheck() {
   if (!S.hostId) return;
   const aid = S.hostId;
   const bp = currentBpValue();
-  const _asset = (S.assets || []).find((x) => x.id === aid) || { id: aid, hostname: aid, management_ip: '' };
+  const _asset = (S.assets || []).find((x) => x.id === aid) || { id: aid, hostname: aid, management_ip: '', environment: '' };
+  if (!_asset.environment) { showEnvMissing([_asset], false); return; }
   toast('正在检查主机连通性…');
   const _pr = await probeHostForCheck(aid, { useCache: true });
   if (!_pr.ok) { showConnFail([{ asset: _asset, pr: _pr }], false); return; }
@@ -1987,6 +2020,8 @@ async function doCheck() {
 async function doBatchCheck() {
   const ids = S.selHosts.slice();
   if (!ids.length) return;
+  const _envBad = envMissingRows(ids);
+  if (_envBad.length) { showEnvMissing(_envBad, true); return; }
   toast(`正在检查 ${ids.length} 台主机连通性…`);
   const probes = await Promise.all(ids.map(async (id) => ({
     asset: (S.assets || []).find((x) => x.id === id) || { id, hostname: id, management_ip: '' },

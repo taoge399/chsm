@@ -561,7 +561,7 @@ def _import_cloud_instance(inst: dict, actor: str = "system") -> tuple[str | Non
         "management_ip": mgmt,
         "business_ip": priv if priv and priv != mgmt else None,
         "provider": "other",
-        "environment": "delivery",
+        "environment": "",
         "os_family": "other",
         "os_name": "未知",
         "os_version": "待探测",
@@ -579,7 +579,7 @@ def _import_cloud_instance(inst: dict, actor: str = "system") -> tuple[str | Non
         "owner": None,
         "sim_profile": "typical",
         "tags": ["云主机"],
-        "note": "由天翼云只读 OpenAPI 自动识别导入；尚未录入 SSH 登录凭据，云侧基线检查（VPC/安全组）可直接执行，主机侧检查需补全登录凭据。",
+        "note": "由天翼云只读 OpenAPI 自动识别导入；环境待补充、尚未录入 SSH 登录凭据，补全环境与凭据前不可体检；云侧基线检查（VPC/安全组）可在体检页「天翼云云资源只读检查」查看。",
         "created_at": now,
         "updated_at": now,
     }

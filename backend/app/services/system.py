@@ -166,7 +166,7 @@ def dashboard() -> dict:
         if c and c["noncompliant"]:
             risky.append({
                 "asset_id": a["id"], "hostname": a["hostname"], "environment": a["environment"],
-                "environment_label": policy.ENV_LABEL.get(a["environment"], a["environment"]),
+                "environment_label": policy.ENV_LABEL.get(a["environment"], a["environment"]) if a["environment"] else "待补充",
                 "noncompliant": c["noncompliant"], "rate": round(c["compliant"] * 100 / c["total"]) if c["total"] else None,
             })
     risky.sort(key=lambda x: (-x["noncompliant"], x["hostname"]))
@@ -176,7 +176,7 @@ def dashboard() -> dict:
     return {
         "assets": {
             "total": total,
-            "by_environment": [{"key": k, "label": policy.ENV_LABEL.get(k, k), "count": v} for k, v in sorted(env_count.items())],
+            "by_environment": [{"key": k, "label": policy.ENV_LABEL.get(k, k) if k else "待补充", "count": v} for k, v in sorted(env_count.items())],
             "by_provider": [{"key": k, "label": policy.DEPLOY_LABEL.get(k, k), "count": v} for k, v in sorted(provider_count.items())],
             "by_os": [{"key": k, "count": v} for k, v in sorted(os_count.items(), key=lambda x: -x[1])],
             "online": sum(1 for a in assets if a["status"] == "online"),

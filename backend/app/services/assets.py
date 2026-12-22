@@ -98,7 +98,7 @@ def _row_to_asset(row: dict) -> dict:
         "provider": row["provider"],
         "provider_label": policy.DEPLOY_LABEL.get(row["provider"], row["provider"]),
         "environment": row["environment"],
-        "environment_label": policy.ENV_LABEL.get(row["environment"], row["environment"]),
+        "environment_label": policy.ENV_LABEL.get(row["environment"], row["environment"]) if row["environment"] else "待补充",
         "os_family": row["os_family"],
         "os_name": row["os_name"],
         "os_version": row["os_version"],
@@ -313,21 +313,24 @@ def quick_add_host(payload: dict, user: dict) -> dict:
     """快速新增主机：只需 IP / SSH 用户名 / 密码 + 指纹确认，其余字段由系统探测写入。
 
     指纹必须与前端确认时展示的一致（两段式核对，不做静默信任）。
-    主机名、操作系统、系统族、架构、提权方式、环境（默认初始交付）全部由系统定义。
+    主机名、操作系统、系统族、架构、提权方式全部由系统探测写入；环境为必填项、不设默认，由调用方明确指定。
     """
     require(user, "asset.write", "新增主机")
     ip, username, password, port = _credential_payload(payload)
     fingerprint = str(payload.get("fingerprint") or "").strip()
     if not fingerprint:
         raise ApiError(E_PARAM, "缺少主机指纹确认", 422, hint="请先探测主机并核对指纹后再确认添加")
+    env = str(payload.get("environment") or "").strip().lower()
+    if not env:
+        raise ApiError(E_PARAM, "请选择主机环境（必填项）", 422,
+                       hint="可选：production（生产）/ staging（预生产）/ test（测试）/ delivery（初始交付）")
+    if env not in policy.ENV_POLICY:
+        raise ApiError(E_PARAM, f"未知环境类型：{env}", 422,
+                       hint="可选：production / staging / test / delivery")
     info = _discover(ip, port, username, password)
     if info["fingerprint"] != fingerprint:
         raise ApiError(E_CONFLICT, f"主机指纹不一致（探测到 {info['fingerprint']}），已拒绝添加", 409,
                        hint="主机密钥可能在两次连接间发生变化，请重新探测并核对")
-    env = str(payload.get("environment") or "delivery").strip().lower()
-    if env not in policy.ENV_POLICY:
-        raise ApiError(E_PARAM, f"未知环境类型：{env}", 422,
-                       hint="可选：production / staging / test / delivery")
     detected = {
         "hostname": info["hostname"] or ip,
         "management_ip": ip,

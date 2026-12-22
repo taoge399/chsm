@@ -141,6 +141,9 @@ def check(asset_id: str, user: dict, blueprint_id: str | None = None) -> dict:
     """体检：只读采集 → 判定合规 → 生成变更计划（不执行任何写操作）。"""
     require(user, "order.write", "体检")
     asset = assets_svc.raw_asset(asset_id)
+    if not asset["environment"] or asset["environment"] not in policy.ENV_POLICY:
+        raise ApiError(E_CONFLICT, "主机环境待补充，请先补充主机环境后再体检", 409,
+                       hint="环境为必填项，请在主机管理「编辑主机」选择：生产环境 / 预生产 / 测试环境 / 初始交付")
     bp = bp_svc.get(blueprint_id or bp_svc.recommend(asset))
     order = {
         "id": db.next_id("RUN"),
