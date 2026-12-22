@@ -36,7 +36,7 @@ RHEL = ["rhel", "openeuler", "kylin"]  # 注：openEuler / 麒麟默认不一定
 FIREWALLD = RHEL + ["suse"]  # RHEL 系与 openSUSE 默认用 firewalld；Debian 系走 FW-002
 SELINUX_FAMILY = ["rhel", "kylin"]
 
-# 自研主标准 CHSM-HSB v1.0：L1 基础合规级（新机交付，25 条）/ L2 生产加固级（生产主机，全量 61 条）
+# 自研主标准 CHSM-HSB v1.0：L1 基础合规级（新机交付，28 条）/ L2 生产加固级（生产主机，全量 70 条）
 STANDARDS = [
     {"id": "chsm-hsb", "name": "CHSM 主机安全基线 CHSM-HSB v1.0（CHSM Host Security Baseline）",
      "short": "CHSM-HSB", "version": "1.0",
@@ -56,6 +56,7 @@ STANDARDS = [
 STD_CODES = [
     "SYS-001", "SYS-002",
     "ACCT-001", "ACCT-002", "ACCT-003", "ACCT-009", "ACCT-011",
+    "ACCT-014", "ACCT-015", "ACCT-016",
     "SSH-001", "SSH-002", "SSH-003", "SSH-004", "SSH-006", "SSH-007",
     "SYSCTL-001", "SYSCTL-009", "SYSCTL-010",
     "SVC-001", "SVC-002", "SVC-003",
@@ -72,15 +73,18 @@ ISO_MAP = {
     "ACCT-007": ["A.5.18", "A.8.2"], "ACCT-008": ["A.5.18"],
     "ACCT-009": ["A.5.17"], "ACCT-010": ["A.5.17"], "ACCT-011": ["A.5.17"],
     "ACCT-012": ["A.5.17"], "ACCT-013": ["A.5.17", "A.8.24"],
+    "ACCT-014": ["A.5.17"], "ACCT-015": ["A.5.17"], "ACCT-016": ["A.8.15"],
+    "ACCT-017": ["A.8.20"],
     "SSH-001": ["A.8.2", "A.8.5"], "SSH-002": ["A.8.5"], "SSH-003": ["A.8.5"],
     "SSH-004": ["A.8.5"], "SSH-005": ["A.8.5"], "SSH-006": ["A.8.5"],
     "SSH-007": ["A.8.9"], "SSH-008": ["A.8.20"], "SSH-009": ["A.8.5"],
-    "SSH-010": ["A.8.5"], "SSH-011": ["A.8.15"],
+    "SSH-010": ["A.8.5"], "SSH-011": ["A.8.15"], "SSH-012": ["A.8.20"],
     "SYSCTL-001": ["A.8.20"], "SYSCTL-002": ["A.8.20"], "SYSCTL-003": ["A.8.20"],
     "SYSCTL-004": ["A.8.20"], "SYSCTL-005": ["A.8.20"], "SYSCTL-006": ["A.8.20"],
     "SYSCTL-007": ["A.8.20"], "SYSCTL-008": ["A.8.20"], "SYSCTL-009": ["A.8.20"],
     "SYSCTL-010": ["A.8.9"], "SYSCTL-011": ["A.8.9"], "SYSCTL-012": ["A.8.9"],
     "SYSCTL-013": ["A.8.9"], "SYSCTL-014": ["A.8.9"],
+    "SYSCTL-015": ["A.8.20"], "SYSCTL-016": ["A.8.20"], "SYSCTL-017": ["A.8.20"], "SYSCTL-018": ["A.8.20"],
     "SVC-001": ["A.8.9"], "SVC-002": ["A.8.9"], "SVC-003": ["A.8.9"],
     "SVC-004": ["A.8.9"], "SVC-005": ["A.8.9"],
     "FW-001": ["A.8.20"], "FW-002": ["A.8.20"], "FW-003": ["A.8.9"], "FW-004": ["A.8.9"],
@@ -247,6 +251,69 @@ RULES += [
          None,
          {"good": "sha512", "bad": ["md5", "sha256", "locked"], "weight": 18},
          refs("8.1.4.1", "5")),
+    rule("ACCT-014", "PAM 口令复杂度策略", "account", "账户与口令", "medium", RHEL,
+         "只在 pwquality.conf 配参数还不够：PAM 未引用 pam_pwquality.so 或参数被覆盖时策略不生效。"
+         "按规范要求 PAM 层强制：最多重试 3 次、最短 8 位、与旧口令至少 3 位不同、"
+         "同时包含大写/小写/数字/特殊字符，且对 root 生效（对应麒麟 V10 等 RHEL 系 /etc/pam.d/system-auth）。",
+         {"kind": "pam_policy", "key": "/etc/pam.d/system-auth", "param": "password:pam_pwquality.so",
+          "expect": "retry=3 minlen=8 difok=3 ucredit=-1 lcredit=-1 dcredit=-1 ocredit=-1 enforce_for_root",
+          "display": "PAM 口令策略参数：{value}",
+          "target_display": "pam_pwquality.so retry=3 minlen=8 difok=3 ucredit=-1 lcredit=-1 dcredit=-1 ocredit=-1 enforce_for_root"},
+         rem("set_pam_policy",
+             "password requisite pam_pwquality.so retry=3 minlen=8 difok=3 ucredit=-1 lcredit=-1 dcredit=-1 ocredit=-1 enforce_for_root",
+             "confirm",
+             note="修改 /etc/pam.d/system-auth 中 pam_pwquality.so 行的参数（原文件先备份，未安装该 PAM 模块时拒绝写入）；"
+                  "仅对之后新设置的口令生效，不影响已有口令与登录。"),
+         {"good": "retry=3 minlen=8 difok=3 ucredit=-1 lcredit=-1 dcredit=-1 ocredit=-1 enforce_for_root",
+          "bad": ["retry=3 minlen=6 difok=0 ucredit=0 lcredit=0 dcredit=0 ocredit=0", "unset"],
+          "weight": 48},
+         refs("8.1.4.1", "5")),
+    rule("ACCT-015", "PAM 登录失败锁定", "account", "账户与口令", "medium", RHEL,
+         "口令连续失败不受限会被在线爆破；按规范要求连续失败 5 次锁定 180 秒并记录失败审计"
+         "（麒麟 V10 等 RHEL 系使用 pam_tally2.so）。",
+         {"kind": "pam_policy", "key": "/etc/pam.d/system-auth", "param": "auth:pam_tally2.so",
+          "expect": "onerr=fail audit silent deny=5 unlock_time=180",
+          "display": "登录失败锁定参数：{value}",
+          "target_display": "pam_tally2.so onerr=fail audit silent deny=5 unlock_time=180"},
+         rem("set_pam_policy",
+             "auth required pam_tally2.so onerr=fail audit silent deny=5 unlock_time=180",
+             "confirm",
+             note="在 /etc/pam.d/system-auth 中写入 pam_tally2.so 行（原文件先备份）；写入前会确认目标机已安装"
+                  "pam_tally2.so，未安装则拒绝改动。部分新系统（RHEL 8+ / openEuler 新版本）改用 pam_faillock，"
+                  "请按实际 PAM 模块登记豁免或用同等的 faillock 策略。"),
+         {"good": "onerr=fail audit silent deny=5 unlock_time=180",
+          "bad": ["deny=3 unlock_time=60", "unset"], "weight": 45},
+         refs("8.1.4.1", "5")),
+    rule("ACCT-016", "命令历史记录审计增强", "account", "账户与口令", "low", ALL,
+         "为交互命令历史增加时间戳、扩大容量并持久化追加，便于事后按时间追溯操作来源；"
+         "按规范在 root 的 ~/.bashrc 中配置 HISTTIMEFORMAT、HISTFILESIZE=2000、HISTSIZE=1000 与 histappend。",
+         {"kind": "file_lines", "key": "/root/.bashrc",
+          "required": 'HISTTIMEFORMAT="%Y-%m-%d %H:%M:%S ",HISTFILESIZE=2000,HISTSIZE=1000,shopt -s histappend',
+          "expect": "完整",
+          "display": "历史记录配置：{value}",
+          "target_display": "HISTTIMEFORMAT/HISTFILESIZE=2000/HISTSIZE=1000/histappend 均已配置"},
+         rem("append_lines",
+             'HISTTIMEFORMAT="%Y-%m-%d %H:%M:%S ",HISTFILESIZE=2000,HISTSIZE=1000,shopt -s histappend',
+             "confirm",
+             note="在 /root/.bashrc 末尾补齐缺失的配置行（已存在的行不会重复追加），新登录的交互 shell 生效；"
+                  "如需覆盖全部用户，可把同样的行加入 /etc/bashrc 或 /etc/profile.d/ 下的脚本。"),
+         {"good": "完整", "bad": ["缺失：HISTTIMEFORMAT", "缺失：HISTTIMEFORMAT；histappend"], "weight": 40},
+         refs("8.1.4.3", "4")),
+    rule("ACCT-017", "系统资源限制（nofile/nproc）", "system", "系统信息", "low", ALL,
+         "按规范提高文件句柄与进程数上限：root nofile 65535，普通用户 nofile/nproc 10240，"
+         "避免高并发服务因默认限制出现 'Too many open files' 或无法创建进程。",
+         {"kind": "file_lines", "key": "/etc/security/limits.conf",
+          "required": "root soft nofile 65535,root hard nofile 65535,* soft nofile 10240,* hard nofile 10240,* soft nproc 10240,* hard nproc 10240",
+          "expect": "完整",
+          "display": "系统资源限制：{value}",
+          "target_display": "root nofile 65535；* nofile/nproc 10240（soft/hard）"},
+         rem("append_lines",
+             "root soft nofile 65535,root hard nofile 65535,* soft nofile 10240,* hard nofile 10240,* soft nproc 10240,* hard nproc 10240",
+             "auto",
+             note="在 /etc/security/limits.conf 末尾补齐缺失项（已有项不重复追加），对之后新登录会话生效，"
+                  "不影响当前已建立会话与正在运行的服务。"),
+         {"good": "完整", "bad": ["缺失：* soft nofile 10240；* hard nofile 10240"], "weight": 35},
+         refs("8.1.4.4", "1")),
 ]
 
 # ============================================================ SSH
@@ -333,6 +400,19 @@ RULES += [
          rem("set_sshd", "VERBOSE", "auto", note="VERBOSE 会记录密钥指纹，便于审计登录来源。"),
          {"good": "VERBOSE", "bad": ["QUIET", "ERROR", "FATAL"], "weight": 28},
          refs("8.1.4.3", "4")),
+    rule("SSH-012", "SSH 监听端口非默认（规范 51958）", "ssh", "SSH 配置", "low", ALL,
+         "按操作系统安全配置规范将 SSH 默认 22 端口改为非默认端口（规范示例 51958），降低自动化扫描与爆破命中率。"
+         "平台不自动改端口：改端口同时涉及防火墙放行、SELinux 端口标签与平台自身的接入端口，"
+         "远程自动执行一旦任一步失败就会失联，必须人工在带外控制台/维护窗口处理。",
+         {"kind": "sshd_config", "key": "Port", "expect": "51958",
+          "display": "SSH 监听端口 {value}", "target_display": "SSH 监听端口 51958（按规范）"},
+         manual("平台不自动修改 SSH 端口。人工步骤：1) 防火墙放行 51958/tcp 并移除 22（firewalld："
+                "firewall-cmd --permanent --add-port=51958/tcp && firewall-cmd --reload；iptables 规则同步调整）；"
+                "2) SELinux 为 enforcing 时先 semanage port -a -t ssh_port_t -p tcp 51958；"
+                "3) sshd_config 写入 Port 51958，sshd -t 校验后 reload；"
+                "4) 验证 51958 可登录后，在平台「编辑主机」把 SSH 端口改为 51958。"),
+         {"good": "51958", "bad": ["22", "2222"], "weight": 35},
+         refs("8.1.4.2", "5")),
 ]
 
 # ============================================================ 内核网络参数
@@ -366,6 +446,15 @@ SYSCTL_RULES = [
      "避免 /proc/kallsyms 向普通用户暴露内核地址。", "8.1.4.4", "1"),
     ("SYSCTL-014", "限制 ptrace 附加范围", "kernel.yama.ptrace_scope", "1", "ge", "auto",
          "防止低权限进程附加调试其它进程；部分内核未启用 yama 时读数未知，不判不合规。", "8.1.4.4", "1"),
+    ("SYSCTL-015", "消息队列单条消息上限", "kernel.msgmax", "65536", "eq", "auto",
+     "按操作系统安全配置规范设置 POSIX/System V 消息队列单条消息上限为 65536 字节。", "8.1.4.4", "3"),
+    ("SYSCTL-016", "消息队列队列字节上限", "kernel.msgmnb", "65536", "eq", "auto",
+     "按操作系统安全配置规范设置消息队列字节上限为 65536 字节。", "8.1.4.4", "3"),
+    ("SYSCTL-017", "禁用 IPv6（全局）", "net.ipv6.conf.all.disable_ipv6", "1", "eq", "confirm",
+     "按操作系统安全配置规范关闭 IPv6，减少协议栈攻击面；如业务依赖 IPv6（v6 监听、容器网络等）请登记豁免。"
+     "运行时写入后立即生效，并持久化到 /etc/sysctl.d/99-chsm.conf。", "8.1.4.4", "3"),
+    ("SYSCTL-018", "禁用 IPv6（默认接口）", "net.ipv6.conf.default.disable_ipv6", "1", "eq", "confirm",
+     "新创建的网卡继承默认 IPv6 开关，与 SYSCTL-017 配套设置。", "8.1.4.4", "3"),
 ]
 for code, name, key, expect, op, mode, why, djbh, cis in SYSCTL_RULES:
     sign = {"ge": "≥ ", "le": "≤ ", "eq": ""}.get(op, "")
@@ -511,15 +600,17 @@ RULES += [
          "可执行位的临时目录常被用于投放提权载荷。",
          {"kind": "mount_option", "key": "/tmp", "expect": "noexec,nodev,nosuid",
           "display": "/tmp 挂载选项 {value}", "target_display": "含 noexec,nodev,nosuid"},
-         rem("set_mount_option", "noexec,nodev,nosuid", "manual", rollback="manual", restart=True,
-             note="需改 /etc/fstab 并重新挂载，可能影响依赖 /tmp 执行的程序，必须人工确认维护窗口。"),
+         manual("平台不自动修改 /etc/fstab（影响面过大），此项仅检测并提示：如需加固，请在维护窗口人工调整 "
+                "fstab 挂载选项（noexec,nodev,nosuid）并重新挂载 /tmp，确认依赖 /tmp 执行的程序不受影响。",
+                rollback="manual", restart=True),
          {"good": "rw,nosuid,nodev,noexec,relatime", "bad": ["rw,relatime", "rw,nosuid,nodev,relatime"], "weight": 48},
          refs("8.1.4.4", "1")),
     rule("MNT-002", "/var/tmp 挂载加固", "filesystem", "文件系统", "medium", ALL,
          "/var/tmp 同样应禁止执行设备文件与 setuid。",
          {"kind": "mount_option", "key": "/var/tmp", "expect": "noexec,nodev,nosuid",
           "display": "/var/tmp 挂载选项 {value}", "target_display": "含 noexec,nodev,nosuid"},
-         manual("未单独挂载 /var/tmp 时需改为 bind 挂载到 /tmp 或在 /etc/fstab 配置独立分区，需维护窗口人工处理。",
+         manual("平台不自动修改 /etc/fstab（影响面过大），此项仅检测并提示：未单独挂载 /var/tmp 时需人工"
+                "改为 bind 挂载到 /tmp 或在 fstab 配置独立分区，需维护窗口处理。",
                 rollback="manual", restart=True),
          {"good": "rw,nosuid,nodev,noexec,relatime", "bad": ["rw,relatime", "unmounted"], "weight": 34},
          refs("8.1.4.2", "1")),
@@ -527,7 +618,8 @@ RULES += [
          "共享内存可被写入并执行恶意载荷，应禁止执行设备文件与 setuid。",
          {"kind": "mount_option", "key": "/dev/shm", "expect": "noexec,nodev,nosuid",
           "display": "/dev/shm 挂载选项 {value}", "target_display": "含 noexec,nodev,nosuid"},
-         manual("修改 /etc/fstab 中 /dev/shm 的挂载选项并重新挂载；需维护窗口人工处理。",
+         manual("平台不自动修改 /etc/fstab（影响面过大），此项仅检测并提示：如需加固，请人工在 fstab 中为 "
+                "/dev/shm 配置 noexec,nodev,nosuid 并重新挂载。",
                 rollback="manual", restart=True),
          {"good": "rw,nosuid,nodev,noexec", "bad": ["rw,nosuid,nodev", "rw,relatime"], "weight": 34},
          refs("8.1.4.2", "1")),
@@ -599,10 +691,11 @@ def main() -> None:
     write_json(BP_DIR / "bp-std-linux.json", {
         "blueprint_id": "bp-std-linux",
         "name": "CHSM-HSB L1 · 基础合规（Linux）",
-        "version": "4.0.0",
+        "version": "4.1.0",
         "tier": "standard",
-        "summary": "新机交付默认蓝图：对应 CHSM-HSB L1 基础合规级 25 条规则，覆盖时间同步、账户与口令基础、SSH 基础加固、"
-                   "内核网络参数、服务最小化、防火墙、审计服务、基础工具、/tmp 挂载与内核补丁提示。",
+        "summary": "新机交付默认蓝图：对应 CHSM-HSB L1 基础合规级 %d 条规则，覆盖时间同步、账户与口令基础（含 PAM 复杂度/锁定）、"
+                   "历史命令审计、SSH 基础加固、内核网络参数、服务最小化、防火墙、审计服务、基础工具、/tmp 挂载与内核补丁提示。"
+                   % len(STD_CODES),
         "applies_to": ALL,
         "rules_pack": PACK_VERSION,
         "aligned_standards": ALIGNED_L1,
@@ -616,10 +709,11 @@ def main() -> None:
     write_json(BP_DIR / "bp-hardened-linux.json", {
         "blueprint_id": "bp-hardened-linux",
         "name": "CHSM-HSB L2 · 生产加固（Linux）",
-        "version": "4.0.0",
+        "version": "4.1.0",
         "tier": "hardened",
-        "summary": "生产环境推荐：在 L1 基础上补齐至 CHSM-HSB L2 生产加固级全量 61 条规则，覆盖口令生命周期/复杂度/哈希算法、"
-                   "SSH 全量加固、全部内核网络参数、SELinux/AppArmor、日志容量与 cron 权限、临时目录加固与无用模块禁用。",
+        "summary": "生产环境推荐：在 L1 基础上补齐至 CHSM-HSB L2 生产加固级全量 %d 条规则，覆盖口令生命周期/复杂度/哈希算法、"
+                   "SSH 全量加固与端口规范、全部内核/消息队列/IPv6 参数、资源限制、SELinux/AppArmor、日志容量与 cron 权限、"
+                   "临时目录加固与无用模块禁用。" % len(RULES),
         "applies_to": ALL,
         "rules_pack": PACK_VERSION,
         "aligned_standards": ALIGNED_FULL,
@@ -635,7 +729,7 @@ def main() -> None:
     write_json(BP_DIR / "bp-check-linux.json", {
         "blueprint_id": "bp-check-linux",
         "name": "只读核查 · 全量基线检查（Linux）",
-        "version": "4.0.0",
+        "version": "4.1.0",
         "tier": "check",
         "summary": "只采集、只判定，不写入任何配置。覆盖 CHSM-HSB L2 全量规则（含人工项与禁止自动项），"
                    "适用于兼容性未验证的主机、生产变更前评估与出报告。",

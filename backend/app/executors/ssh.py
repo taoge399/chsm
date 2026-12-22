@@ -473,6 +473,76 @@ def conf_set(content: str, param: str, value: str, sep: str = "space") -> str:
     return "\n".join(out) + "\n"
 
 
+# PAM 模块的常见安装目录（Debian/Ubuntu、RHEL/Kylin/openEuler、SUSE 与多架构）
+PAM_MODULE_DIRS = (
+    "/lib/security", "/lib64/security", "/usr/lib/security", "/usr/lib64/security",
+    "/usr/lib/x86_64-linux-gnu/security", "/usr/lib/aarch64-linux-gnu/security",
+)
+
+
+def norm_line(line: str) -> str:
+    """空白归一化，用于比较配置文件中的一行（忽略 Tab/多空格差异）。"""
+    return " ".join((line or "").split())
+
+
+def parse_pam_options(content: str, module: str) -> str:
+    """合并所有引用指定 PAM 模块的行的参数；没有命中返回 unset。"""
+    mod = module.strip().lower()
+    found: list[str] = []
+    for raw in (content or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        tokens = line.split()
+        if len(tokens) >= 3 and tokens[2].rsplit("/", 1)[-1].lower() == mod:
+            found.extend(tokens[3:])
+    return " ".join(found) if found else "unset"
+
+
+def pam_set_line(content: str, module: str, full_line: str) -> str:
+    """写入/替换 PAM 模块行：命中则保留原 type/control/模块路径，只替换参数；
+    未命中则追加 full_line；多余重复行注释掉，避免同一模块重复执行。"""
+    mod = module.strip().lower()
+    value_tokens = full_line.split()
+    args = " ".join(value_tokens[3:]) if len(value_tokens) >= 3 else ""
+    out: list[str] = []
+    replaced = False
+    for raw in (content or "").splitlines():
+        line = raw.strip()
+        if line and not line.startswith("#"):
+            tokens = line.split()
+            if len(tokens) >= 3 and tokens[2].rsplit("/", 1)[-1].lower() == mod:
+                if not replaced:
+                    out.append(f"{' '.join(tokens[:3])} {args}".rstrip())
+                    replaced = True
+                else:
+                    out.append(f"# {raw}  # chsm: 重复项已停用，首行生效")
+                continue
+        out.append(raw)
+    if not replaced:
+        new_line = full_line.strip()
+        want_type = value_tokens[0].lower() if value_tokens else ""
+        insert_at = None
+        if want_type:
+            for i, raw in enumerate(out):
+                s = raw.strip()
+                if s and not s.startswith("#") and s.split()[0].lower() == want_type:
+                    insert_at = i
+                    break
+        if insert_at is None:
+            out.append(new_line)
+        else:
+            # 同类型（auth/password）的首条之前插入，避免追加在 pam_deny 之后永远不执行
+            out.insert(insert_at, new_line)
+    return "\n".join(out) + "\n"
+
+
+def missing_lines(content: str, required: list[str]) -> list[str]:
+    """返回 required 中在文件内容里缺失（归一化后整行存在即算有）的行。"""
+    have = {norm_line(line) for line in (content or "").splitlines() if norm_line(line)}
+    return [req for req in required if norm_line(req) not in have]
+
+
 _HASH_PREFIX = {"$6$": "sha512", "$5$": "sha256", "$y$": "yescrypt", "$2": "bcrypt", "$1$": "md5"}
 
 
@@ -1215,6 +1285,33 @@ class SSHExecutor(Executor):
                 return "unknown", self._fail_reason(code, err)
             return out.strip(), ""
 
+        if kind == "pam_policy":
+            param = str(check.get("param") or "")
+            module = param.split(":", 1)[1] if ":" in param else param
+            if not module:
+                return "unknown", "规则缺少 PAM 模块名（param）"
+            exists, content, err = self._read_file(asset, key, cache)
+            if not exists:
+                if self._is_missing(err):
+                    return "unknown", f"PAM 配置文件不存在：{key}"
+                return "unknown", self._fail_reason(1, err)
+            return parse_pam_options(content, module), ""
+
+        if kind == "file_lines":
+            raw_req = check.get("required") or ""
+            req_text = raw_req if isinstance(raw_req, str) else ",".join(str(x) for x in raw_req)
+            required = [x.strip() for x in req_text.split(",") if x.strip()]
+            if not required:
+                return "unknown", "规则缺少必需配置行（required）"
+            exists, content, err = self._read_file(asset, key, cache)
+            if not exists:
+                if self._is_missing(err):
+                    content = ""
+                else:
+                    return "unknown", self._fail_reason(1, err)
+            miss = missing_lines(content, required)
+            return ("完整", "") if not miss else ("缺失：" + "；".join(miss), "")
+
         return "unknown", f"未实现的检查器：{kind}"
 
     # ---------- 变更 ----------
@@ -1476,6 +1573,80 @@ class SSHExecutor(Executor):
                                       + (f"，原文件备份 {backup}" if backup else "（新建文件）"),
                                 before=current, after=value, rollback_ref=backup)
 
+        if action == "set_pam_policy":
+            param = str(rule["check"].get("param") or "")
+            module = param.split(":", 1)[1] if ":" in param else param
+            if not module:
+                return ActionResult(False, "规则缺少 PAM 模块名（param）")
+            code, content, err = self._run(asset, ["cat", key], timeout=15)
+            if code != 0:
+                return ActionResult(False, f"读取 {key} 失败，已中止变更：{self._fail_reason(code, err)}")
+            # 兜底：PAM 模块未安装时写入对应行会让所有新认证失败，必须先确认模块存在
+            present = False
+            for d in PAM_MODULE_DIRS:
+                rc, _, _ = self._run(asset, ["test", "-f", f"{d}/{module}"], timeout=10)
+                if rc == 0:
+                    present = True
+                    break
+            if not present:
+                return ActionResult(False, f"目标机未安装 PAM 模块 {module}，已中止变更（未写入 {key}）；"
+                                           f"请先安装对应软件包后再执行")
+            backup, berr = self._backup_file(asset, key, tag)
+            if not backup:
+                return ActionResult(False, f"备份 {key} 失败，已中止变更：{berr}")
+            new_content = pam_set_line(content, module, value)
+            code, _, err = self._run(asset, ["tee", key], stdin_text=new_content, timeout=20)
+            if code != 0:
+                self._restore_file(asset, key, backup, True)
+                return ActionResult(False, f"写入 {key} 失败，已恢复原文件：{self._fail_reason(code, err)}")
+            code, readback, _ = self._run(asset, ["cat", key], timeout=15)
+            want = {x.lower() for x in value.split()[3:] if x}
+            have = {x.lower() for x in parse_pam_options(readback, module).split() if x} if code == 0 else set()
+            if code != 0 or not want.issubset(have):
+                self._restore_file(asset, key, backup, True)
+                return ActionResult(False, f"已写入 {key}，但回读 PAM 模块 {module} 的参数未包含目标值，已恢复原文件")
+            return ActionResult(True, f"已更新 {key} 中 {module} 的策略参数（原文件备份 {backup}）",
+                                before=current, after=" ".join(value.split()[3:]), rollback_ref=backup)
+
+        if action == "append_lines":
+            lines = [x.strip() for x in value.split(",") if x.strip()]
+            if not lines:
+                return ActionResult(False, "规则缺少要追加的配置行")
+            code, content, err = self._run(asset, ["cat", key], timeout=15)
+            exists = code == 0
+            if not exists and not self._is_missing(err or ""):
+                return ActionResult(False, f"读取 {key} 失败，已中止变更：{self._fail_reason(code, err)}")
+            if not exists:
+                parent = key.rsplit("/", 1)[0] or "/"
+                rc, _, _ = self._run(asset, ["test", "-d", parent], timeout=10)
+                if rc != 0:
+                    mc, _, merr = self._run(asset, ["mkdir", "-p", parent], timeout=15)
+                    if mc != 0:
+                        return ActionResult(False, f"创建配置目录 {parent} 失败：{self._fail_reason(mc, merr)}")
+            base = content if exists else ""
+            todo = missing_lines(base, lines)
+            if not todo:
+                return ActionResult(True, f"{key} 已包含全部目标配置，无需修改",
+                                    before=current, after=current, changed=False)
+            backup: str | None = None
+            if exists:
+                backup, berr = self._backup_file(asset, key, tag)
+                if not backup:
+                    return ActionResult(False, f"备份 {key} 失败，已中止变更：{berr}")
+            new_content = base if (not base or base.endswith("\n")) else base + "\n"
+            new_content += "\n".join(todo) + "\n"
+            code, _, err = self._run(asset, ["tee", key], stdin_text=new_content, timeout=20)
+            if code != 0:
+                self._restore_file(asset, key, backup, exists)
+                return ActionResult(False, f"写入 {key} 失败，已恢复原文件：{self._fail_reason(code, err)}")
+            code, readback, _ = self._run(asset, ["cat", key], timeout=15)
+            if code != 0 or missing_lines(readback, lines):
+                self._restore_file(asset, key, backup, exists)
+                return ActionResult(False, f"已写入 {key}，但回读未找到全部目标配置，已恢复原文件")
+            return ActionResult(True, f"已在 {key} 补齐 {len(todo)} 项配置"
+                                      + (f"，原文件已备份 {backup}" if backup else "（新建文件）"),
+                                before=current, after="完整", rollback_ref=backup)
+
         if action == "disable_module":
             mods = [m.strip() for m in key.split(",") if m.strip()]
             code, content, err = self._run(asset, ["cat", MODPROBE_FILE], timeout=15)
@@ -1592,8 +1763,8 @@ class SSHExecutor(Executor):
                     code, _, err = self._run(asset, ["service", key, "start"], timeout=30)
             return ActionResult(code == 0, "已恢复服务" if code == 0 else f"回滚失败：{self._fail_reason(code, err)}", after=before)
 
-        if action in ("set_config", "disable_module"):
-            path = key if action == "set_config" else MODPROBE_FILE
+        if action in ("set_config", "disable_module", "set_pam_policy", "append_lines"):
+            path = MODPROBE_FILE if action == "disable_module" else key
             if ref:
                 code, _, err = self._run(asset, ["cp", "-a", ref, path], timeout=20)
                 return ActionResult(code == 0, f"已从备份 {ref} 还原 {path}" if code == 0

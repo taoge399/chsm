@@ -6,7 +6,7 @@
 ## 1. 来源声明（先读这一段）
 
 - **主标准是本平台自研的 `CHSM-HSB`（CHSM Host Security Baseline，CHSM 主机安全基线）v1.0**：
-  由本平台定义控制域、等级与阈值，并随规则包版本化演进。规则包 `rp-2026.12.4`（61 条规则）
+  由本平台定义控制域、等级与阈值，并随规则包版本化演进。规则包 `rp-2026.12.4`（70 条规则）
   按 `CHSM-HSB` 的检查域抽象重写，统一使用平台可执行的检查器/动作，不写 Shell 字符串。
 - **对外挂三类公开行业标准作为「外部坐标」**（均为人工对照的近似映射）：
   - **等保 2.0 三级**：《信息安全技术 网络安全等级保护基本要求》GB/T 22239-2019 安全计算环境（条款级）
@@ -32,16 +32,17 @@
 
 | 等级 | 规则数 | 定位 | 对应蓝图 |
 |---|---|---|---|
-| **CHSM-HSB L1 · 基础合规级** | 25 条（L2 的子集） | 新机交付、测试与初始交付环境的最小安全底线 | `bp-std-linux` |
-| **CHSM-HSB L2 · 生产加固级** | 61 条（全量） | 生产与预生产主机的完整加固基线 | `bp-hardened-linux` |
-| 只读核查（执行模式，不单列等级） | 61 条 | 只采集、只判定，不写入任何配置 | `bp-check-linux` |
+| **CHSM-HSB L1 · 基础合规级** | 28 条（L2 的子集） | 新机交付、测试与初始交付环境的最小安全底线 | `bp-std-linux` |
+| **CHSM-HSB L2 · 生产加固级** | 70 条（全量） | 生产与预生产主机的完整加固基线 | `bp-hardened-linux` |
+| 只读核查（执行模式，不单列等级） | 70 条 | 只采集、只判定，不写入任何配置 | `bp-check-linux` |
 
 | 控制域（自研编号沿用中性规则代码） | 条数 | 规则编号 | L1 包含 |
 |---|---|---|---|
 | 系统信息（时区与时间同步） | 2 | SYS-001~002 | 2 条 |
-| 账户与口令 | 13 | ACCT-001~013 | 001/002/003/009/011 |
-| SSH 远程接入 | 11 | SSH-001~011 | 001/002/003/004/006/007 |
-| 内核网络与系统参数 | 14 | SYSCTL-001~014 | 001/009/010 |
+| 系统信息与资源限制 | 3 | SYS-001~002、ACCT-017 | 2 条 |
+| 账户与口令 | 16 | ACCT-001~016 | 001/002/003/009/011/014/015/016 |
+| SSH 远程接入 | 12 | SSH-001~012 | 001/002/003/004/006/007 |
+| 内核网络与系统参数 | 18 | SYSCTL-001~018 | 001/009/010 |
 | 系统服务 | 5 | SVC-001~005 | 001/002/003 |
 | 网络安全（防火墙与强制访问控制） | 4 | FW-001~004 | 001/002 |
 | 日志与审计 | 6 | LOG-001~006 | 001 |
@@ -71,16 +72,20 @@ A.8.17 时钟同步、A.8.20 网络安全、A.8.24 密码技术使用。具体�
 > 以上章节/条款/控制项归属均为**人工对照的近似映射**，用于报告展示与合规沟通，不构成测评或认证结论；
 > 正式测评由测评机构依据当前标准文本判定。
 
-## 3. 规则总览（61 条）
+## 3. 规则总览（70 条）
 
-规则包 `rp-2026.12.4`（`released_at: 2026-12-21`）：61 条规则，覆盖 10 个检查类别、12 种检查器。
+规则包 `rp-2026.12.4`（`released_at: 2026-12-21`）：70 条规则，覆盖 10 个检查类别、14 种检查器。
+
+> 2026-12-22 增补：按《操作系统安全配置规范》（以麒麟 V10 为例）补齐 PAM 口令复杂度/登录失败锁定、
+> 命令历史记录审计增强、系统资源限制（nofile/nproc）、消息队列参数、IPv6 禁用、SSH 端口规范（51958）共 9 条规则；
+> `/etc/fstab` 相关规则（MNT-001~003）保持**只检测、不自动修改**。
 
 | 类别 | 条数 | 规则编号段 |
 |---|---|---|
-| 系统信息 | 2 | SYS-001~002 |
-| 账户与口令 | 13 | ACCT-001~013 |
-| SSH 配置 | 11 | SSH-001~011 |
-| 内核参数 | 14 | SYSCTL-001~014 |
+| 系统信息 | 3 | SYS-001~002、ACCT-017 |
+| 账户与口令 | 16 | ACCT-001~016 |
+| SSH 配置 | 12 | SSH-001~012 |
+| 内核参数 | 18 | SYSCTL-001~018 |
 | 系统服务 | 5 | SVC-001~005 |
 | 网络安全 | 4 | FW-001~004 |
 | 日志审计 | 6 | LOG-001~006 |
@@ -88,7 +93,7 @@ A.8.17 时钟同步、A.8.20 网络安全、A.8.24 密码技术使用。具体�
 | 软件管理 | 1 | PKG-001 |
 | 系统补丁 | 1 | KERN-001 |
 
-执行模式分布：`auto` 29 · `confirm` 19 · `manual` 7 · `check`（只检查）5 · `forbidden`（只检查、
+执行模式分布：`auto` 32 · `confirm` 24 · `manual` 8 · `check`（只检查）5 · `forbidden`（只检查、
 禁止自动修复）1。
 
 ### 3.1 账户与口令（等保 8.1.4.1 / 8.1.4.2，CIS 5）
@@ -108,6 +113,10 @@ A.8.17 时钟同步、A.8.20 网络安全、A.8.24 密码技术使用。具体�
 | ACCT-011 | `pwquality minlen ≥ 8` | medium | `config_value:ge` | `set_config`（confirm） |
 | ACCT-012 | `pwquality minclass ≥ 4` | medium | `config_value:ge` | `set_config`（confirm） |
 | ACCT-013 | root 口令哈希算法为 `sha512` 或 `yescrypt` | medium | `account_check:root_hash_algo` | 无（人工，需改口令才生效） |
+| ACCT-014 | PAM 口令复杂度（`system-auth` 的 `pam_pwquality.so`：`retry=3 minlen=8 difok=3 ucredit=-1 lcredit=-1 dcredit=-1 ocredit=-1 enforce_for_root`，RHEL 系） | medium | `pam_policy` | `set_pam_policy`（confirm，校验模块存在才写入） |
+| ACCT-015 | PAM 登录失败锁定（`pam_tally2.so onerr=fail audit silent deny=5 unlock_time=180`，RHEL 系） | medium | `pam_policy` | `set_pam_policy`（confirm，校验模块存在才写入） |
+| ACCT-016 | 命令历史记录审计增强（`/root/.bashrc`：`HISTTIMEFORMAT`/`HISTFILESIZE=2000`/`HISTSIZE=1000`/`histappend`） | low | `file_lines` | `append_lines`（confirm） |
+| ACCT-017 | 系统资源限制（`limits.conf`：root nofile 65535；* nofile/nproc 10240） | low | `file_lines` | `append_lines`（auto） |
 
 ### 3.2 SSH 配置（等保 8.1.4.1 / 8.1.4.2 / 8.1.4.4，CIS 5）
 
@@ -124,6 +133,7 @@ A.8.17 时钟同步、A.8.20 网络安全、A.8.24 密码技术使用。具体�
 | SSH-009 | 忽略 rhosts 信任 | medium | `IgnoreRhosts yes` | `set_sshd`（auto） |
 | SSH-010 | 禁用主机基认证 | medium | `HostbasedAuthentication no` | `set_sshd`（auto） |
 | SSH-011 | 日志级别 | low | `LogLevel INFO` 或 `VERBOSE` | `set_sshd`（auto） |
+| SSH-012 | SSH 监听端口非默认（规范 51958） | low | `Port 51958` | 无（manual：改端口涉及防火墙/SELinux/平台接入端口，禁止自动执行） |
 
 ### 3.3 内核网络与系统参数（等保 8.1.4.4 / 8.1.4.3，CIS 3 / 1）
 
@@ -143,9 +153,13 @@ A.8.17 时钟同步、A.8.20 网络安全、A.8.24 密码技术使用。具体�
 | SYSCTL-012 | `kernel.dmesg_restrict` | 1 | eq | medium |
 | SYSCTL-013 | `kernel.kptr_restrict` | ≥1 | ge | low |
 | SYSCTL-014 | `kernel.yama.ptrace_scope` | ≥1 | ge | low |
+| SYSCTL-015 | `kernel.msgmax` | 65536 | eq | medium |
+| SYSCTL-016 | `kernel.msgmnb` | 65536 | eq | medium |
+| SYSCTL-017 | `net.ipv6.conf.all.disable_ipv6` | 1 | eq | medium |
+| SYSCTL-018 | `net.ipv6.conf.default.disable_ipv6` | 1 | eq | medium |
 
-全部为 `set_sysctl`（auto）：写入 `/etc/sysctl.d/99-chsm.conf` + `sysctl -w` 生效；回滚同时恢复
-运行时值与持久化文件。
+SYSCTL-001~016 为 `set_sysctl`（auto），SYSCTL-017/018（禁用 IPv6）为 `set_sysctl`（confirm，避免业务依赖 IPv6 时被误关闭）：
+写入 `/etc/sysctl.d/99-chsm.conf` + `sysctl -w` 生效；回滚同时恢复运行时值与持久化文件。
 
 ### 3.4 服务、防火墙与网络安全（等保 8.1.4.4 / 8.1.4.2，CIS 2 / 3）
 
@@ -176,7 +190,7 @@ A.8.17 时钟同步、A.8.20 网络安全、A.8.24 密码技术使用。具体�
 | LOG-004 | `journald.conf` `Storage=persistent` | low | 无（manual） |
 | LOG-005 | `/etc/crontab` 权限 ≤600 | medium | `set_file_mode`（confirm） |
 | LOG-006 | `/etc/cron.d` 权限 ≤700 | medium | `set_file_mode`（confirm） |
-| MNT-001 | `/tmp` 挂载含 `noexec,nodev,nosuid` | medium | 无（manual，`fstab` 改动需重启生效） |
+| MNT-001 | `/tmp` 挂载含 `noexec,nodev,nosuid` | medium | 无（manual，平台不自动修改 `/etc/fstab`） |
 | MNT-002 | `/var/tmp` 同上 | medium | 无（manual） |
 | MNT-003 | `/dev/shm` 同上 | medium | 无（manual） |
 | MOD-001 | 未加载 `cramfs,freevxfs,jffs2,hfs,hfsplus,udf` | low | `kernel_module` / `disable_module`（confirm） |
@@ -187,8 +201,8 @@ A.8.17 时钟同步、A.8.20 网络安全、A.8.24 密码技术使用。具体�
 
 | 蓝图 | 对应等级 | 说明 | 对齐标准 |
 |---|---|---|---|
-| `bp-std-linux` | CHSM-HSB L1 | 新机交付默认：25 条基础项 | CHSM-HSB L1、等保三级、CIS、ISO 27001 |
-| `bp-hardened-linux` | CHSM-HSB L2 | 生产加固：继承 L1 并补齐至全量 61 条 | CHSM-HSB L1/L2、等保三级、CIS、ISO 27001 |
+| `bp-std-linux` | CHSM-HSB L1 | 新机交付默认：28 条基础项 | CHSM-HSB L1、等保三级、CIS、ISO 27001 |
+| `bp-hardened-linux` | CHSM-HSB L2 | 生产加固：继承 L1 并补齐至全量 70 条 | CHSM-HSB L1/L2、等保三级、CIS、ISO 27001 |
 | `bp-check-linux` | 只读核查 | 全量检查，不写入任何配置 | 同 `bp-hardened-linux` |
 
 蓝图推荐只由**兼容性与环境**决定，不再依赖部署形态或任何厂商画像：
@@ -226,8 +240,8 @@ A.8.17 时钟同步、A.8.20 网络安全、A.8.24 密码技术使用。具体�
 
 ## 7. 验证状态与已知边界
 
-- 规则包解析、61 条规则的**检查器评估与仿真执行**、蓝图展开与推荐、自研/行业标准映射、阈值边界由
-  `tests/test_units.py`（198 项）与 `tests/api_flow.py`（102 项）覆盖，全部通过。
+- 规则包解析、70 条规则的**检查器评估与仿真执行**、蓝图展开与推荐、自研/行业标准映射、阈值边界由
+  `tests/test_units.py`（226 项）与 `tests/api_flow.py`（102 项）覆盖，全部通过。
 - **真机复核（Ubuntu 26.04.1，SSH 通道，普通账号 + `sudo -n`）**：`config_value`、`kernel_module`
   读取与 `set_config`（改写 `/etc/login.defs` 并保留原 Tab 分隔符、新建 `/etc/security/pwquality.conf`、
   回读校验）已实测通过；`bp-std-linux` 全部 6 项可自动/确认项一键修复 12.4s 成功、复验 5.8s
@@ -253,6 +267,13 @@ A.8.17 时钟同步、A.8.20 网络安全、A.8.24 密码技术使用。具体�
   CentOS 6.8（OpenSSH 5.3、SysV init、无 `os-release`）59 条只读 11.3s，一键修复 5 项 8.4s 成功、
   复验 `still_bad=0`，`FW-001` 未装 firewalld 降级人工、`SYSCTL-014` 老内核无 Yama 显示未知。
   详见 `docs/09` §10。
+- **真机复核（2026-12-22，Ubuntu 26.04.1，SSH 口令通道 + `sudo -n`，AST-20261222-0001）**：新增规则
+  `ACCT-016`（`/root/.bashrc` 补 `HISTTIMEFORMAT`）、`ACCT-017`（`limits.conf` 补 6 行）、`SYSCTL-015/016`
+  （`kernel.msgmax/msgmnb=65536`）、`SYSCTL-017/018`（禁用 IPv6）实测检出并由计划修复（6 项全部成功、复验
+  `still_bad=0`，`/etc/sysctl.d/99-chsm.conf` 持久化正确）；`SSH-012` 正确检出端口 22 并标为人工处理（未改动 sshd 端口，
+  管理通道保持可用）；`MNT-001~003` 均只检测、未修改 `/etc/fstab`。`ACCT-014/015` 仅适用于 RHEL/Kylin/openEuler
+  （`/etc/pam.d/system-auth`），由 `FakePamSSH` 单测覆盖读取、替换参数保留原前缀、模块缺失拒绝写入；因当前无麒麟 V10 真机可达，
+  尚未在麒麟真机实测这两条规则。
 - **`disable_module`（写 `/etc/modprobe.d/chsm-disable.conf` 并 `modprobe -r`）尚未真机触发**：
   七台次目标机都没有已加载的无用文件系统模块（`MOD-001` 直接合规），目前仍只有单测与仿真覆盖。
 - 真机未安装 `auditd` / `rsyslog` 时，`LOG-001` / `LOG-002`（`service_state=not-found`）在计划阶段

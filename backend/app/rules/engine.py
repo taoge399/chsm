@@ -47,6 +47,8 @@ CHECK_KINDS: dict[str, str] = {
     "advisory": "adv",
     "config_value": "cfg",
     "kernel_module": "mod",
+    "pam_policy": "pam",
+    "file_lines": "lines",
 }
 
 # 修复动作白名单：action -> 允许的 check.kind
@@ -62,6 +64,8 @@ REMEDIATE_ACTIONS: dict[str, set[str]] = {
     "set_timezone": {"timezone"},
     "set_config": {"config_value"},
     "disable_module": {"kernel_module"},
+    "set_pam_policy": {"pam_policy"},
+    "append_lines": {"file_lines"},
 }
 
 # 比较运算：
@@ -77,8 +81,8 @@ _DANGEROUS = re.compile(r"[;&|`$<>\n\r\\]")
 def state_key(rule: dict) -> str:
     check = rule["check"]
     kind = check["kind"]
-    if kind == "config_value":
-        # 同一文件可能有多个受检参数，状态键必须带上参数名，否则互相覆盖
+    if kind in ("config_value", "pam_policy"):
+        # 同一文件可能有多个受检参数/模块：状态键必须带上参数名或模块名，否则互相覆盖
         return f"{CHECK_KINDS[kind]}:{check['key']}:{check.get('param', '')}"
     return f"{CHECK_KINDS[kind]}:{check['key']}"
 
@@ -166,8 +170,10 @@ def validate_pack(pack: dict) -> list[str]:
             errs.append(f"{where} check.op 非法：{op!r}")
         if op == "no_more" and kind != "file_permission":
             errs.append(f"{where} check.op=no_more 只适用于 file_permission")
-        if kind == "config_value" and not check.get("param"):
-            errs.append(f"{where} config_value 检查器必须提供 check.param")
+        if kind in ("config_value", "pam_policy") and not check.get("param"):
+            errs.append(f"{where} 检查器 {kind} 必须提供 check.param")
+        if kind == "file_lines" and not check.get("required"):
+            errs.append(f"{where} file_lines 检查器必须提供 check.required")
         # 只有会进入远端命令参数的字段才做 Shell 元字符检查；
         # expect 仅用于本地比较（如口令哈希前缀、取值集合），可含 $ 等字符。
         for field in ("key", "param"):
@@ -428,6 +434,11 @@ def compare(kind: str, value: str, expect: str, op: str = "eq") -> bool:
         if e in ("absent", "none"):
             return v in ("none", "absent", "")
         return v == e
+    if kind == "pam_policy":
+        # PAM 模块参数按「要求项全部具备」判定：顺序无关，缺任一参数即不合规
+        want = {x for x in e.split() if x}
+        have = {x for x in v.split() if x}
+        return want.issubset(have) if want else True
     return v == e
 
 
@@ -455,9 +466,10 @@ def evaluate(rule: dict, value: str) -> dict:
     # 拿不到结论就说"未知"，不要说"不合规"：advisory 型检查（如内核安全更新）
     # 在没有漏洞库/权威数据源时本来就无法判定，报成不合规等于编造结论。
     raw = (value or "").strip().lower()
-    # config_value 读到 unset：文件存在但参数没配（被注释或缺行），这是确定状态而不是未知
-    # （如 RHEL/CentOS 默认 pwquality.conf 全被注释），应判不合规并允许 set_config 补写。
-    unknown_hit = raw in UNKNOWN_VALUES and not (kind == "config_value" and raw == "unset")
+    # config_value / pam_policy 读到 unset：文件存在但参数/模块行没配（被注释或缺行），是确定状态
+    # （如 RHEL/CentOS 默认 pwquality.conf 全被注释、PAM 未启用 pwquality），
+    # 应判不合规并允许补写，不能当成读取失败。
+    unknown_hit = raw in UNKNOWN_VALUES and not (kind in ("config_value", "pam_policy") and raw == "unset")
     inconclusive = kind == "advisory" or unknown_hit
     compliant = False if inconclusive else compare(kind, value, check["expect"], op)
     return {

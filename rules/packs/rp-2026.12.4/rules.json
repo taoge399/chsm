@@ -2,7 +2,7 @@
   "pack_version": "rp-2026.12.4",
   "schema_version": 1,
   "released_at": "2026-12-21",
-  "notes": "自研主机安全基线 CHSM-HSB v1.0（L1 基础合规 25 条 / L2 生产加固 61 条），每条规则同时映射等保2.0三级、CIS Linux Benchmark 章节与 ISO/IEC 27001:2022 Annex A 控制项（近似映射）。",
+  "notes": "自研主机安全基线 CHSM-HSB v1.0（L1 基础合规 28 条 / L2 生产加固 70 条），每条规则同时映射等保2.0三级、CIS Linux Benchmark 章节与 ISO/IEC 27001:2022 Annex A 控制项（近似映射）。",
   "standards": [
     {
       "id": "chsm-hsb",
@@ -698,6 +698,184 @@
       ]
     },
     {
+      "code": "ACCT-014",
+      "name": "PAM 口令复杂度策略",
+      "category": "account",
+      "category_label": "账户与口令",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "openeuler",
+        "kylin"
+      ],
+      "rationale": "只在 pwquality.conf 配参数还不够：PAM 未引用 pam_pwquality.so 或参数被覆盖时策略不生效。按规范要求 PAM 层强制：最多重试 3 次、最短 8 位、与旧口令至少 3 位不同、同时包含大写/小写/数字/特殊字符，且对 root 生效（对应麒麟 V10 等 RHEL 系 /etc/pam.d/system-auth）。",
+      "check": {
+        "kind": "pam_policy",
+        "key": "/etc/pam.d/system-auth",
+        "param": "password:pam_pwquality.so",
+        "expect": "retry=3 minlen=8 difok=3 ucredit=-1 lcredit=-1 dcredit=-1 ocredit=-1 enforce_for_root",
+        "display": "PAM 口令策略参数：{value}",
+        "target_display": "pam_pwquality.so retry=3 minlen=8 difok=3 ucredit=-1 lcredit=-1 dcredit=-1 ocredit=-1 enforce_for_root"
+      },
+      "remediate": {
+        "action": "set_pam_policy",
+        "value": "password requisite pam_pwquality.so retry=3 minlen=8 difok=3 ucredit=-1 lcredit=-1 dcredit=-1 ocredit=-1 enforce_for_root",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "修改 /etc/pam.d/system-auth 中 pam_pwquality.so 行的参数（原文件先备份，未安装该 PAM 模块时拒绝写入）；仅对之后新设置的口令生效，不影响已有口令与登录。"
+      },
+      "sim": {
+        "good": "retry=3 minlen=8 difok=3 ucredit=-1 lcredit=-1 dcredit=-1 ocredit=-1 enforce_for_root",
+        "bad": [
+          "retry=3 minlen=6 difok=0 ucredit=0 lcredit=0 dcredit=0 ocredit=0",
+          "unset"
+        ],
+        "weight": 48
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.1",
+        "cis-linux#5",
+        "iso27001-2022#A.5.17"
+      ]
+    },
+    {
+      "code": "ACCT-015",
+      "name": "PAM 登录失败锁定",
+      "category": "account",
+      "category_label": "账户与口令",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "openeuler",
+        "kylin"
+      ],
+      "rationale": "口令连续失败不受限会被在线爆破；按规范要求连续失败 5 次锁定 180 秒并记录失败审计（麒麟 V10 等 RHEL 系使用 pam_tally2.so）。",
+      "check": {
+        "kind": "pam_policy",
+        "key": "/etc/pam.d/system-auth",
+        "param": "auth:pam_tally2.so",
+        "expect": "onerr=fail audit silent deny=5 unlock_time=180",
+        "display": "登录失败锁定参数：{value}",
+        "target_display": "pam_tally2.so onerr=fail audit silent deny=5 unlock_time=180"
+      },
+      "remediate": {
+        "action": "set_pam_policy",
+        "value": "auth required pam_tally2.so onerr=fail audit silent deny=5 unlock_time=180",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "在 /etc/pam.d/system-auth 中写入 pam_tally2.so 行（原文件先备份）；写入前会确认目标机已安装pam_tally2.so，未安装则拒绝改动。部分新系统（RHEL 8+ / openEuler 新版本）改用 pam_faillock，请按实际 PAM 模块登记豁免或用同等的 faillock 策略。"
+      },
+      "sim": {
+        "good": "onerr=fail audit silent deny=5 unlock_time=180",
+        "bad": [
+          "deny=3 unlock_time=60",
+          "unset"
+        ],
+        "weight": 45
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.1",
+        "cis-linux#5",
+        "iso27001-2022#A.5.17"
+      ]
+    },
+    {
+      "code": "ACCT-016",
+      "name": "命令历史记录审计增强",
+      "category": "account",
+      "category_label": "账户与口令",
+      "severity": "low",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "为交互命令历史增加时间戳、扩大容量并持久化追加，便于事后按时间追溯操作来源；按规范在 root 的 ~/.bashrc 中配置 HISTTIMEFORMAT、HISTFILESIZE=2000、HISTSIZE=1000 与 histappend。",
+      "check": {
+        "kind": "file_lines",
+        "key": "/root/.bashrc",
+        "required": "HISTTIMEFORMAT=\"%Y-%m-%d %H:%M:%S \",HISTFILESIZE=2000,HISTSIZE=1000,shopt -s histappend",
+        "expect": "完整",
+        "display": "历史记录配置：{value}",
+        "target_display": "HISTTIMEFORMAT/HISTFILESIZE=2000/HISTSIZE=1000/histappend 均已配置"
+      },
+      "remediate": {
+        "action": "append_lines",
+        "value": "HISTTIMEFORMAT=\"%Y-%m-%d %H:%M:%S \",HISTFILESIZE=2000,HISTSIZE=1000,shopt -s histappend",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "在 /root/.bashrc 末尾补齐缺失的配置行（已存在的行不会重复追加），新登录的交互 shell 生效；如需覆盖全部用户，可把同样的行加入 /etc/bashrc 或 /etc/profile.d/ 下的脚本。"
+      },
+      "sim": {
+        "good": "完整",
+        "bad": [
+          "缺失：HISTTIMEFORMAT",
+          "缺失：HISTTIMEFORMAT；histappend"
+        ],
+        "weight": 40
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.3",
+        "cis-linux#4",
+        "iso27001-2022#A.8.15"
+      ]
+    },
+    {
+      "code": "ACCT-017",
+      "name": "系统资源限制（nofile/nproc）",
+      "category": "system",
+      "category_label": "系统信息",
+      "severity": "low",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "按规范提高文件句柄与进程数上限：root nofile 65535，普通用户 nofile/nproc 10240，避免高并发服务因默认限制出现 'Too many open files' 或无法创建进程。",
+      "check": {
+        "kind": "file_lines",
+        "key": "/etc/security/limits.conf",
+        "required": "root soft nofile 65535,root hard nofile 65535,* soft nofile 10240,* hard nofile 10240,* soft nproc 10240,* hard nproc 10240",
+        "expect": "完整",
+        "display": "系统资源限制：{value}",
+        "target_display": "root nofile 65535；* nofile/nproc 10240（soft/hard）"
+      },
+      "remediate": {
+        "action": "append_lines",
+        "value": "root soft nofile 65535,root hard nofile 65535,* soft nofile 10240,* hard nofile 10240,* soft nproc 10240,* hard nproc 10240",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "在 /etc/security/limits.conf 末尾补齐缺失项（已有项不重复追加），对之后新登录会话生效，不影响当前已建立会话与正在运行的服务。"
+      },
+      "sim": {
+        "good": "完整",
+        "bad": [
+          "缺失：* soft nofile 10240；* hard nofile 10240"
+        ],
+        "weight": 35
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#1",
+        "iso27001-2022#A.8.20"
+      ]
+    },
+    {
       "code": "SSH-001",
       "name": "禁止 root 直接登录",
       "category": "ssh",
@@ -1184,6 +1362,49 @@
         "djbh-2-l3#8.1.4.3",
         "cis-linux#4",
         "iso27001-2022#A.8.15"
+      ]
+    },
+    {
+      "code": "SSH-012",
+      "name": "SSH 监听端口非默认（规范 51958）",
+      "category": "ssh",
+      "category_label": "SSH 配置",
+      "severity": "low",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "按操作系统安全配置规范将 SSH 默认 22 端口改为非默认端口（规范示例 51958），降低自动化扫描与爆破命中率。平台不自动改端口：改端口同时涉及防火墙放行、SELinux 端口标签与平台自身的接入端口，远程自动执行一旦任一步失败就会失联，必须人工在带外控制台/维护窗口处理。",
+      "check": {
+        "kind": "sshd_config",
+        "key": "Port",
+        "expect": "51958",
+        "display": "SSH 监听端口 {value}",
+        "target_display": "SSH 监听端口 51958（按规范）"
+      },
+      "remediate": {
+        "action": null,
+        "mode": "manual",
+        "requires_restart": false,
+        "rollback": "manual",
+        "note": "平台不自动修改 SSH 端口。人工步骤：1) 防火墙放行 51958/tcp 并移除 22（firewalld：firewall-cmd --permanent --add-port=51958/tcp && firewall-cmd --reload；iptables 规则同步调整）；2) SELinux 为 enforcing 时先 semanage port -a -t ssh_port_t -p tcp 51958；3) sshd_config 写入 Port 51958，sshd -t 校验后 reload；4) 验证 51958 可登录后，在平台「编辑主机」把 SSH 端口改为 51958。"
+      },
+      "sim": {
+        "good": "51958",
+        "bad": [
+          "22",
+          "2222"
+        ],
+        "weight": 35
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.2",
+        "cis-linux#5",
+        "iso27001-2022#A.8.20"
       ]
     },
     {
@@ -1817,6 +2038,186 @@
         "djbh-2-l3#8.1.4.4",
         "cis-linux#1",
         "iso27001-2022#A.8.9"
+      ]
+    },
+    {
+      "code": "SYSCTL-015",
+      "name": "消息队列单条消息上限",
+      "category": "kernel",
+      "category_label": "内核参数",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "按操作系统安全配置规范设置 POSIX/System V 消息队列单条消息上限为 65536 字节。",
+      "check": {
+        "kind": "sysctl",
+        "key": "kernel.msgmax",
+        "expect": "65536",
+        "op": "eq",
+        "display": "kernel.msgmax = {value}",
+        "target_display": "kernel.msgmax = 65536"
+      },
+      "remediate": {
+        "action": "set_sysctl",
+        "value": "65536",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "运行时生效并写入 /etc/sysctl.d/99-chsm.conf；回滚同时恢复运行时值与持久化文件。"
+      },
+      "sim": {
+        "good": "65536",
+        "bad": [
+          "0",
+          "unset"
+        ],
+        "weight": 36
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#3",
+        "iso27001-2022#A.8.20"
+      ]
+    },
+    {
+      "code": "SYSCTL-016",
+      "name": "消息队列队列字节上限",
+      "category": "kernel",
+      "category_label": "内核参数",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "按操作系统安全配置规范设置消息队列字节上限为 65536 字节。",
+      "check": {
+        "kind": "sysctl",
+        "key": "kernel.msgmnb",
+        "expect": "65536",
+        "op": "eq",
+        "display": "kernel.msgmnb = {value}",
+        "target_display": "kernel.msgmnb = 65536"
+      },
+      "remediate": {
+        "action": "set_sysctl",
+        "value": "65536",
+        "mode": "auto",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "运行时生效并写入 /etc/sysctl.d/99-chsm.conf；回滚同时恢复运行时值与持久化文件。"
+      },
+      "sim": {
+        "good": "65536",
+        "bad": [
+          "0",
+          "unset"
+        ],
+        "weight": 36
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#3",
+        "iso27001-2022#A.8.20"
+      ]
+    },
+    {
+      "code": "SYSCTL-017",
+      "name": "禁用 IPv6（全局）",
+      "category": "kernel",
+      "category_label": "内核参数",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "按操作系统安全配置规范关闭 IPv6，减少协议栈攻击面；如业务依赖 IPv6（v6 监听、容器网络等）请登记豁免。运行时写入后立即生效，并持久化到 /etc/sysctl.d/99-chsm.conf。",
+      "check": {
+        "kind": "sysctl",
+        "key": "net.ipv6.conf.all.disable_ipv6",
+        "expect": "1",
+        "op": "eq",
+        "display": "net.ipv6.conf.all.disable_ipv6 = {value}",
+        "target_display": "net.ipv6.conf.all.disable_ipv6 = 1"
+      },
+      "remediate": {
+        "action": "set_sysctl",
+        "value": "1",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "运行时生效并写入 /etc/sysctl.d/99-chsm.conf；回滚同时恢复运行时值与持久化文件。"
+      },
+      "sim": {
+        "good": "1",
+        "bad": [
+          "0",
+          "unset"
+        ],
+        "weight": 36
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#3",
+        "iso27001-2022#A.8.20"
+      ]
+    },
+    {
+      "code": "SYSCTL-018",
+      "name": "禁用 IPv6（默认接口）",
+      "category": "kernel",
+      "category_label": "内核参数",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "新创建的网卡继承默认 IPv6 开关，与 SYSCTL-017 配套设置。",
+      "check": {
+        "kind": "sysctl",
+        "key": "net.ipv6.conf.default.disable_ipv6",
+        "expect": "1",
+        "op": "eq",
+        "display": "net.ipv6.conf.default.disable_ipv6 = {value}",
+        "target_display": "net.ipv6.conf.default.disable_ipv6 = 1"
+      },
+      "remediate": {
+        "action": "set_sysctl",
+        "value": "1",
+        "mode": "confirm",
+        "requires_restart": false,
+        "rollback": "auto",
+        "note": "运行时生效并写入 /etc/sysctl.d/99-chsm.conf；回滚同时恢复运行时值与持久化文件。"
+      },
+      "sim": {
+        "good": "1",
+        "bad": [
+          "0",
+          "unset"
+        ],
+        "weight": 36
+      },
+      "standards": [
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#3",
+        "iso27001-2022#A.8.20"
       ]
     },
     {
@@ -2501,12 +2902,11 @@
         "target_display": "含 noexec,nodev,nosuid"
       },
       "remediate": {
-        "action": "set_mount_option",
-        "value": "noexec,nodev,nosuid",
+        "action": null,
         "mode": "manual",
         "requires_restart": true,
         "rollback": "manual",
-        "note": "需改 /etc/fstab 并重新挂载，可能影响依赖 /tmp 执行的程序，必须人工确认维护窗口。"
+        "note": "平台不自动修改 /etc/fstab（影响面过大），此项仅检测并提示：如需加固，请在维护窗口人工调整 fstab 挂载选项（noexec,nodev,nosuid）并重新挂载 /tmp，确认依赖 /tmp 执行的程序不受影响。"
       },
       "sim": {
         "good": "rw,nosuid,nodev,noexec,relatime",
@@ -2550,7 +2950,7 @@
         "mode": "manual",
         "requires_restart": true,
         "rollback": "manual",
-        "note": "未单独挂载 /var/tmp 时需改为 bind 挂载到 /tmp 或在 /etc/fstab 配置独立分区，需维护窗口人工处理。"
+        "note": "平台不自动修改 /etc/fstab（影响面过大），此项仅检测并提示：未单独挂载 /var/tmp 时需人工改为 bind 挂载到 /tmp 或在 fstab 配置独立分区，需维护窗口处理。"
       },
       "sim": {
         "good": "rw,nosuid,nodev,noexec,relatime",
@@ -2593,7 +2993,7 @@
         "mode": "manual",
         "requires_restart": true,
         "rollback": "manual",
-        "note": "修改 /etc/fstab 中 /dev/shm 的挂载选项并重新挂载；需维护窗口人工处理。"
+        "note": "平台不自动修改 /etc/fstab（影响面过大），此项仅检测并提示：如需加固，请人工在 fstab 中为 /dev/shm 配置 noexec,nodev,nosuid 并重新挂载。"
       },
       "sim": {
         "good": "rw,nosuid,nodev,noexec",

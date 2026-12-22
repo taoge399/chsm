@@ -1,7 +1,7 @@
 {
   "blueprint_id": "bp-check-linux",
   "name": "只读核查 · 全量基线检查（Linux）",
-  "version": "4.0.0",
+  "version": "4.1.0",
   "tier": "check",
   "summary": "只采集、只判定，不写入任何配置。覆盖 CHSM-HSB L2 全量规则（含人工项与禁止自动项），适用于兼容性未验证的主机、生产变更前评估与出报告。",
   "applies_to": [

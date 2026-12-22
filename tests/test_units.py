@@ -215,6 +215,36 @@ check("conf_set 保留原行 Tab 分隔符", ssh.conf_set("PASS_MAX_DAYS\t99999\
 check("conf_set 等号风格", eq.strip() == "max_log_file = 8", eq)
 check("conf_set 新建等号行", ssh.conf_set("", "minlen", "8", "equals").strip() == "minlen = 8")
 check("conf_get 缺失返回 unset", ssh.conf_get("", "minlen") == "unset")
+
+# PAM 模块策略行与必配行检查
+pam_in = "auth required pam_unix.so\npassword requisite pam_pwquality.so try_first_pass local_users_only\n"
+pwq_line = "password requisite pam_pwquality.so retry=3 minlen=8 difok=3 ucredit=-1 lcredit=-1 dcredit=-1 ocredit=-1 enforce_for_root"
+pam_out = ssh.pam_set_line(pam_in, "pam_pwquality.so", pwq_line)
+check("pam_set_line 保留前缀并替换参数",
+      ssh.parse_pam_options(pam_out, "pam_pwquality.so") == "retry=3 minlen=8 difok=3 ucredit=-1 lcredit=-1 dcredit=-1 ocredit=-1 enforce_for_root"
+      and "password requisite pam_pwquality.so" in pam_out, pam_out)
+check("pam_policy 按参数集合判定（顺序无关）",
+      engine.compare("pam_policy", "minlen=8 retry=3 difok=3 ucredit=-1 lcredit=-1 dcredit=-1 ocredit=-1 enforce_for_root",
+                     "retry=3 minlen=8 difok=3 ucredit=-1 lcredit=-1 dcredit=-1 ocredit=-1 enforce_for_root")
+      and not engine.compare("pam_policy", "retry=3 minlen=6", "retry=3 minlen=8"))
+pam_out2 = ssh.pam_set_line(pam_in, "pam_tally2.so", "auth required pam_tally2.so onerr=fail audit silent deny=5 unlock_time=180")
+check("pam_set_line 未命中则在 auth 段首插入 pam_tally2 行",
+      ssh.parse_pam_options(pam_out2, "pam_tally2.so") == "onerr=fail audit silent deny=5 unlock_time=180"
+      and pam_out2.splitlines()[0] == "auth required pam_tally2.so onerr=fail audit silent deny=5 unlock_time=180", pam_out2)
+pam_dup = ssh.pam_set_line(pam_in + pwq_line + "\n", "pam_pwquality.so", pwq_line)
+check("pam_set_line 重复模块行被注释停用",
+      sum(1 for l in pam_dup.splitlines() if l.startswith("password") and "pam_pwquality.so" in l) == 1
+      and "# chsm" in pam_dup, pam_dup)
+_pam_rule = {"code": "ACCT-014", "name": "PAM 口令策略", "category": "account", "category_label": "账户",
+             "severity": "medium",
+             "check": {"kind": "pam_policy", "key": "/etc/pam.d/system-auth", "param": "password:pam_pwquality.so",
+                       "expect": "retry=3 minlen=8", "display": "PAM 参数：{value}", "target_display": "retry=3 minlen=8"},
+             "remediate": {"action": "set_pam_policy", "value": pwq_line, "mode": "confirm", "rollback": "auto"}}
+check("pam_policy 读到 unset 判不合规（不是未知）",
+      engine.evaluate(_pam_rule, "unset")["status"] == "noncompliant")
+check("file_lines 空白归一化后判断缺失",
+      ssh.missing_lines("root\tsoft   nofile 65535\n# HISTSIZE=1000\n",
+                        ["root soft nofile 65535", "HISTTIMEFORMAT=1"]) == ["HISTTIMEFORMAT=1"])
 check("rpm 精确匹配防子串", ssh.parse_rpm_listing("bash-completion;", ["bash"]).startswith("missing"))
 check("rpm 精确命中", ssh.parse_rpm_listing("curl;vim;chrony;", ["curl", "vim"]) == "installed")
 check("哈希算法 sha512", ssh.parse_hash_algo("$6$") == "sha512")
@@ -238,8 +268,8 @@ if new_pack:
     check("每条规则都带标准映射", all(r.get("standards") for r in rules_new))
     check("每条规则首项挂 CHSM-HSB 等级", all(r["standards"][0].startswith("chsm-hsb#L") for r in rules_new))
     l1_codes = {r["code"] for r in rules_new if "chsm-hsb#L1" in r["standards"]}
-    check("L1 基础合规 25 条且同时属于 L2",
-          len(l1_codes) == 25 and all("chsm-hsb#L2" in r["standards"]
+    check("L1 基础合规 28 条且同时属于 L2",
+          len(l1_codes) == 28 and all("chsm-hsb#L2" in r["standards"]
                                       for r in rules_new if r["code"] in l1_codes), len(l1_codes))
     check("所有规则均属于 L2，非 L1 规则只挂 L2",
           all("chsm-hsb#L2" in r["standards"] for r in rules_new)
@@ -250,10 +280,71 @@ if new_pack:
           and all(len({x.split("#")[0] for x in r["standards"]} - {"chsm-hsb"}) >= 2 for r in rules_new))
     check("ISO 27001 参考映射为控制项级",
           all(any(x.startswith("iso27001-2022#A.") for x in r["standards"]) for r in rules_new))
-    check("规则数量覆盖完整基线 61 条", len(rules_new) == 61, len(rules_new))
+    check("规则数量覆盖完整基线 70 条", len(rules_new) == 70, len(rules_new))
     check("新检查器 config_value/kernel_module 已出现",
           any(r["check"]["kind"] == "config_value" for r in rules_new)
           and any(r["check"]["kind"] == "kernel_module" for r in rules_new))
+    new_codes = {r["code"] for r in rules_new}
+    check("操作系统安全配置规范新增规则已入包",
+          {"ACCT-014", "ACCT-015", "ACCT-016", "ACCT-017", "SSH-012",
+           "SYSCTL-015", "SYSCTL-016", "SYSCTL-017", "SYSCTL-018"} <= new_codes,
+          sorted(new_codes - {"ACCT-014", "ACCT-015", "ACCT-016", "ACCT-017", "SSH-012",
+                              "SYSCTL-015", "SYSCTL-016", "SYSCTL-017", "SYSCTL-018"}))
+    check("fstab 挂载类规则均为人工、不自动修改",
+          all((r.get("remediate") or {}).get("action") is None and (r.get("remediate") or {}).get("mode") == "manual"
+              for r in rules_new if r["code"].startswith("MNT-")))
+    _ssh12 = next(r for r in rules_new if r["code"] == "SSH-012")
+    check("SSH 端口规范项不自动改端口（人工）",
+          _ssh12["check"]["key"] == "Port" and _ssh12["check"]["expect"] == "51958"
+          and _ssh12["remediate"]["mode"] == "manual" and _ssh12["remediate"].get("action") is None)
+
+print("== PAM 策略行读取与修复（麒麟 V10 规范） ==")
+
+
+class FakePamSSH(ssh.SSHExecutor):
+    def __init__(self, path, content, module_present=True):
+        self.path = path
+        self.content = content
+        self.module_present = module_present
+
+    def _run(self, asset, argv, stdin_text=None, timeout=None):
+        if argv[0] == "cat" and argv[1] == self.path:
+            return (0, self.content, "") if self.content is not None else (1, "", "cat: No such file or directory")
+        if argv[0] == "test" and argv[1] == "-f":
+            return (0, "", "") if self.module_present else (1, "", "")
+        if argv[0] == "mkdir":
+            return 0, "", ""
+        if argv[0] == "cp" and len(argv) >= 3:
+            return 0, "", ""
+        if argv[0] == "tee" and argv[1] == self.path:
+            self.content = stdin_text
+            return 0, "", ""
+        return 127, "", "unsupported"
+
+
+pam_rule = {"code": "ACCT-014", "name": "PAM 口令复杂度策略", "category": "account", "category_label": "账户与口令",
+            "severity": "medium",
+            "check": {"kind": "pam_policy", "key": "/etc/pam.d/system-auth", "param": "password:pam_pwquality.so",
+                      "expect": "retry=3 minlen=8 difok=3 ucredit=-1 lcredit=-1 dcredit=-1 ocredit=-1 enforce_for_root",
+                      "display": "PAM 口令策略参数：{value}", "target_display": "pam_pwquality.so 规范参数"},
+            "remediate": {"action": "set_pam_policy",
+                          "value": "password requisite pam_pwquality.so retry=3 minlen=8 difok=3 ucredit=-1 lcredit=-1 dcredit=-1 ocredit=-1 enforce_for_root",
+                          "mode": "confirm", "rollback": "auto"}}
+pam_bad = "auth required pam_unix.so\npassword requisite pam_pwquality.so try_first_pass local_users_only\n"
+fx = FakePamSSH("/etc/pam.d/system-auth", pam_bad, True)
+_asset_f = {"id": "AST-F", "privilege": "none"}
+_v, _e = fx._read_one(_asset_f, pam_rule, {})
+check("PAM 读取旧参数并判不合规", _e == "" and "local_users_only" in _v
+      and engine.evaluate(pam_rule, _v)["status"] == "noncompliant", _v)
+_res = fx.apply(_asset_f, pam_rule, _v)
+check("PAM 修复替换参数并保留原 type/control",
+      _res.ok and "password requisite pam_pwquality.so retry=3 minlen=8" in fx.content
+      and engine.evaluate(pam_rule, ssh.parse_pam_options(fx.content, "pam_pwquality.so"))["status"] == "compliant",
+      fx.content)
+fx2 = FakePamSSH("/etc/pam.d/system-auth", pam_bad, False)
+_res2 = fx2.apply(_asset_f, pam_rule, _v)
+check("PAM 模块未安装时拒绝写入且文件不变",
+      (not _res2.ok) and fx2.content == pam_bad and "未安装" in _res2.detail, _res2.detail)
 
 print("== 蓝图与推荐 ==")
 bps = {b["blueprint_id"]: b for b in (json.loads(p.read_text("utf-8"))
@@ -276,10 +367,10 @@ check("预生产推荐 L2，测试与初始交付推荐 L1",
       bp_svc.recommend({"compat": "verified", "provider": "idc", "environment": "staging"}) == "bp-hardened-linux"
       and bp_svc.recommend({"compat": "verified", "provider": "public_cloud", "environment": "test"}) == "bp-std-linux"
       and bp_svc.recommend({"compat": "verified", "provider": "virtualization", "environment": "delivery"}) == "bp-std-linux")
-check("L2 与只读核查展开为全量 61 条，L1 为 25 条",
+check("L2 与只读核查展开为全量 70 条，L1 为 28 条",
       len(bp_svc.get("bp-hardened-linux")["rule_codes"]) == len(new_pack["rules"])
       and len(bp_svc.get("bp-check-linux")["rule_codes"]) == len(new_pack["rules"])
-      and len(bp_svc.get("bp-std-linux")["rule_codes"]) == 25)
+      and len(bp_svc.get("bp-std-linux")["rule_codes"]) == 28)
 check("兼容性未验证只推荐只读核查",
       bp_svc.recommend({"compat": "pending", "provider": "public_cloud", "environment": "production"}) == "bp-check-linux")
 from app.services import assets as assets_partial  # noqa: E402
