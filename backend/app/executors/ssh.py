@@ -307,7 +307,7 @@ def os_family_of(*tokens: str) -> str:
     if words & {"debian", "ubuntu", "linuxmint", "raspbian", "deepin", "uos"}:
         return "debian"
     if words & {"rhel", "centos", "rocky", "almalinux", "fedora", "oracle", "ol", "anolis",
-                "opencloudos", "tencentos", "hce", "euleros"}:
+                "opencloudos", "tencentos", "hce", "euleros", "ctyunos"}:
         return "rhel"
     return "other"
 

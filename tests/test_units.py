@@ -961,6 +961,11 @@ _k = ssh.parse_os_info('NAME="Kylin Linux Advanced Server"\nVERSION_ID="V10"\nID
 check("Kylin 优先归为 kylin（不被 ID_LIKE 归到 rhel）", _k["os_family"] == "kylin", _k)
 _o = ssh.parse_os_info('NAME="openEuler"\nVERSION_ID="24.03"\nID="openEuler"\n')
 check("识别 openEuler", _o["os_family"] == "openeuler" and _o["os_name"] == "openEuler", _o)
+_ct = ssh.parse_os_info('NAME="CTyunOS"\nVERSION_ID="4"\nID="ctyunos"\nID_LIKE="rhel fedora"\nPRETTY_NAME="CTyunOS 4"\n')
+check("识别 CTyunOS（天翼云系统）为 rhel 族并视为兼容已验证",
+      (_ct["os_family"], _ct["os_name"], _ct["os_version"]) == ("rhel", "CTyunOS", "4")
+      and assets_svc._initial_compat(_ct["os_family"]) == "verified", _ct)
+check("ID=ctyunos 单独出现也归为 rhel 族", ssh.os_family_of("ctyunos") == "rhel")
 _c6 = ssh.parse_os_info("CentOS release 6.10 (Final)\n")
 check("老系统 redhat-release 单行兜底解析",
       (_c6["os_name"], _c6["os_version"], _c6["os_family"]) == ("CentOS", "6.10", "rhel"), _c6)

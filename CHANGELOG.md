@@ -32,6 +32,7 @@
 - 文档同步更新：README、`docs/07`、`docs/10`（新增 §3.6 云资源安全与只读边界说明）、规则映射与蓝图计数。
 
 ### Fixed
+- **CTyunOS 被识别为「其他」系统族导致兼容性待验证**：`os_family_of` 补入 `ctyunos` 归为 `rhel`（CTyunOS 为 RHEL 系、已通过真机验证），探测到后兼容性自动置为已验证；迁移 v11 将已有 CTyunOS 资产修正为 `os_family=rhel`、`compat=verified`。
 - 编辑主机改为与新增主机同一套界面：管理 IP、SSH 用户名、SSH 密码、SSH 端口、环境（必填）、备注；
   不再提供「系统兼容性」「负责人」表单项（兼容性由系统按识别到的系统族自动判定）；
   已保存过 SSH 口令的主机打开编辑时密码自动回填（新增 `GET /api/v1/assets/{id}/edit-form`，仅具备 `asset.write` 权限可读），

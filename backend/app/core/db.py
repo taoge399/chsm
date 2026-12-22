@@ -463,6 +463,15 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
             "AND note LIKE '%由天翼云只读 OpenAPI 自动识别导入%'",
         ],
     ),
+    (
+        11,
+        [
+            # CTyunOS（ID=ctyunos）属 RHEL 系且已通过真机验证：此前未归并导致识别为 other / 兼容性待验证
+            "UPDATE assets SET os_family='rhel' WHERE os_family='other' AND lower(os_name) LIKE '%ctyunos%'",
+            "UPDATE assets SET compat='verified' WHERE compat='pending' AND os_family='rhel' "
+            "AND lower(os_name) LIKE '%ctyunos%'",
+        ],
+    ),
 ]
 
 
