@@ -11,6 +11,7 @@ const S = {
   scriptHostSel: [], scriptRunScriptId: null,
   vuln: null, vulnDb: null, vulnSel: [], vulnInit: false, vulnHistory: [], vulnBusy: false, vulnSyncPoll: null,
   report: null, hostQ: '', hostEnv: 'all', confirmCb: null,
+  cloudCfg: null, cloudInstances: null, cloudBusy: false,
 };
 
 /* ---------------- 基础工具 ---------------- */
@@ -135,6 +136,7 @@ const ICONS = {
   terminal: '<path d="M4 17l6-6-6-6"/><path d="M12 19h8"/>',
   bug: '<path d="M8 6l-2-2M16 6l2-2M9 4h6"/><path d="M7 10h10v5a5 5 0 0 1-10 0v-5z"/><path d="M4 13h3M17 13h3M5 19l2.2-1.6M19 19l-2.2-1.6"/>',
   chevronLeft: '<path d="M15 18l-6-6 6-6"/>',
+  cloud: '<path d="M18 10a5 5 0 0 0-9.6-1.5A4 4 0 0 0 6 16h11a3.5 3.5 0 0 0 1-6.9z"/>',
 };
 
 function ico(name, cls = '') {
@@ -676,7 +678,8 @@ async function renderHosts() {
   const actions = `
     <button class="btn" title="刷新" onclick="renderHosts()">${ico('refresh')}</button>
     <a class="btn ghost" href="/api/v1/assets/import/template" target="_blank">${ico('download')}CSV 模板</a>
-    ${canWrite ? `<button class="btn" onclick="openImportModal()">${ico('upload')}批量导入</button>
+    ${canWrite ? `<button class="btn" id="btnCloudSync" onclick="syncCloudHosts()" title="调用天翼云只读 OpenAPI 识别并关联云主机">${ico('cloud')}识别天翼云主机</button>
+    <button class="btn" onclick="openImportModal()">${ico('upload')}批量导入</button>
     <button class="btn primary" onclick="openHostModal()">${ico('plus')}新增主机</button>` : ''}`;
 
   const envCounts = { all: S.assets.length };
@@ -749,6 +752,12 @@ function paintHostTable() {
       ? '<span class="small muted">未体检</span>'
       : `<div class="prog-row">${progressBar(rate, rateCls(rate))}<b>${rate}%</b></div>
          ${comp.noncompliant ? `<div class="cell-sub" style="color:var(--danger-ink)">${comp.noncompliant} 项未达标</div>` : '<div class="cell-sub">全部达标</div>'}`;
+    const cl = a.cloud;
+    const cloudHtml = (cl && cl.instance_id)
+      ? `<div><span class="tag blue">${esc(cl.provider_label || '天翼云')}</span> <span class="small" title="${esc(cl.instance_id)}">${esc(cl.instance_name || cl.instance_id)}</span></div>
+         <div class="cell-sub">${esc(cl.region_name || '')}${cl.vpc_name ? ' · VPC ' + esc(cl.vpc_name) : ''}</div>
+         <div class="cell-sub">${(cl.security_groups || []).length ? '安全组 ' + esc((cl.security_groups || []).map((g) => g.name || g.id).join('、')) : '未绑定安全组'}</div>`
+      : `<span class="small muted">未关联</span>`;
     return `<tr>
       <td><div class="host-cell">
         <div class="host-ava ${envAvaCls(a.environment)}">${esc(hostInitials(a.hostname))}</div>
@@ -756,20 +765,22 @@ function paintHostTable() {
         <div class="host-sub mono">${esc(a.management_ip)}${a.ssh_port && a.ssh_port !== 22 ? ':' + esc(a.ssh_port) : ''}<span class="host-status-sm ${st.cls}"><i></i>${st.label}</span></div></div>
       </div></td>
       <td class="tbl-col-os"><div>${esc(a.os_label || '—')}${a.compat === 'pending' ? ' <span class="tag amber">兼容待验证</span>' : a.compat === 'eol' ? ' <span class="tag">EOL</span>' : ''}</div><div class="cell-sub">${esc(a.arch || '')}${a.privilege && a.privilege !== 'none' ? ' · ' + esc(a.privilege_label || a.privilege) : ''}</div></td>
+      <td class="tbl-col-cloud">${cloudHtml}</td>
       <td class="tbl-col-env">${badge(envBadgeCls(a.environment), a.environment_label || a.environment)}</td>
       <td class="tbl-col-status">${badge(st.cls, st.label)}</td>
       <td>${compHtml}</td>
       <td class="col-actions"><div class="acts">
         ${canRun ? `<button class="btn sm soft" onclick="openCheck('${esc(a.id)}')">${ico('shield')}体检</button>` : ''}
         <button class="btn sm icon act-secondary" title="连通测试" aria-label="连通测试" onclick="hostAction('${esc(a.id)}','test')">${ico('activity')}</button>
-        ${canWrite ? `<button class="btn sm icon act-secondary" title="编辑主机" aria-label="编辑主机" onclick="openHostEdit('${esc(a.id)}')">${ico('edit')}</button>
+        ${canWrite ? `<button class="btn sm icon act-secondary" title="关联天翼云云主机" aria-label="关联天翼云云主机" onclick="openCloudBind('${esc(a.id)}')">${ico('cloud')}</button>
+        <button class="btn sm icon act-secondary" title="编辑主机" aria-label="编辑主机" onclick="openHostEdit('${esc(a.id)}')">${ico('edit')}</button>
         <button class="btn sm icon act-secondary" title="信任主机指纹" aria-label="信任主机指纹" onclick="hostAction('${esc(a.id)}','trust-host')">${ico('key')}</button>
         <button class="btn sm icon danger act-secondary" title="删除主机" aria-label="删除主机" onclick="hostDelete('${esc(a.id)}')">${ico('trash')}</button>` : ''}
       </div></td>
     </tr>`;
   }).join('');
   card.innerHTML = `<div class="tbl-wrap"><table class="tbl">
-    <thead><tr><th>主机</th><th class="tbl-col-os">操作系统</th><th class="tbl-col-env">环境</th><th class="tbl-col-status">状态</th><th style="width:20%">合规率</th><th></th></tr></thead>
+    <thead><tr><th>主机</th><th class="tbl-col-os">操作系统</th><th class="tbl-col-cloud">云主机</th><th class="tbl-col-env">环境</th><th class="tbl-col-status">状态</th><th style="width:18%">合规率</th><th></th></tr></thead>
     <tbody>${body}</tbody></table></div>`;
 }
 
@@ -855,6 +866,276 @@ function hostDelete(assetId) {
       await renderHosts();
     },
   });
+}
+
+/* ---------------- 天翼云云主机与云资源只读检查 ---------------- */
+
+async function loadCloudCfg() {
+  try { S.cloudCfg = await api('GET', '/api/v1/cloud/ctyun'); } catch (_) { /* ignore */ }
+  return S.cloudCfg;
+}
+
+function cloudScanHtml(scan) {
+  if (!scan) return '<div class="small muted">尚未执行云资源只读检查。点击「开始只读检查」调用天翼云 OpenAPI 只读扫描 VPC 子网与安全组。</div>';
+  const sm = scan.summary || {};
+  const vpcs = scan.noncompliant_vpcs || [];
+  const sgs = scan.noncompliant_security_groups || [];
+  const errors = scan.errors || [];
+  const chips = `<div class="chip-grid">
+    <div class="stat-chip"><b>${sm.vpcs_total ?? 0}</b>VPC 总数</div>
+    <div class="stat-chip ${vpcs.length ? 'err' : 'ok'}"><b>${vpcs.length}</b>单子网 VPC</div>
+    <div class="stat-chip"><b>${sm.security_groups_total ?? 0}</b>安全组总数</div>
+    <div class="stat-chip ${sgs.length ? 'err' : 'ok'}"><b>${sgs.length}</b>不合规安全组</div>
+    <div class="stat-chip"><b>${scan.region_count ?? 0}</b>扫描资源池</div>
+    <div class="stat-chip"><b>${errors.length}</b>接口错误</div>
+  </div>
+  <div class="small muted" style="margin-top:8px">检查时间 ${esc(fmtTime(scan.scanned_at, true))} · 只读检查，不修改任何云资源${scan.region_names ? ' · 资源池：' + esc((scan.region_names || []).join('、')) : ''}</div>`;
+  const vpcHtml = vpcs.length ? vpcs.map((v) => `<div class="cloud-finding">
+      <div class="row-between" style="gap:8px;align-items:flex-start">
+        <div><b>${esc(v.region_name || '')} · ${esc(v.name || v.vpc_id)}</b> <span class="tag amber">仅 ${v.subnet_count} 个子网</span></div>
+        <span class="small muted mono">${esc(v.vpc_id)}</span>
+      </div>
+      <div class="cell-sub mono">VPC 网段 ${esc(v.cidr || '—')}</div>
+      <div class="small" style="margin-top:4px">现有子网：${(v.subnets || []).length ? (v.subnets || []).map((x) => `${esc(x.name || x.subnet_id)}（${esc(x.cidr || '—')}）`).join('、') : '无子网'}</div>
+      <div class="small muted" style="margin-top:4px">建议：VPC 内至少规划 2 个子网，避免后续扩容子网或接入防火墙时因网段重叠难以扩展。</div>
+      ${(v.linked_assets || []).length ? `<div class="small muted" style="margin-top:4px">已关联主机：${esc((v.linked_assets || []).map((a) => a.hostname).join('、'))}</div>` : ''}
+    </div>`).join('') : `<div class="banner ok">${ico('checkCircle')}<div>未发现单子网 VPC（所有已扫描 VPC 的子网数均 ≥ 2）。</div></div>`;
+  const sgHtml = sgs.length ? sgs.map((sg) => `<div class="cloud-finding">
+      <div class="row-between" style="gap:8px;align-items:flex-start">
+        <div><b>${esc(sg.region_name || '')} · ${esc(sg.security_group_name || sg.security_group_id)}</b> <span class="tag red">不合规</span></div>
+        <span class="small muted mono">${esc(sg.security_group_id)}</span>
+      </div>
+      <div class="cell-sub">VPC ${esc(sg.vpc_name || sg.vpc_id || '—')} · 共 ${sg.rule_count ?? 0} 条规则（入方向 ${sg.ingress_rule_count ?? 0} 条）</div>
+      <ul class="cloud-rules">${(sg.violations || []).map((v) => `<li><span class="sev ${v.severity === 'high' ? 'high' : 'medium'}">${v.severity === 'high' ? '高危' : '中危'}</span> <span class="mono">${esc(v.protocol)} ${esc(v.port_range)}</span> 来源 <span class="mono">${esc(v.source)}</span>：${esc((v.reasons || []).join('；'))}</li>`).join('')}</ul>
+      ${(sg.linked_assets || []).length ? `<div class="small muted" style="margin-top:4px">同资源池已关联主机：${esc((sg.linked_assets || []).map((a) => a.hostname).join('、'))}</div>` : ''}
+    </div>`).join('') : `<div class="banner ok">${ico('checkCircle')}<div>未发现入方向规则不合规的安全组。</div></div>`;
+  return `${chips}
+    <div class="cloud-section-title">${ico('layers')}不符合要求的 VPC（子网数 < 2） <span class="tag ${vpcs.length ? 'amber' : 'green'}">${vpcs.length}</span></div>
+    <div class="cloud-list">${vpcHtml}</div>
+    <div class="cloud-section-title" style="margin-top:12px">${ico('shield')}不符合最小化要求的安全组 <span class="tag ${sgs.length ? 'red' : 'green'}">${sgs.length}</span></div>
+    <div class="cloud-list">${sgHtml}</div>
+    ${errors.length ? `<details class="mt12"><summary class="small muted">部分资源池调用失败（${errors.length}）</summary><ul class="cloud-rules">${errors.slice(0, 20).map((e) => `<li>${esc(e.region_name || e.region_id || '')}：${esc(e.error || '')}</li>`).join('')}</ul></details>` : ''}`;
+}
+
+function paintCloudScanBoxes() {
+  document.querySelectorAll('.cloud-scan-box').forEach((el) => {
+    el.innerHTML = cloudScanHtml((S.cloudCfg || {}).last_scan);
+  });
+  paintCloudPanel();
+}
+
+async function runCloudScan(btnId) {
+  if (S.cloudBusy) return;
+  S.cloudBusy = true;
+  const btn = btnId ? document.getElementById(btnId) : null;
+  const old = btn ? btn.innerHTML : '';
+  if (btn) { btn.disabled = true; btn.innerHTML = '正在只读检查云资源…'; }
+  try {
+    const r = await api('POST', '/api/v1/cloud/ctyun/scan', {});
+    if (!S.cloudCfg) S.cloudCfg = {};
+    S.cloudCfg.last_scan = r;
+    paintCloudScanBoxes();
+    const sm = r.summary || {};
+    toast(`只读检查完成：${sm.vpcs_noncompliant ?? 0} 个单子网 VPC、${sm.security_groups_noncompliant ?? 0} 个不合规安全组`);
+  } catch (e) { showErr(e); }
+  finally {
+    S.cloudBusy = false;
+    if (btn && document.body.contains(btn)) { btn.disabled = false; btn.innerHTML = old; }
+    paintCloudPanel();
+  }
+}
+
+function paintCloudPanel() {
+  const box = document.getElementById('cloudPanel');
+  if (!box) return;
+  const cfg = S.cloudCfg;
+  if (!cfg) { box.innerHTML = ''; return; }
+  if (!cfg.configured) {
+    box.innerHTML = `<div class="card pad">
+      <div class="card-head"><div><h3 class="card-title">${ico('cloud')}天翼云云资源只读检查</h3>
+        <p class="card-desc">主机关联天翼云云主机后，VPC 子网数量与安全组入方向规则会纳入基线检查项（CLOUD-001 / CLOUD-002）</p></div></div>
+      <div class="banner info">${ico('info')}<div>尚未配置天翼云只读 AK/SK。配置后可在本页只读扫描 VPC 子网与安全组，并在主机体检中自动检查已关联的云主机。</div></div>
+      <div class="mt12"><button class="btn primary" onclick="go('settings')">${ico('sliders')}去配置云凭据</button></div>
+    </div>`;
+    return;
+  }
+  const last = (S.cloudCfg && S.cloudCfg.last_scan) || cfg.last_scan;
+  box.innerHTML = `<div class="card pad">
+    <div class="row-between" style="gap:10px;flex-wrap:wrap;align-items:flex-start">
+      <div><h3 class="card-title">${ico('cloud')}天翼云云资源只读检查 <span class="tag blue">只读</span></h3>
+        <p class="card-desc">只读扫描账号下的 VPC 与安全组：VPC 子网数是否 ≥ 2；安全组入方向是否禁止 22/3389 等高危端口对 0.0.0.0/0、::/0 放行，以及是否全端口放行。已关联云主机的主机在体检项中显示 CLOUD-001 / CLOUD-002。</p></div>
+      <div class="row">
+        <button class="btn sm ghost" onclick="go('settings')">${ico('sliders')}云凭据设置</button>
+        <button class="btn" id="btnCloudScanPanel" onclick="runCloudScan('btnCloudScanPanel')" ${S.cloudBusy ? 'disabled' : ''}>${ico('cloud')}${S.cloudBusy ? '检查中…' : (last ? '重新只读检查' : '开始只读检查')}</button>
+      </div>
+    </div>
+    <div class="mt12 cloud-scan-box">${cloudScanHtml(last)}</div>
+  </div>`;
+}
+
+async function syncCloudHosts() {
+  if (S.cloudBusy) return;
+  S.cloudBusy = true;
+  const btn = document.getElementById('btnCloudSync');
+  const old = btn ? btn.innerHTML : '';
+  if (btn) { btn.disabled = true; btn.innerHTML = '正在调用天翼云 OpenAPI 识别…'; }
+  try {
+    const r = await api('POST', '/api/v1/cloud/ctyun/sync-hosts', {});
+    await renderHosts();
+    const matched = r.matched || [];
+    const errors = r.errors || [];
+    openModal(`
+      ${modalHead('识别天翼云主机', '只读调用 OpenAPI 拉取云主机实例，并按主机管理 IP / 业务 IP 自动匹配')}
+      <div class="modal-body">
+        <div class="banner ${r.matched_count ? 'ok' : 'warn'}">${ico(r.matched_count ? 'checkCircle' : 'alert')}<div>已扫描 <b>${r.region_count}</b> 个资源池，发现 <b>${r.instance_count}</b> 台云主机，自动关联 <b>${r.matched_count}</b> 台主机${r.unmatched_count ? `，<b>${r.unmatched_count}</b> 台主机未匹配` : ''}。</div></div>
+        ${matched.length ? `<div class="tbl-wrap mt12"><table class="tbl"><thead><tr><th>主机</th><th>云主机实例</th><th>资源池 / VPC</th><th>匹配方式</th></tr></thead><tbody>${matched.map((m) => `<tr><td>${esc(m.hostname)}<div class="cell-sub mono">${esc(m.management_ip || '')}</div></td><td>${esc(m.instance_name || m.instance_id)}<div class="cell-sub mono">${esc(m.instance_id)}</div></td><td>${esc(m.region_name || m.region_id)}<div class="cell-sub">${esc(m.vpc_name || m.vpc_id || '')}</div></td><td class="small muted">${esc(m.match || '')}</td></tr>`).join('')}</tbody></table></div>` : ''}
+        ${errors.length ? `<div class="banner err mt12">${ico('alert')}<div>${errors.length} 个资源池调用失败：${esc(errors.slice(0, 3).map((e) => (e.region_name || e.region_id) + ' ' + e.error).join('；'))}${errors.length > 3 ? ' 等' : ''}</div></div>` : ''}
+        ${!r.instance_count && !errors.length ? `<div class="banner info mt12">${ico('info')}<div>所选资源池下没有发现云主机实例，因此没有可自动关联的云主机。可以在主机行点击「关联云主机」手动选择实例；如账号下确实没有云主机，可到「系统设置 → 天翼云只读凭据」或本页下方使用云资源只读检查查看 VPC/安全组是否存在不合规项。</div></div>` : ''}
+      </div>
+      <div class="modal-foot">
+        <button class="btn" onclick="closeModal();go('settings')">云凭据设置</button>
+        <button class="btn primary" onclick="closeModal()">知道了</button>
+      </div>`, true);
+  } catch (e) { showErr(e); }
+  finally {
+    S.cloudBusy = false;
+    if (btn && document.body.contains(btn)) { btn.disabled = false; btn.innerHTML = old; }
+  }
+}
+
+function cloudBindBodyHtml(a, r) {
+  const cl = a.cloud;
+  const current = (cl && cl.instance_id) ? `<div class="banner ok">${ico('cloud')}<div><b>当前已关联：</b>${esc(cl.provider_label || '天翼云')} · ${esc(cl.region_name || '')} · ${esc(cl.instance_name || cl.instance_id)}<div class="small" style="margin-top:2px">实例 ${esc(cl.instance_id)} · VPC ${esc(cl.vpc_name || cl.vpc_id || '—')} · 安全组 ${esc((cl.security_groups || []).map((g) => g.name || g.id).join('、') || '未绑定')}</div></div></div>
+    <div class="small muted" style="margin-top:6px">关联时间 ${esc(fmtTime(cl.synced_at))} · <a href="javascript:void(0)" onclick="unbindCloud('${esc(a.id)}')">解除关联</a></div>` : '';
+  const errs = r.errors || [];
+  const insts = r.instances || [];
+  const rows = insts.map((it) => `<tr>
+      <td><input type="radio" name="cloudInst" value="${esc(it.region_id)}|${esc(it.instance_id)}"></td>
+      <td><b>${esc(it.instance_name || it.instance_id)}</b><div class="cell-sub mono">${esc(it.instance_id)}${it.status ? ' · ' + esc(it.status) : ''}</div></td>
+      <td>${esc(it.region_name || it.region_id)}<div class="cell-sub">${esc(it.az_name || '')}</div></td>
+      <td class="mono small">${esc((it.ips || [it.private_ip]).filter(Boolean).join(', ') || '—')}<div class="cell-sub">VPC ${esc(it.vpc_name || it.vpc_id || '—')}</div></td>
+      <td class="small">${esc((it.security_groups || []).map((g) => g.name || g.id).join('、') || '未绑定')}</td>
+    </tr>`).join('');
+  return `${current}
+    <div class="row-between" style="margin-top:10px;gap:8px;flex-wrap:wrap">
+      <div class="small muted">目标主机：<b>${esc(a.hostname)}</b>（${esc(a.management_ip)}${a.business_ip ? ' / ' + esc(a.business_ip) : ''}）</div>
+      <div class="row">
+        <button class="btn sm" onclick="bindCloud('${esc(a.id)}', '', '')">${ico('search')}按 IP 自动匹配</button>
+        ${insts.length ? `<button class="btn sm primary" onclick="bindCloudSelected('${esc(a.id)}')">${ico('check')}关联所选实例</button>` : ''}
+      </div>
+    </div>
+    ${errs.length ? `<div class="banner warn mt12">${ico('alert')}<div>${errs.length} 个资源池调用失败：${esc(errs.slice(0, 3).map((e) => (e.region_name || e.region_id) + ' ' + e.error).join('；'))}${errs.length > 3 ? ' 等' : ''}</div></div>` : ''}
+    ${insts.length ? `<div class="tbl-wrap mt12" style="max-height:360px;overflow:auto"><table class="tbl"><thead><tr><th>选择</th><th>实例</th><th>资源池</th><th>IP / VPC</th><th>安全组</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<div class="banner info mt12">${ico('info')}<div>已在 <b>${r.region_count || 0}</b> 个资源池中查询，没有发现云主机实例。可点击「按 IP 自动匹配」重试，或在云控制台确认该账号下存在云主机；也可以到「系统设置 → 天翼云只读凭据」检查 AK/SK 与资源池范围。</div></div>`}`;
+}
+
+async function openCloudBind(assetId) {
+  const a = S.assets.find((x) => x.id === assetId) || { id: assetId, hostname: assetId, management_ip: '' };
+  openModal(`
+    ${modalHead('关联天翼云云主机', `${a.hostname} · ${a.management_ip || ''}`)}
+    <div class="modal-body" id="cloudBindBody"><div class="skel sk-line" style="width:40%"></div><div class="skel" style="height:64px;margin-top:10px"></div><div class="small muted" style="margin-top:8px">正在调用天翼云只读 OpenAPI 查询云主机实例…</div></div>
+    <div class="modal-foot"><button class="btn" onclick="closeModal()">关闭</button></div>`, true);
+  try {
+    const r = await api('GET', '/api/v1/cloud/ctyun/instances');
+    S.cloudInstances = r;
+    const body = document.getElementById('cloudBindBody');
+    if (body) body.innerHTML = cloudBindBodyHtml(a, r);
+  } catch (e) {
+    const body = document.getElementById('cloudBindBody');
+    if (body) body.innerHTML = `<div class="banner err">${ico('alert')}<div><b>无法查询云主机：</b>${esc(e.message)}${e.hint ? '（' + esc(e.hint) + '）' : ''}</div></div><div class="mt12"><button class="btn primary" onclick="closeModal();go('settings')">${ico('sliders')}去配置天翼云只读凭据</button></div>`;
+    else showErr(e);
+  }
+}
+
+async function bindCloud(assetId, regionId, instanceId) {
+  try {
+    const body = (regionId && instanceId) ? { region_id: regionId, instance_id: instanceId } : {};
+    await api('POST', `/api/v1/assets/${assetId}/cloud/bind`, body);
+    toast('已关联天翼云云主机');
+    closeModal();
+    await loadAssets();
+    if (S.page === 'hosts') paintHostTable();
+  } catch (e) { showErr(e); }
+}
+
+function bindCloudSelected(assetId) {
+  const sel = document.querySelector('input[name="cloudInst"]:checked');
+  if (!sel) { toast('请先选择一个云主机实例', true); return; }
+  const [rid, iid] = String(sel.value || '').split('|');
+  bindCloud(assetId, rid, iid);
+}
+
+async function unbindCloud(assetId) {
+  try {
+    await api('POST', `/api/v1/assets/${assetId}/cloud/unbind`, {});
+    toast('已解除云主机关联（不影响云资源）');
+    closeModal();
+    await loadAssets();
+    if (S.page === 'hosts') paintHostTable();
+  } catch (e) { showErr(e); }
+}
+
+function cloudSettingsCard(cfg) {
+  const c = cfg || {};
+  const regs = (c.region_ids || []).join(',');
+  const last = c.last_scan;
+  return `<div class="card pad">
+    <div class="card-head"><div><h3 class="card-title">${ico('cloud')}天翼云只读凭据（AK/SK） <span class="tag blue">只读</span> ${c.configured ? '<span class="tag green">已配置</span>' : '<span class="tag amber">未配置</span>'}</h3>
+      <p class="card-desc">仅用于识别云主机与只读检查 VPC 子网、安全组入方向规则；平台只调用查询类 OpenAPI，不会创建、修改或删除任何云资源。AK/SK 经本机密钥加密保存，界面与日志不显示明文。</p></div></div>
+    <div class="kv-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:10px">
+      <div class="kv-card"><div class="k">AccessKey</div><div class="v mono">${c.configured ? esc(c.ak_masked || '已配置') : '未配置'}</div></div>
+      <div class="kv-card"><div class="k">SecretKey</div><div class="v">${c.sk_configured ? '已加密保存（不显示）' : '未配置'}</div></div>
+      <div class="kv-card"><div class="k">资源池范围</div><div class="v">${c.region_scope === 'custom' ? '自定义 ' + (c.region_ids || []).length + ' 个' : '全部 ' + (c.region_count || 48) + ' 个资源池'}</div></div>
+    </div>
+    <div class="form-grid" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+      <div class="field"><label>AccessKey（AK）${c.configured ? '，留空不修改' : ''}</label><input id="cloud_ak" autocomplete="off" placeholder="${c.configured ? esc(c.ak_masked || '已配置') : '只读 AccessKey'}"></div>
+      <div class="field"><label>SecretKey（SK）${c.configured ? '，留空不修改' : ''}</label><input id="cloud_sk" type="password" autocomplete="new-password" placeholder="${c.configured ? '已配置，留空不修改' : '只读 SecretKey'}"></div>
+      <div class="field"><label>资源池 ID（逗号分隔，留空 = 全部 48 个）</label><input id="cloud_regions" value="${esc(regs)}" placeholder="留空检查全部资源池；可只填如 bb9fdb42056f11eda1610242ac110002"></div>
+    </div>
+    <div class="row" style="flex-wrap:wrap;gap:8px">
+      <button class="btn primary" onclick="saveCloudConfig()">${ico('check')}保存配置</button>
+      <button class="btn" onclick="testCloudConfig()">${ico('activity')}测试连通</button>
+      <button class="btn" id="btnCloudScanSettings" onclick="runCloudScan('btnCloudScanSettings')" ${c.configured && !S.cloudBusy ? '' : 'disabled'}>${ico('cloud')}${S.cloudBusy ? '检查中…' : '只读检查 VPC 与安全组'}</button>
+    </div>
+    <div id="cloudTestBox" class="mt12"></div>
+    <div class="cloud-scan-box mt12">${cloudScanHtml(last)}</div>
+  </div>`;
+}
+
+async function saveCloudConfig() {
+  const val = (id) => ((document.getElementById(id) || {}).value || '').trim();
+  const ak = val('cloud_ak'), sk = val('cloud_sk');
+  const regsText = val('cloud_regions');
+  const region_ids = regsText ? regsText.split(/[,\s，]+/).filter(Boolean) : [];
+  const body = { region_ids };
+  if (ak) body.ak = ak;
+  if (sk) body.sk = sk;
+  try {
+    const r = await api('POST', '/api/v1/cloud/ctyun', body);
+    S.cloudCfg = r;
+    toast('天翼云只读凭据已保存');
+    await renderSettings();
+  } catch (e) { showErr(e); }
+}
+
+async function testCloudConfig() {
+  const val = (id) => ((document.getElementById(id) || {}).value || '').trim();
+  const ak = val('cloud_ak'), sk = val('cloud_sk');
+  if ((ak && !sk) || (!ak && sk)) { toast('测试新凭据时请同时填写 AK 与 SK；留空则测试已保存的凭据', true); return; }
+  const regsText = val('cloud_regions');
+  const body = {};
+  if (ak && sk) { body.ak = ak; body.sk = sk; }
+  if (regsText) body.region_ids = regsText.split(/[,\s，]+/).filter(Boolean);
+  const box = document.getElementById('cloudTestBox');
+  if (box) box.innerHTML = `<div class="banner info">${ico('activity')}<div>正在调用天翼云 OpenAPI 测试连通性…</div></div>`;
+  try {
+    const r = await api('POST', '/api/v1/cloud/ctyun/test', body);
+    const html = `<div class="banner ${r.ok ? 'ok' : 'err'}">${ico(r.ok ? 'checkCircle' : 'xCircle')}<div><b>${esc(r.message || (r.ok ? '连通成功' : '连通失败'))}</b>${r.errors && r.errors.length ? `；失败示例：${esc(r.errors.slice(0, 3).map((e) => (e.region_name || e.region_id) + ' ' + e.error).join('；'))}` : ''}</div></div>`;
+    if (box) box.innerHTML = html;
+    toast(r.message || (r.ok ? '连通成功' : '连通失败'), !r.ok);
+  } catch (e) {
+    if (box) box.innerHTML = `<div class="banner err">${ico('alert')}<div>${esc(e.message)}${e.hint ? '（' + esc(e.hint) + '）' : ''}</div></div>`;
+    showErr(e);
+  }
 }
 
 const OS_FAMILY_LABELS = { debian: 'Debian 系', rhel: 'RHEL 系', openeuler: 'openEuler', kylin: '麒麟', suse: 'SUSE 系', other: '其他' };
@@ -1050,6 +1331,7 @@ async function renderCheck() {
   try {
     await loadAssets();
     if (!S.bps.length) S.bps = await api('GET', '/api/v1/blueprints');
+    await loadCloudCfg();
   } catch (e) { showErr(e); return; }
 
   if (!S.hostId) { try { S.hostId = localStorage.getItem('chsm_host'); } catch (_) { S.hostId = null; } }
@@ -1072,8 +1354,10 @@ async function renderCheck() {
     <div class="card pad"><div class="empty" style="padding:56px 20px">
       <div class="empty-ico">${ico('server')}</div><div class="empty-title">还没有纳管主机</div>
       <div class="empty-text">先到「主机管理」新增或导入一台主机，再回来做体检。</div>
-      <button class="btn primary" onclick="go('hosts')">${ico('plus')}去添加主机</button></div></div>`}`;
+      <button class="btn primary" onclick="go('hosts')">${ico('plus')}去添加主机</button></div></div>`}
+    <div id="cloudPanel" class="mt16"></div>`;
   app.innerHTML = shell(html);
+  paintCloudPanel();
   if (!S.assets.length) return;
 
   paintCheckPicks();
@@ -1427,9 +1711,10 @@ function renderCheckBody(keepScroll) {
     const canFix = !verified && (it.action === 'auto' || it.action === 'confirm') && !it.skipped;
     const sev = it.severity ? `<span class="sev ${esc(it.severity)}">${esc(sevLabel(it.severity))}</span>` : '';
     const same = it.action === 'compliant' || String(it.current) === String(it.target);
+    const wideCls = String(it.code || '').startsWith('CLOUD-') ? ' wide' : '';
     const valHtml = same
-      ? `<span class="val-box ${it.action === 'compliant' ? 'good' : ''}">${esc(it.current)}</span>`
-      : `<span class="val-box bad">${esc(it.current)}</span><span class="val-arrow">→</span><span class="val-box good">${esc(it.target)}</span>`;
+      ? `<span class="val-box${wideCls} ${it.action === 'compliant' ? 'good' : ''}">${esc(it.current)}</span>`
+      : `<span class="val-box bad${wideCls}">${esc(it.current)}</span><span class="val-arrow">→</span><span class="val-box good${wideCls}">${esc(it.target)}</span>`;
     return `<tr>
       <td class="nowrap">${badge(stt.cls, stt.label)}</td>
       <td>
@@ -1864,6 +2149,7 @@ async function renderSettings() {
   if (isAdmin) {
     try { sc = await api('GET', '/api/v1/system/self-check'); } catch (_) { /* ignore */ }
     try { users = await api('GET', '/api/v1/users'); } catch (_) { /* ignore */ }
+    await loadCloudCfg();
   }
   const p = (ver && ver.platform) || {};
   const pack = (ver && ver.rules_pack) || {};
@@ -1945,10 +2231,12 @@ async function renderSettings() {
       }).join('')}</tbody></table></div>` : '<div class="empty"><div class="empty-ico">' + ico('clock') + '</div><div class="empty-title">暂无操作记录</div></div>'}
   </div>`;
 
+  const cloudCard = isAdmin ? `<div class="mt16">${cloudSettingsCard(S.cloudCfg)}</div>` : '';
   app.innerHTML = shell(`
     ${pageHead('系统设置', '账号安全、平台信息与操作日志', `
       <button class="btn" title="刷新" onclick="renderSettings()">${ico('refresh')}刷新</button>`)}
     <div class="grid grid-2">${profileCard}${platformCard}</div>
+    ${cloudCard}
     ${usersCard}
     ${logCard}`);
 }

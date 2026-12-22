@@ -437,6 +437,24 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
             "ALTER TABLE assets ADD COLUMN sudo_mode TEXT NOT NULL DEFAULT ''",
         ],
     ),
+    (
+        9,
+        [
+            # 云主机关联（天翼云 OpenAPI 只读识别）：记录实例 / VPC / 子网 / 安全组快照，
+            # 基线检查时再按资源池实时拉取安全组与 VPC 子网做合规判定。
+            "ALTER TABLE assets ADD COLUMN cloud_provider TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE assets ADD COLUMN cloud_region_id TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE assets ADD COLUMN cloud_region_name TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE assets ADD COLUMN cloud_instance_id TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE assets ADD COLUMN cloud_instance_name TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE assets ADD COLUMN cloud_vpc_id TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE assets ADD COLUMN cloud_vpc_name TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE assets ADD COLUMN cloud_vpc_cidr TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE assets ADD COLUMN cloud_subnet_ids TEXT NOT NULL DEFAULT '[]'",
+            "ALTER TABLE assets ADD COLUMN cloud_security_groups TEXT NOT NULL DEFAULT '[]'",
+            "ALTER TABLE assets ADD COLUMN cloud_synced_at TEXT",
+        ],
+    ),
 ]
 
 

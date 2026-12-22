@@ -63,6 +63,7 @@ STD_CODES = [
     "FW-001", "FW-002",
     "LOG-001", "PKG-001", "KERN-001",
     "PORT-001", "PORT-002", "PORT-003",
+    "CLOUD-001", "CLOUD-002",
 ]
 
 # ISO/IEC 27001:2022 Annex A 控制项参考映射（按控制域归类，非认证结论）
@@ -93,6 +94,7 @@ ISO_MAP = {
     "LOG-004": ["A.8.15"], "LOG-005": ["A.8.15"], "LOG-006": ["A.8.15"],
     "MOD-001": ["A.8.9"], "PKG-001": ["A.8.9"], "KERN-001": ["A.8.8"],
     "PORT-001": ["A.8.20"], "PORT-002": ["A.8.20"], "PORT-003": ["A.8.20"],
+    "CLOUD-001": ["A.8.20", "A.8.22"], "CLOUD-002": ["A.8.20", "A.8.22"],
 }
 
 
@@ -592,6 +594,38 @@ RULES += [
          refs("8.1.4.4", "3")),
 ]
 
+# ============================================================ 云资源（天翼云 OpenAPI 只读）
+
+RULES += [
+    rule("CLOUD-001", "云主机所在 VPC 至少规划 2 个子网", "cloud", "云资源安全", "medium", ALL,
+         "VPC 只划一个子网（例如 10.0.0.0/8 的 VPC 只有一个 10.0.0.0/24 子网）时，后续扩容子网、"
+         "挂载防火墙或接入负载均衡容易出现网段重叠或无法开扩展子网，增加网络改造复杂度。"
+         "平台通过天翼云 OpenAPI 只读检查云主机所在 VPC 的子网数量，不修改任何云资源。",
+         {"kind": "cloud_vpc_subnet", "key": "vpc_subnet_count", "expect": "2", "op": "ge",
+          "display": "VPC 子网情况：{value}",
+          "target_display": "VPC 内至少规划 2 个子网（便于后续扩容子网与接入防火墙）"},
+         {"action": None, "mode": "check", "requires_restart": False, "rollback": "none",
+          "note": "只读检查：仅对已在「主机管理」关联天翼云云主机的主机生效，非云主机显示不适用；"
+                  "关联后实时读取云侧 VPC/子网，子网数少于 2 时列出 VPC 名称、网段与现有子网。"
+                  "平台只读 AK/SK，不支持也不会修改云资源。"},
+         {"good": "not-cloud|未关联天翼云主机", "bad": ["1|VPC 单子网"], "weight": 30},
+         refs("8.1.4.4", "3")),
+    rule("CLOUD-002", "云主机安全组入方向最小化（禁止 22/3389 等对公网开放与全端口放行）",
+         "cloud", "云资源安全", "high", ALL,
+         "安全组入方向应遵循最小授权：22(SSH)、3389(RDP) 以及数据库/缓存/管理端口不得对 0.0.0.0/0、::/0 "
+         "放行；也不应存在所有端口/协议全部放行的规则。平台只读检查云主机关联安全组的入方向 accept 规则，"
+         "发现不符合项逐条列出安全组名称、ID、协议、端口范围与来源地址，不修改安全组。",
+         {"kind": "cloud_security_group", "key": "ingress_minimal", "expect": "compliant",
+          "display": "安全组入方向规则：{value}",
+          "target_display": "入方向最小化：禁止 22/3389 等高危端口对 0.0.0.0/0、::/0 放行，禁止全端口/全协议放行"},
+         {"action": None, "mode": "check", "requires_restart": False, "rollback": "none",
+          "note": "只读检查：仅对已关联天翼云云主机的主机生效，非云主机显示不适用；"
+                  "实时读取云主机关联的全部安全组入方向 accept 规则，不合格项逐条列出（协议、端口范围、来源、原因）。"
+                  "平台只读 AK/SK，不修改安全组规则。"},
+         {"good": "not-cloud|未关联天翼云主机", "bad": ["noncompliant|安全组允许 22 对 0.0.0.0/0"], "weight": 50},
+         refs("8.1.4.4", "3")),
+]
+
 # ============================================================ 日志与审计
 
 RULES += [
@@ -708,7 +742,7 @@ def main() -> None:
         "pack_version": PACK_VERSION,
         "schema_version": 1,
         "released_at": RELEASED_AT,
-        "notes": "自研主机安全基线 CHSM-HSB v1.0（L1 基础合规 %d 条 / L2 生产加固 %d 条），"
+        "notes": "自研主机安全基线 CHSM-HSB v1.0（L1 基础合规 %d 条 / L2 生产加固 %d 条，含云主机 VPC 子网与安全组只读检查），"
                  "每条规则同时映射等保2.0三级、CIS Linux Benchmark 章节与 ISO/IEC 27001:2022 Annex A 控制项（近似映射）。"
                  % (len(STD_CODES), len(RULES)),
         "standards": STANDARDS,
@@ -719,10 +753,11 @@ def main() -> None:
     write_json(BP_DIR / "bp-std-linux.json", {
         "blueprint_id": "bp-std-linux",
         "name": "CHSM-HSB L1 · 基础合规（Linux）",
-        "version": "4.4.0",
+        "version": "4.5.0",
         "tier": "standard",
         "summary": "新机交付默认蓝图：对应 CHSM-HSB L1 基础合规级 %d 条规则，覆盖时间同步、账户与口令基础（含 PAM 复杂度/锁定）、"
-                   "历史命令审计、SSH 基础加固、内核网络参数、服务最小化、高危端口暴露（445/23 等，L1 自动停用对应服务；L2 生产加固仅告警需人工核对）、防火墙、审计服务、基础工具与内核补丁提示。"
+                   "历史命令审计、SSH 基础加固、内核网络参数、服务最小化、高危端口暴露（445/23 等，L1 自动停用对应服务；L2 生产加固仅告警需人工核对）、防火墙、审计服务、"
+                   "基础工具与内核补丁提示，以及已关联天翼云云主机的 VPC 子网与安全组只读检查。"
                    % len(STD_CODES),
         "applies_to": ALL,
         "rules_pack": PACK_VERSION,
@@ -740,11 +775,11 @@ def main() -> None:
     write_json(BP_DIR / "bp-hardened-linux.json", {
         "blueprint_id": "bp-hardened-linux",
         "name": "CHSM-HSB L2 · 生产加固（Linux）",
-        "version": "4.4.0",
+        "version": "4.5.0",
         "tier": "hardened",
         "summary": "生产环境推荐：在 L1 基础上补齐至 CHSM-HSB L2 生产加固级全量 %d 条规则，覆盖口令生命周期/复杂度/哈希算法、"
                    "SSH 全量加固与端口规范、全部内核/消息队列/IPv6 参数、资源限制、SELinux/AppArmor、日志容量与 cron 权限、"
-                   "数据库/缓存/管理端口不对外监听（仅告警，需人工核对）、无用模块禁用等（/etc/fstab 挂载类规则不检测、不处理）。" % len(RULES),
+                   "数据库/缓存/管理端口不对外监听（仅告警，需人工核对）、无用模块禁用、云主机 VPC 子网与安全组只读检查等（/etc/fstab 挂载类规则不检测、不处理）。" % len(RULES),
         "applies_to": ALL,
         "rules_pack": PACK_VERSION,
         "aligned_standards": ALIGNED_FULL,
@@ -763,7 +798,7 @@ def main() -> None:
     write_json(BP_DIR / "bp-check-linux.json", {
         "blueprint_id": "bp-check-linux",
         "name": "只读核查 · 全量基线检查（Linux）",
-        "version": "4.4.0",
+        "version": "4.5.0",
         "tier": "check",
         "summary": "只采集、只判定，不写入任何配置。覆盖 CHSM-HSB L2 全量规则（含人工项与禁止自动项），"
                    "适用于兼容性未验证的主机、生产变更前评估与出报告。",

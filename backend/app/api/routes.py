@@ -12,6 +12,7 @@ from ..rules import engine
 from ..services import assets as assets_svc
 from ..services import blueprints as bp_svc
 from ..services import check_progress
+from ..services import ctyun as ctyun_svc
 from ..services import execution as exec_svc
 from ..services import orders as orders_svc
 from ..services import reports, system
@@ -154,6 +155,54 @@ def rules(ctx):
             "request_id": ctx["rid"]}
 
 
+# ---------------------------------------------------------------- 天翼云只读关联与云资源检查
+
+
+@route("GET", r"/api/v1/cloud/ctyun")
+def ctyun_config(ctx):
+    auth.require(ctx["user"], "asset.read", "查看天翼云只读配置")
+    return {"code": 0, "message": "success", "data": ctyun_svc.public_config(), "request_id": ctx["rid"]}
+
+
+@route("POST", r"/api/v1/cloud/ctyun")
+def ctyun_config_save(ctx):
+    auth.require(ctx["user"], "system.admin", "保存天翼云只读凭据")
+    data = ctyun_svc.save_config(ctx["body"] or {}, ctx["user"]["username"])
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
+@route("POST", r"/api/v1/cloud/ctyun/test")
+def ctyun_config_test(ctx):
+    auth.require(ctx["user"], "system.admin", "测试天翼云只读凭据")
+    data = ctyun_svc.test_connection(ctx["body"] or {})
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
+@route("GET", r"/api/v1/cloud/ctyun/instances")
+def ctyun_instances(ctx):
+    auth.require(ctx["user"], "asset.read", "查询天翼云云主机实例")
+    data = ctyun_svc.list_instances_public()
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
+@route("POST", r"/api/v1/cloud/ctyun/sync-hosts")
+def ctyun_sync_hosts(ctx):
+    auth.require(ctx["user"], "asset.write", "识别天翼云云主机")
+    body = ctx["body"] or {}
+    region_ids = body.get("region_ids") if isinstance(body.get("region_ids"), list) else None
+    data = ctyun_svc.sync_hosts(ctx["user"]["username"], body, region_ids=region_ids)
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
+@route("POST", r"/api/v1/cloud/ctyun/scan")
+def ctyun_scan(ctx):
+    auth.require(ctx["user"], "asset.read", "天翼云 VPC 与安全组只读检查")
+    body = ctx["body"] or {}
+    region_ids = body.get("region_ids") if isinstance(body.get("region_ids"), list) else None
+    data = ctyun_svc.scan_resources(region_ids=region_ids)
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
 # ---------------------------------------------------------------- 资产
 
 
@@ -252,6 +301,20 @@ def asset_trust(ctx, asset_id: str):
     return {"code": 0, "message": "success",
             "data": assets_svc.trust_host(asset_id, ctx["user"], confirm=confirm, fingerprint=fingerprint),
             "request_id": ctx["rid"]}
+
+
+@route("POST", r"/api/v1/assets/(?P<asset_id>[^/]+)/cloud/bind")
+def asset_cloud_bind(ctx, asset_id: str):
+    auth.require(ctx["user"], "asset.write", "关联天翼云云主机")
+    data = ctyun_svc.bind_asset(asset_id, ctx["body"] or {}, ctx["user"]["username"])
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
+@route("POST", r"/api/v1/assets/(?P<asset_id>[^/]+)/cloud/unbind")
+def asset_cloud_unbind(ctx, asset_id: str):
+    auth.require(ctx["user"], "asset.write", "解除天翼云云主机关联")
+    data = ctyun_svc.unbind_asset(asset_id, ctx["user"]["username"])
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
 
 
 # ---------------------------------------------------------------- 体检 / 修复 / 复验

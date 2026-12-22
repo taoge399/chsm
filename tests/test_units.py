@@ -270,8 +270,8 @@ if new_pack:
     check("每条规则都带标准映射", all(r.get("standards") for r in rules_new))
     check("每条规则首项挂 CHSM-HSB 等级", all(r["standards"][0].startswith("chsm-hsb#L") for r in rules_new))
     l1_codes = {r["code"] for r in rules_new if "chsm-hsb#L1" in r["standards"]}
-    check("L1 基础合规 30 条且同时属于 L2",
-          len(l1_codes) == 30 and all("chsm-hsb#L2" in r["standards"]
+    check("L1 基础合规 32 条且同时属于 L2",
+          len(l1_codes) == 32 and all("chsm-hsb#L2" in r["standards"]
                                       for r in rules_new if r["code"] in l1_codes), len(l1_codes))
     check("所有规则均属于 L2，非 L1 规则只挂 L2",
           all("chsm-hsb#L2" in r["standards"] for r in rules_new)
@@ -282,7 +282,7 @@ if new_pack:
           and all(len({x.split("#")[0] for x in r["standards"]} - {"chsm-hsb"}) >= 2 for r in rules_new))
     check("ISO 27001 参考映射为控制项级",
           all(any(x.startswith("iso27001-2022#A.") for x in r["standards"]) for r in rules_new))
-    check("规则数量覆盖完整基线 70 条", len(rules_new) == 70, len(rules_new))
+    check("规则数量覆盖完整基线 72 条（含 2 条云侧只读检查）", len(rules_new) == 72, len(rules_new))
     check("新检查器 config_value/kernel_module 已出现",
           any(r["check"]["kind"] == "config_value" for r in rules_new)
           and any(r["check"]["kind"] == "kernel_module" for r in rules_new))
@@ -380,10 +380,10 @@ check("预生产推荐 L2，测试与初始交付推荐 L1",
       bp_svc.recommend({"compat": "verified", "provider": "idc", "environment": "staging"}) == "bp-hardened-linux"
       and bp_svc.recommend({"compat": "verified", "provider": "public_cloud", "environment": "test"}) == "bp-std-linux"
       and bp_svc.recommend({"compat": "verified", "provider": "virtualization", "environment": "delivery"}) == "bp-std-linux")
-check("L2 与只读核查展开为全量 70 条，L1 为 30 条",
+check("L2 与只读核查展开为全量 72 条，L1 为 32 条",
       len(bp_svc.get("bp-hardened-linux")["rule_codes"]) == len(new_pack["rules"])
       and len(bp_svc.get("bp-check-linux")["rule_codes"]) == len(new_pack["rules"])
-      and len(bp_svc.get("bp-std-linux")["rule_codes"]) == 30)
+      and len(bp_svc.get("bp-std-linux")["rule_codes"]) == 32)
 check("兼容性未验证只推荐只读核查",
       bp_svc.recommend({"compat": "pending", "provider": "public_cloud", "environment": "production"}) == "bp-check-linux")
 from app.services import assets as assets_partial  # noqa: E402
@@ -1557,6 +1557,106 @@ finally:
     _db2.close()
     _cfg2.VAR_DIR, _cfg2.DB_PATH = _saved_cfg3
     shutil.rmtree(_tmp_c, ignore_errors=True)
+
+print("== 天翼云云主机识别与云侧只读检查 ==")
+from app.services import ctyun  # noqa: E402
+
+check("天翼云资源池列表 48 个且 ID 唯一", len(ctyun.REGIONS) == 48 and len(ctyun.REGION_IDS) == 48)
+_h = ctyun.sign_headers("ak-test", "sk-test", "GET", {"regionID": "r1", "pageNo": 1}, None)
+check("EOP 签名头包含 AK 与签名",
+      _h["Eop-Authorization"].startswith("ak-test Headers=ctyun-eop-request-id;eop-date Signature=")
+      and _h["Eop-date"].endswith("Z") and len(_h["ctyun-eop-request-id"]) == 36, str(_h))
+check("EOP 签名相同输入同查询串时签名稳定（同一秒内）",
+      ctyun.sign_headers("ak", "sk", "GET", {"a": "1", "b": "2"}, None)["Eop-date"]
+      == ctyun.sign_headers("ak", "sk", "GET", {"b": "2", "a": "1"}, None)["Eop-date"])
+
+def _sg(rules):
+    return {"id": "sg-t", "securityGroupName": "测试组", "vpcID": "vpc-t", "vpcName": "vpc-test",
+            "securityGroupRuleList": rules}
+
+def _r(**kw):
+    d = {"direction": "ingress", "action": "accept", "protocol": "TCP", "range": "22",
+         "destCidrIp": "0.0.0.0/0", "remoteSecurityGroupID": "", "prefixListID": "", "id": "sgr-1"}
+    d.update(kw)
+    return d
+
+a = ctyun.analyze_security_group(_sg([_r()]), "r1", "华东1")
+check("安全组：入方向 TCP 22 对 0.0.0.0/0 放行判不合规",
+      a["compliant"] is False and a["violations"] and "22(SSH)" in a["violations"][0]["reasons"][0], str(a["violations"]))
+check("安全组：入方向 3389 对 ::/0 放行判不合规",
+      ctyun.analyze_security_group(_sg([_r(range="3389", destCidrIp="::/0")]))["compliant"] is False)
+check("安全组：仅出方向放行不算违规",
+      ctyun.analyze_security_group(_sg([_r(direction="egress")]))["compliant"] is True)
+check("安全组：22 仅对指定 IP 放行合规",
+      ctyun.analyze_security_group(_sg([_r(destCidrIp="218.64.25.220/32")]))["compliant"] is True)
+check("安全组：drop 规则不算违规",
+      ctyun.analyze_security_group(_sg([_r(action="drop", protocol="ANY", range="1-65535")]))["compliant"] is True)
+check("安全组：ANY 1-65535 对 0.0.0.0/0 全端口放行判不合规",
+      ctyun.analyze_security_group(_sg([_r(protocol="ANY", range="1-65535")]))["compliant"] is False)
+check("安全组：ANY 1-65535 对平台内网放行段不误报（100.89.0.0/16 / 198.19.128.0/20）",
+      ctyun.analyze_security_group(_sg([_r(protocol="ANY", range="1-65535", destCidrIp="100.89.0.0/16"),
+                                       _r(protocol="ANY", range="1-65535", destCidrIp="198.19.128.0/20"),
+                                       _r(protocol="ANY", range="1-65535", destCidrIp="100::7:0:0:c613:8000/116")]))["compliant"] is True)
+check("安全组：ANY 1-65535 对普通内网网段全放行判不合规（未最小化）",
+      ctyun.analyze_security_group(_sg([_r(protocol="ANY", range="1-65535", destCidrIp="10.0.4.0/24")]))["compliant"] is False)
+check("安全组：3306 对公网放行判不合规",
+      ctyun.analyze_security_group(_sg([_r(range="3306")]))["compliant"] is False)
+check("安全组：80/443 对公网放行属正常业务，不算违规",
+      ctyun.analyze_security_group(_sg([_r(range="80"), _r(range="443", id="sgr-2")]))["compliant"] is True)
+
+v1 = ctyun._vpc_summary({"vpcID": "vpc-a", "name": "vpc-a", "CIDR": "10.0.0.0/8"}, [
+    {"subnetID": "sub-1", "name": "sub-1", "CIDR": "10.0.0.0/24"}], "r1", "华东1")
+v2 = ctyun._vpc_summary({"vpcID": "vpc-b", "name": "vpc-b", "CIDR": "192.168.0.0/16"}, [
+    {"subnetID": "sub-1", "name": "sub-1", "CIDR": "192.168.1.0/25"},
+    {"subnetID": "sub-2", "name": "sub-2", "CIDR": "192.168.2.0/25"}], "r1", "华东1")
+check("VPC 子网数 <2 判不合规、>=2 合规",
+      v1["compliant"] is False and v1["subnet_count"] == 1 and v2["compliant"] is True and v2["subnet_count"] == 2)
+_c1 = {"linked": True, "region_name": "华东1", "vpc": v1, "security_groups": [a], "missing_security_group_ids": []}
+_c2 = {"linked": True, "region_name": "华东1", "vpc": v2,
+       "security_groups": [ctyun.analyze_security_group(_sg([_r(destCidrIp="218.64.25.220/32")]))],
+       "missing_security_group_ids": []}
+_cloud_rule = next(r for r in new_pack["rules"] if r["code"] == "CLOUD-001")
+_cloud_sg_rule = next(r for r in new_pack["rules"] if r["code"] == "CLOUD-002")
+check("VPC 规则值格式与判定：1 个子网不合规、2 个子网合规",
+      ctyun.cloud_vpc_value(_c1).startswith("1|")
+      and engine.evaluate(_cloud_rule, ctyun.cloud_vpc_value(_c1))["status"] == "noncompliant"
+      and engine.evaluate(_cloud_rule, ctyun.cloud_vpc_value(_c2))["status"] == "compliant")
+check("安全组规则值格式与判定：不合规列出安全组与规则，合规通过",
+      ctyun.cloud_security_group_value(_c1).startswith("noncompliant|")
+      and "22(SSH)" in ctyun.cloud_security_group_value(_c1)
+      and engine.evaluate(_cloud_sg_rule, ctyun.cloud_security_group_value(_c1))["status"] == "noncompliant"
+      and ctyun.cloud_security_group_value(_c2).startswith("compliant|")
+      and engine.evaluate(_cloud_sg_rule, ctyun.cloud_security_group_value(_c2))["status"] == "compliant")
+check("非云主机（未关联）云检查项判不适用视为合规，显示不适用文案",
+      ctyun.cloud_vpc_value({"linked": False}).startswith("not-cloud|")
+      and engine.evaluate(_cloud_rule, ctyun.cloud_vpc_value({"linked": False}))["status"] == "compliant"
+      and "不适用" in engine.evaluate(_cloud_rule, ctyun.cloud_vpc_value({"linked": False}))["current"]
+      and "不适用" in engine.evaluate(_cloud_sg_rule, "not-cloud|未关联天翼云主机，不适用")["current"])
+check("云检查项 current 去掉判定头，不向用户暴露竖线编码",
+      "|" not in engine.evaluate(_cloud_rule, ctyun.cloud_vpc_value(_c1))["current"]
+      and "共 1 个子网" in engine.evaluate(_cloud_rule, ctyun.cloud_vpc_value(_c1))["current"])
+check("仿真模式云检查项初始化为不适用，不伪造云上合规结论",
+      engine.initial_value(_cloud_rule, {"id": "AST-1"}).startswith("not-cloud|"))
+check("云规则在规则包中为只读 check 模式且属于 L1/L2",
+      _cloud_rule["check"]["kind"] == "cloud_vpc_subnet" and _cloud_sg_rule["check"]["kind"] == "cloud_security_group"
+      and (_cloud_rule.get("remediate") or {}).get("mode") == "check"
+      and (_cloud_sg_rule.get("remediate") or {}).get("mode") == "check"
+      and "chsm-hsb#L1" in _cloud_rule["standards"] and "chsm-hsb#L1" in _cloud_sg_rule["standards"])
+_inst = ctyun._normalize_instance({
+    "instanceID": "ecs-1", "instanceName": "ecs-1", "displayName": "web-01", "privateIP": "10.0.0.5",
+    "fixedIPList": ["10.0.0.5"], "floatingIP": "1.2.3.4", "vpcID": "vpc-a", "vpcName": "vpc-a",
+    "subnetIDList": ["sub-1"], "secGroupList": [{"securityGroupID": "sg-t", "securityGroupName": "测试组"}],
+    "instanceStatus": "RUNNING",
+}, "华东1", "r1")
+check("云主机实例解析：IP/VPC/子网/安全组",
+      _inst["instance_name"] == "web-01" and "10.0.0.5" in _inst["ips"] and "1.2.3.4" in _inst["ips"]
+      and _inst["vpc_id"] == "vpc-a" and _inst["subnet_ids"] == ["sub-1"]
+      and _inst["security_groups"][0]["id"] == "sg-t", str(_inst))
+_m, _note = ctyun._match_instance({"management_ip": "1.2.3.4", "business_ip": ""}, [_inst])
+check("云主机按管理 IP/业务 IP 匹配实例", _m is not None and _m["instance_id"] == "ecs-1" and "IP 匹配" in _note, _note)
+_m2, _ = ctyun._match_instance({"management_ip": "9.9.9.9", "cloud_instance_id": "ecs-1"}, [_inst])
+check("云主机按已关联实例 ID 匹配", _m2 is not None and _m2["instance_id"] == "ecs-1")
+check("无匹配实例返回 None", ctyun._match_instance({"management_ip": "9.9.9.9"}, [_inst])[0] is None)
 
 print("== Python 3.11 语法兼容 ==")
 import ast  # noqa: E402

@@ -51,6 +51,9 @@ CHECK_KINDS: dict[str, str] = {
     "file_lines": "lines",
     "listening_port": "port",
     "log_service": "log",
+    # 云侧只读检查（天翼云 OpenAPI）：不入目标机执行任何命令，由执行器按资产关联的云主机读取
+    "cloud_vpc_subnet": "cloudvpc",
+    "cloud_security_group": "cloudsg",
 }
 
 # 修复动作白名单：action -> 允许的 check.kind
@@ -406,6 +409,17 @@ def compare(kind: str, value: str, expect: str, op: str = "eq") -> bool:
     # 按"不适用"视为合规，不能判不合规再去 chmod 一个不存在的文件。
     if kind == "file_permission" and v == "missing":
         return True
+    if kind in ("cloud_vpc_subnet", "cloud_security_group"):
+        # 云侧检查值形如 "<判定头>|<给人看的明细>"：not-cloud 表示未关联云主机（不适用，视为通过）
+        head = v.split("|", 1)[0].strip()
+        if head == "not-cloud":
+            return True
+        if kind == "cloud_security_group":
+            return head == e
+        a, b = _num(head), _num(e)
+        if a is None or b is None:
+            return False
+        return {"le": a <= b, "ge": a >= b, "lt": a < b, "gt": a > b, "eq": a == b}.get(op, a == b)
     if op == "ne":
         return v != e
     if op in ("le", "ge", "lt", "gt"):
@@ -456,7 +470,11 @@ def compare(kind: str, value: str, expect: str, op: str = "eq") -> bool:
 def display_current(rule: dict, value: str) -> str:
     check = rule["check"]
     tpl = check.get("display") or "{key} = {value}"
-    return tpl.format(key=check.get("key", ""), value=value or "未知", expect=check.get("expect", ""))
+    shown = value or "未知"
+    # 云侧检查的 value 带判定头（如 "1|vpc-d ..."），界面/报告只展示竖线后的明细
+    if check.get("kind") in ("cloud_vpc_subnet", "cloud_security_group") and "|" in str(shown):
+        shown = str(shown).split("|", 1)[1]
+    return tpl.format(key=check.get("key", ""), value=shown, expect=check.get("expect", ""))
 
 
 def display_target(rule: dict) -> str:
@@ -510,6 +528,9 @@ def initial_value(rule: dict, asset: dict) -> str:
     同一台主机 + 同一条规则永远得到同一结果（便于复扫对比），
     且修复写回后再次读取能读到新值——这是"修复-复验"闭环成立的前提。
     """
+    if str(rule.get("check", {}).get("kind", "")).startswith("cloud_"):
+        # 仿真环境没有云主机/云凭据：按「未关联云主机（不适用）」初始化，不伪造云上合规结论
+        return "not-cloud|仿真模式未关联天翼云主机，不适用"
     sim = rule.get("sim") or {}
     good = str(sim.get("good", rule["check"]["expect"]))
     bad = sim.get("bad") or (["__bad__"] if good != "unknown" else ["unknown"])

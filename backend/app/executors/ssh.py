@@ -1269,6 +1269,22 @@ class SSHExecutor(Executor):
         if kind == "advisory":
             return "unknown", ""
 
+        if kind in ("cloud_vpc_subnet", "cloud_security_group"):
+            # 云侧只读检查：不下发任何远端命令，按资产关联的天翼云云主机实时读取 VPC/子网/安全组
+            from ..core.errors import ApiError
+            from ..services import ctyun
+
+            if "cloud_ctx" not in cache:
+                try:
+                    cache["cloud_ctx"] = ctyun.cloud_asset_context(asset)
+                except ApiError as exc:
+                    detail = exc.message + (f"（{exc.hint}）" if exc.hint else "")
+                    return "unknown", detail
+            ctx = cache["cloud_ctx"]
+            if kind == "cloud_vpc_subnet":
+                return ctyun.cloud_vpc_value(ctx), ""
+            return ctyun.cloud_security_group_value(ctx), ""
+
         if kind == "sshd_config":
             if "sshd" not in cache:
                 code, out, err = self._run(asset, ["sshd", "-T"], timeout=25)

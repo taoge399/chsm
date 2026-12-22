@@ -2,7 +2,7 @@
   "pack_version": "rp-2026.12.4",
   "schema_version": 1,
   "released_at": "2026-12-21",
-  "notes": "自研主机安全基线 CHSM-HSB v1.0（L1 基础合规 30 条 / L2 生产加固 70 条），每条规则同时映射等保2.0三级、CIS Linux Benchmark 章节与 ISO/IEC 27001:2022 Annex A 控制项（近似映射）。",
+  "notes": "自研主机安全基线 CHSM-HSB v1.0（L1 基础合规 32 条 / L2 生产加固 72 条，含云主机 VPC 子网与安全组只读检查），每条规则同时映射等保2.0三级、CIS Linux Benchmark 章节与 ISO/IEC 27001:2022 Annex A 控制项（近似映射）。",
   "standards": [
     {
       "id": "chsm-hsb",
@@ -2743,6 +2743,95 @@
         "djbh-2-l3#8.1.4.4",
         "cis-linux#3",
         "iso27001-2022#A.8.20"
+      ]
+    },
+    {
+      "code": "CLOUD-001",
+      "name": "云主机所在 VPC 至少规划 2 个子网",
+      "category": "cloud",
+      "category_label": "云资源安全",
+      "severity": "medium",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "VPC 只划一个子网（例如 10.0.0.0/8 的 VPC 只有一个 10.0.0.0/24 子网）时，后续扩容子网、挂载防火墙或接入负载均衡容易出现网段重叠或无法开扩展子网，增加网络改造复杂度。平台通过天翼云 OpenAPI 只读检查云主机所在 VPC 的子网数量，不修改任何云资源。",
+      "check": {
+        "kind": "cloud_vpc_subnet",
+        "key": "vpc_subnet_count",
+        "expect": "2",
+        "op": "ge",
+        "display": "VPC 子网情况：{value}",
+        "target_display": "VPC 内至少规划 2 个子网（便于后续扩容子网与接入防火墙）"
+      },
+      "remediate": {
+        "action": null,
+        "mode": "check",
+        "requires_restart": false,
+        "rollback": "none",
+        "note": "只读检查：仅对已在「主机管理」关联天翼云云主机的主机生效，非云主机显示不适用；关联后实时读取云侧 VPC/子网，子网数少于 2 时列出 VPC 名称、网段与现有子网。平台只读 AK/SK，不支持也不会修改云资源。"
+      },
+      "sim": {
+        "good": "not-cloud|未关联天翼云主机",
+        "bad": [
+          "1|VPC 单子网"
+        ],
+        "weight": 30
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#3",
+        "iso27001-2022#A.8.20",
+        "iso27001-2022#A.8.22"
+      ]
+    },
+    {
+      "code": "CLOUD-002",
+      "name": "云主机安全组入方向最小化（禁止 22/3389 等对公网开放与全端口放行）",
+      "category": "cloud",
+      "category_label": "云资源安全",
+      "severity": "high",
+      "applies_to": [
+        "rhel",
+        "debian",
+        "openeuler",
+        "kylin",
+        "suse"
+      ],
+      "rationale": "安全组入方向应遵循最小授权：22(SSH)、3389(RDP) 以及数据库/缓存/管理端口不得对 0.0.0.0/0、::/0 放行；也不应存在所有端口/协议全部放行的规则。平台只读检查云主机关联安全组的入方向 accept 规则，发现不符合项逐条列出安全组名称、ID、协议、端口范围与来源地址，不修改安全组。",
+      "check": {
+        "kind": "cloud_security_group",
+        "key": "ingress_minimal",
+        "expect": "compliant",
+        "display": "安全组入方向规则：{value}",
+        "target_display": "入方向最小化：禁止 22/3389 等高危端口对 0.0.0.0/0、::/0 放行，禁止全端口/全协议放行"
+      },
+      "remediate": {
+        "action": null,
+        "mode": "check",
+        "requires_restart": false,
+        "rollback": "none",
+        "note": "只读检查：仅对已关联天翼云云主机的主机生效，非云主机显示不适用；实时读取云主机关联的全部安全组入方向 accept 规则，不合格项逐条列出（协议、端口范围、来源、原因）。平台只读 AK/SK，不修改安全组规则。"
+      },
+      "sim": {
+        "good": "not-cloud|未关联天翼云主机",
+        "bad": [
+          "noncompliant|安全组允许 22 对 0.0.0.0/0"
+        ],
+        "weight": 50
+      },
+      "standards": [
+        "chsm-hsb#L1",
+        "chsm-hsb#L2",
+        "djbh-2-l3#8.1.4.4",
+        "cis-linux#3",
+        "iso27001-2022#A.8.20",
+        "iso27001-2022#A.8.22"
       ]
     },
     {

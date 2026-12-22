@@ -73,6 +73,23 @@ def _row_to_asset(row: dict) -> dict:
     comp = db.query_one("SELECT * FROM asset_compliance WHERE asset_id=?", (row["id"],))
     total = comp["total"] if comp else 0
     compliant = comp["compliant"] if comp else 0
+    linked = bool(row.get("cloud_instance_id"))
+    cloud = None
+    if linked or row.get("cloud_provider"):
+        cloud = {
+            "provider": row.get("cloud_provider") or "ctyun",
+            "provider_label": "天翼云" if (row.get("cloud_provider") or "ctyun") == "ctyun" else row.get("cloud_provider"),
+            "region_id": row.get("cloud_region_id") or "",
+            "region_name": row.get("cloud_region_name") or "",
+            "instance_id": row.get("cloud_instance_id") or "",
+            "instance_name": row.get("cloud_instance_name") or "",
+            "vpc_id": row.get("cloud_vpc_id") or "",
+            "vpc_name": row.get("cloud_vpc_name") or "",
+            "vpc_cidr": row.get("cloud_vpc_cidr") or "",
+            "subnet_ids": db.dec(row.get("cloud_subnet_ids"), []) or [],
+            "security_groups": db.dec(row.get("cloud_security_groups"), []) or [],
+            "synced_at": row.get("cloud_synced_at"),
+        }
     return {
         "id": row["id"],
         "hostname": row["hostname"],
@@ -99,6 +116,8 @@ def _row_to_asset(row: dict) -> dict:
         "lifecycle": row["lifecycle"],
         "business": row["business"],
         "owner": row["owner"],
+        "cloud_linked": linked,
+        "cloud": cloud,
         "tags": db.dec(row["tags"], []) if "tags" in row else [],
         "note": row.get("note"),
         "compliance": {
