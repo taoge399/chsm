@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import json
 import pathlib
+import shutil
 import sys
+import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
@@ -607,6 +609,176 @@ _ex_log2 = FakeReadSSH({
 })
 _lv2, _ = _ex_log2._read_one({"id": "A", "privilege": "none"}, _log_rule, {})
 check("rsyslog 已启用时 LOG-002 合规", _lv2 == "enabled" and engine.compare("log_service", _lv2, "enabled,journald", "in"), _lv2)
+
+print("== 高危端口：L1 自动停用 / L2 仅告警 ==")
+
+_pp_ss = """tcp LISTEN 0 4096 0.0.0.0:445 0.0.0.0:* users:((\"smbd\",pid=123,fd=20))
+tcp LISTEN 0 4096 0.0.0.0:139 0.0.0.0:* users:((\"smbd\",pid=123,fd=21))
+tcp LISTEN 0 4096 [::]:445 [::]:* users:((\"smbd\",pid=123,fd=22))
+"""
+_pp = ssh.parse_listener_procs(_pp_ss)
+check("带进程信息的 ss 输出解析（多条同进程）",
+      len(_pp) == 3 and _pp[0] == {"proto": "tcp", "host": "0.0.0.0", "port": 445, "proc": "smbd", "pid": 123}
+      and _pp[2]["host"] == "::", str(_pp))
+_pp_ns = """tcp 0 0 0.0.0.0:23 0.0.0.0:* LISTEN 456/xinetd
+udp 0 0 0.0.0.0:69 0.0.0.0:* 789/in.tftpd
+"""
+_pp2 = ssh.parse_listener_procs(_pp_ns)
+check("带进程信息的 netstat 输出解析",
+      len(_pp2) == 2 and _pp2[0]["pid"] == 456 and _pp2[0]["proc"] == "xinetd"
+      and _pp2[1]["proto"] == "udp" and _pp2[1]["port"] == 69 and _pp2[1]["pid"] == 789, str(_pp2))
+check("socket unit 映射解析（无表头）", ssh.parse_socket_units(
+    "0.0.0.0:23                   telnet.socket               telnet.service\n"
+    "[::]:23                      telnet.socket               telnet.service\n"
+    "@ISCSIADM_ABSTRACT_NAMESPACE iscsid.socket               iscsid.service\n") == {23: "telnet.socket"})
+check("socket unit 映射解析（带 LISTEN 列）", ssh.parse_socket_units(
+    "LISTEN 0.0.0.0:69 tftp.socket tftp.service\n") == {69: "tftp.socket"})
+check("SSH/基础服务 unit 受保护", ssh.protected_port_unit("sshd.service", "sshd")
+      and ssh.protected_port_unit("ssh.service", "sshd")
+      and ssh.protected_port_unit("dbus.service", "dbus-daemon")
+      and not ssh.protected_port_unit("smbd.service", "smbd")
+      and not ssh.protected_port_unit("telnet.socket", "systemd"))
+
+
+class FakePortSSH(ssh.SSHExecutor):
+    def __init__(self, ss_out, cgroups=None, socket_units="", enabled=None, fail_disable=None):
+        self.ss_out = ss_out
+        self.cgroups = cgroups or {}
+        self.socket_units = socket_units
+        self.enabled = set(enabled or [])
+        self.fail_disable = set(fail_disable or [])
+        self.calls = []
+
+    def _run(self, asset, argv, stdin_text=None, timeout=None):
+        self.calls.append(argv)
+        if argv[:3] == ["sh", "-c", "command -v systemctl"]:
+            return 0, "/usr/bin/systemctl\n", ""
+        if argv[:2] == ["ss", "-lntup"]:
+            return 0, self.ss_out, ""
+        if argv[:2] == ["systemctl", "list-sockets"]:
+            return 0, self.socket_units, ""
+        if argv[:2] == ["systemctl", "show"]:
+            return 0, "loaded\n", ""
+        if argv[:2] == ["systemctl", "is-enabled"]:
+            return (0, "enabled\n", "") if argv[2] in self.enabled else (1, "disabled\n", "")
+        if argv[:2] == ["systemctl", "disable"]:
+            if argv[-1] in self.fail_disable:
+                return 1, "", f"Failed to stop {argv[-1]}.service: Unit not found"
+            return 0, "", ""
+        if argv[:2] in (["systemctl", "enable"], ["systemctl", "start"]):
+            return 0, "", ""
+        if argv[0] == "cat" and argv[1].startswith("/proc/"):
+            pid = argv[1].split("/")[2]
+            if pid in self.cgroups:
+                return 0, self.cgroups[pid], ""
+            return 1, "", "No such file"
+        return 127, "", "unsupported in fake"
+
+
+_port_auto_rule = {
+    "code": "PORT-001", "name": "高危文件共享端口", "category": "network", "category_label": "网络安全",
+    "severity": "high",
+    "check": {"kind": "listening_port", "key": "135,137,138,139,445", "expect": "none", "scope": "any"},
+    "remediate": {"action": "disable_port_service", "value": "135,137,138,139,445",
+                  "mode": "auto", "rollback": "auto"},
+}
+_fp = FakePortSSH(_pp_ss, cgroups={"123": "0::/system.slice/smbd.service\n"},
+                  enabled={"smbd.service"})
+_fres = _fp.apply({"id": "A"}, _port_auto_rule, "445/tcp@0.0.0.0,139/tcp@0.0.0.0")
+check("L1 自动停用监听 445/139 的 smbd 服务（只停一次）",
+      _fres.ok and _fres.changed and ["systemctl", "disable", "--now", "smbd.service"] in _fp.calls
+      and sum(1 for c in _fp.calls if c[:2] == ["systemctl", "disable"]) == 1,
+      f"{_fres} {_fp.calls}")
+check("停用结果记录回滚引用（原为 enabled）", _fres.rollback_ref == "smbd.service:enabled", _fres.rollback_ref)
+_frb = _fp.rollback({"id": "A"}, _port_auto_rule, _fres.before, _fres.rollback_ref)
+check("回滚恢复原为 enabled 的服务（enable --now）",
+      _frb.ok and ["systemctl", "enable", "--now", "smbd.service"] in _fp.calls, f"{_frb} {_fp.calls}")
+
+_fp_sock = FakePortSSH(
+    'tcp LISTEN 0 4096 0.0.0.0:23 0.0.0.0:* users:(("systemd",pid=1,fd=42))\n',
+    socket_units="LISTEN 0.0.0.0:23 telnet.socket telnet.service\n",
+    enabled={"telnet.socket"},
+)
+_port2_rule = {**_port_auto_rule, "code": "PORT-002",
+               "check": {"kind": "listening_port", "key": "21,23,69,512,513,514", "expect": "none", "scope": "any"},
+               "remediate": {"action": "disable_port_service", "value": "21,23,69,512,513,514",
+                             "mode": "auto", "rollback": "auto"}}
+_fres2 = _fp_sock.apply({"id": "A"}, _port2_rule, "23/tcp@0.0.0.0")
+check("socket 激活端口（telnet.socket）可自动停用",
+      _fres2.ok and ["systemctl", "disable", "--now", "telnet.socket"] in _fp_sock.calls,
+      f"{_fres2} {_fp_sock.calls}")
+
+_fp_prot = FakePortSSH(
+    'tcp LISTEN 0 4096 0.0.0.0:512 0.0.0.0:* users:(("sshd",pid=77,fd=3))\n',
+    cgroups={"77": "0::/system.slice/ssh.service\n"},
+)
+_fres3 = _fp_prot.apply({"id": "A"}, _port2_rule, "512/tcp@0.0.0.0")
+check("SSH 监听的高危端口拒绝自动停用",
+      not _fres3.ok and "受保护" in _fres3.detail
+      and not any(c[:2] == ["systemctl", "disable"] for c in _fp_prot.calls), f"{_fres3} {_fp_prot.calls}")
+
+_fp_unk = FakePortSSH(
+    'tcp LISTEN 0 4096 0.0.0.0:445 0.0.0.0:* users:(("python3",pid=999,fd=3))\n',
+    cgroups={"999": "0::/user.slice/session-1.scope\n"},
+)
+_fres4 = _fp_unk.apply({"id": "A"}, _port_auto_rule, "445/tcp@0.0.0.0")
+check("无法关联 systemd 服务时不做停用并交人工",
+      not _fres4.ok and "人工" in _fres4.detail and "445/tcp" in _fres4.detail
+      and not any(c[:2] == ["systemctl", "disable"] for c in _fp_unk.calls), f"{_fres4} {_fp_unk.calls}")
+
+# 第二个服务停用失败时，本次已停用的第一个服务应恢复，且不落半成品
+_fp_fail = FakePortSSH(
+    _pp_ss,
+    cgroups={"123": "0::/system.slice/smbd.service\n", "124": "0::/system.slice/nmbd.service\n"},
+    enabled={"smbd.service", "nmbd.service"}, fail_disable={"nmbd.service"},
+)
+_fp_fail.ss_out += 'tcp LISTEN 0 4096 0.0.0.0:137 0.0.0.0:* users:(("nmbd",pid=124,fd=5))\n'
+_fres5 = _fp_fail.apply({"id": "A"}, _port_auto_rule, "445/tcp@0.0.0.0,445/tcp@::,139/tcp@0.0.0.0,137/tcp@0.0.0.0")
+check("停用中途失败会恢复已停服务并报错",
+      not _fres5.ok and _fres5.before is None and "已恢复本次已停用的服务" in _fres5.detail,
+      f"{_fres5} {_fp_fail.calls}")
+
+# 非 enabled（手工启动）的服务回滚只 start，不擅自改成开机自启
+_fp_manual = FakePortSSH(
+    'tcp LISTEN 0 4096 0.0.0.0:445 0.0.0.0:* users:(("smbd",pid=123,fd=20))\n',
+    cgroups={"123": "0::/system.slice/smbd.service\n"}, enabled=set(),
+)
+_fres6 = _fp_manual.apply({"id": "A"}, _port_auto_rule, "445/tcp@0.0.0.0")
+_frb6 = _fp_manual.rollback({"id": "A"}, _port_auto_rule, _fres6.before, _fres6.rollback_ref)
+check("原本非 enabled 的服务回滚只 start",
+      _fres6.ok and _fres6.rollback_ref == "smbd.service:other"
+      and _frb6.ok and ["systemctl", "start", "smbd.service"] in _fp_manual.calls
+      and ["systemctl", "enable", "--now", "smbd.service"] not in _fp_manual.calls, f"{_fres6} {_fp_manual.calls}")
+
+# 蓝图覆盖：L1 自动停用，L2 只告警（manual），只读核查（check）
+from app.core import config as _pc, db as _pdb  # noqa: E402
+
+_saved_pc = (_pc.VAR_DIR, _pc.DB_PATH)
+_tmp_pc = pathlib.Path(tempfile.mkdtemp(prefix="chsm-port-bp-"))
+try:
+    _pc.VAR_DIR, _pc.DB_PATH = _tmp_pc, _tmp_pc / "chsm.db"
+    _pdb.close()
+    _pdb.init_db()
+    engine.sync_packs(force=True)
+    bp_svc.invalidate()
+    _pm_l1 = {r["code"]: r["remediate"]["mode"] for r in bp_svc.resolve_rules(bp_svc.get("bp-std-linux"))}
+    _pm_l2 = {r["code"]: r["remediate"]["mode"] for r in bp_svc.resolve_rules(bp_svc.get("bp-hardened-linux"))}
+    _pm_ck = {r["code"]: r["remediate"]["mode"] for r in bp_svc.resolve_rules(bp_svc.get("bp-check-linux"))}
+    _pcs = ("PORT-001", "PORT-002", "PORT-003")
+    check("L1 蓝图高危端口项自动停用（auto）", all(_pm_l1[c] == "auto" for c in _pcs), str({c: _pm_l1[c] for c in _pcs}))
+    check("L2 蓝图高危端口项只告警不修复（manual）",
+          all(_pm_l2[c] == "manual" for c in _pcs), str({c: _pm_l2[c] for c in _pcs}))
+    check("只读核查蓝图高危端口项仅检查（check）",
+          all(_pm_ck[c] == "check" for c in _pcs), str({c: _pm_ck[c] for c in _pcs}))
+    _pv_rule = next(r for r in bp_svc.resolve_rules(bp_svc.get("bp-hardened-linux")) if r["code"] == "PORT-001")
+    check("L2 评估结果 mode 为 manual（计划阶段归为人工处理）",
+          engine.evaluate(_pv_rule, "445/tcp@0.0.0.0")["mode"] == "manual")
+finally:
+    _pdb.close()
+    _pc.VAR_DIR, _pc.DB_PATH = _saved_pc
+    engine._PACK_CACHE.clear()
+    bp_svc.invalidate()
+    shutil.rmtree(_tmp_pc, ignore_errors=True)
 
 print("== RHEL 系真机兼容：probe/老 systemd/rpm 虚拟提供 ==")
 

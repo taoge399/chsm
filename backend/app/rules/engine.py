@@ -68,6 +68,7 @@ REMEDIATE_ACTIONS: dict[str, set[str]] = {
     "disable_module": {"kernel_module"},
     "set_pam_policy": {"pam_policy"},
     "append_lines": {"file_lines"},
+    "disable_port_service": {"listening_port"},
 }
 
 # 比较运算：

@@ -2620,7 +2620,7 @@
         "kylin",
         "suse"
       ],
-      "rationale": "SMB/NetBIOS 文件共享是勒索病毒与蠕虫（如永恒之蓝类漏洞）最常利用的入口；初始化交付主机不应监听 445/139 等文件共享端口。网络修复只做判定，避免误停未知业务。",
+      "rationale": "SMB/NetBIOS 文件共享是勒索病毒与蠕虫（如永恒之蓝类漏洞）最常利用的入口；初始化交付主机不应监听 445/139 等文件共享端口。L1 初始化交付可直接停用对应服务；L2 生产环境只告警不自动停用，需人工核对业务后再处理。",
       "check": {
         "kind": "listening_port",
         "key": "135,137,138,139,445",
@@ -2630,11 +2630,12 @@
         "target_display": "未监听 135/137/138/139/445"
       },
       "remediate": {
-        "action": null,
+        "action": "disable_port_service",
+        "value": "135,137,138,139,445",
         "mode": "manual",
         "requires_restart": false,
-        "rollback": "manual",
-        "note": "确认业务不需要 Samba/文件共享后停用相关服务并取消开机自启：Ubuntu/Debian 执行 systemctl disable --now smbd nmbd；RHEL 系执行 systemctl disable --now smb nmb；如确需共享，用防火墙/安全组限制来源网段并登记豁免。可用 ss -ltnp 定位监听进程。"
+        "rollback": "auto",
+        "note": "L1 初始化交付蓝图：自动停用监听这些端口的 systemd 服务并取消开机自启（按监听进程关联 unit；SSH/系统基础服务拒绝停用；关联不到则交人工）。L2 生产加固蓝图：只告警不自动停用，需人工核对业务后处理。人工处理可停用 Samba/文件共享服务（smbd/nmbd 或 smb/nmb）并取消开机自启；如确需共享，用防火墙/安全组限制来源网段并登记豁免。"
       },
       "sim": {
         "good": "none",
@@ -2665,7 +2666,7 @@
         "kylin",
         "suse"
       ],
-      "rationale": "telnet(23)、ftp(21)、tftp(69)、rsh/rlogin/rexec(512/513/514) 均明文传输凭据或命令，历史上是僵尸网络与暴力破解的主要目标；初始化主机不应运行这类服务。",
+      "rationale": "telnet(23)、ftp(21)、tftp(69)、rsh/rlogin/rexec(512/513/514) 均明文传输凭据或命令，历史上是僵尸网络与暴力破解的主要目标；初始化主机不应运行这类服务。L1 初始化交付可直接停用对应服务；L2 生产环境只告警不自动停用，需人工核对业务后再处理。",
       "check": {
         "kind": "listening_port",
         "key": "21,23,69,512,513,514",
@@ -2675,11 +2676,12 @@
         "target_display": "未监听 21/23/69/512/513/514"
       },
       "remediate": {
-        "action": null,
+        "action": "disable_port_service",
+        "value": "21,23,69,512,513,514",
         "mode": "manual",
         "requires_restart": false,
-        "rollback": "manual",
-        "note": "确认没有明文远程/文件传输需求后停用对应服务并取消开机自启：telnet.socket、rsh.socket、tftp.socket、vsftpd/proftpd/pure-ftpd 等；统一改用 SSH/SFTP。可用 ss -ltnp 定位占用进程后按业务逐项确认。"
+        "rollback": "auto",
+        "note": "L1 初始化交付蓝图：自动停用监听这些端口的 systemd 服务（含 socket 激活的 telnet.socket 等）并取消开机自启；L2 生产加固蓝图：只告警不自动停用，需人工核对业务后处理。人工处理可停用 telnet.socket、rsh.socket、tftp.socket、vsftpd/proftpd/pure-ftpd 等服务，统一改用 SSH/SFTP。"
       },
       "sim": {
         "good": "none",
@@ -2710,7 +2712,7 @@
         "kylin",
         "suse"
       ],
-      "rationale": "数据库、缓存、搜索、容器 API 与远程桌面/网络文件系统端口若监听 0.0.0.0 或对外网卡，易被未授权访问、挖矿或勒索利用（如 Redis 未授权、Docker 2375 无认证 API）。仅监听 127.0.0.1/::1 视为合规，需要跨机访问时应由防火墙限制来源。",
+      "rationale": "数据库、缓存、搜索、容器 API 与远程桌面/网络文件系统端口若监听 0.0.0.0 或对外网卡，易被未授权访问、挖矿或勒索利用（如 Redis 未授权、Docker 2375 无认证 API）。仅监听 127.0.0.1/::1 视为合规，需要跨机访问时应由防火墙限制来源。L1 初始化交付可停用对应服务；L2 生产环境只告警不自动停用，需人工核对业务后再处理。",
       "check": {
         "kind": "listening_port",
         "key": "111,1433,2049,2375,3306,5432,5900,6379,11211,9200,27017",
@@ -2720,11 +2722,12 @@
         "target_display": "上述端口仅监听本机回环或未监听"
       },
       "remediate": {
-        "action": null,
+        "action": "disable_port_service",
+        "value": "111,1433,2049,2375,3306,5432,5900,6379,11211,9200,27017",
         "mode": "manual",
         "requires_restart": false,
-        "rollback": "manual",
-        "note": "把对应服务改为只监听 127.0.0.1，或用防火墙/安全组仅放行必要来源 IP；Docker 2375 未加密 API 禁止对外（改用 2376 TLS 或 unix socket）；Redis/Memcached/Elasticsearch/MongoDB 同时启用认证并绑定内网地址；如业务确需对外监听，请在蓝图中登记豁免并保留防火墙限制。可用 ss -ltnp 定位进程。"
+        "rollback": "auto",
+        "note": "L1 初始化交付蓝图：自动停用对外监听这些端口的 systemd 服务并取消开机自启；L2 生产加固蓝图：只告警不自动停用，需人工核对业务后处理。人工处理可把对应服务改为只监听 127.0.0.1，或用防火墙/安全组仅放行必要来源 IP；Docker 2375 未加密 API 禁止对外（改用 2376 TLS 或 unix socket）；Redis/Memcached/Elasticsearch/MongoDB 同时启用认证并绑定内网地址。"
       },
       "sim": {
         "good": "none",

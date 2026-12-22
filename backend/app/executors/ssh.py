@@ -213,6 +213,86 @@ def listening_ports_value(listeners: list[tuple[str, str, int]], ports: list[str
     return ",".join(sorted(hits, key=lambda x: (int(x.split("/", 1)[0]), x)))
 
 
+def parse_socket_units(output: str) -> dict[int, str]:
+    """解析 `systemctl list-sockets --no-legend --no-pager`：{端口: socket unit}。"""
+    mapping: dict[int, str] = {}
+    for line in (output or "").splitlines():
+        toks = line.split()
+        if not toks:
+            continue
+        # 老版本 systemd 行首带 LISTEN 列，新版本（--no-legend）直接是地址列
+        if toks[0].upper() == "LISTEN":
+            toks = toks[1:]
+        if len(toks) < 2:
+            continue
+        _host, port = _split_addr_port(toks[0])
+        unit = toks[1]
+        if port is not None and unit.endswith(".socket"):
+            mapping.setdefault(port, unit)
+    return mapping
+
+
+def parse_listener_procs(output: str) -> list[dict]:
+    """解析带进程信息的 `ss -lntup` 或 `netstat -lntup` 输出。
+
+    返回 [{proto, host, port, proc, pid}]。进程信息只有 root 才能看到全部，
+    读不到 pid 时 pid=None，调用方据此提示人工确认而不是盲杀。
+    """
+    out: list[dict] = []
+    for line in (output or "").splitlines():
+        toks = line.split()
+        if len(toks) < 5:
+            continue
+        netid = toks[0].lower()
+        if netid not in ("tcp", "udp", "tcp6", "udp6"):
+            continue
+        proto = "tcp" if netid.startswith("tcp") else "udp"
+        if toks[1].upper() in ("LISTEN", "UNCONN"):
+            # ss：Netid State Recv-Q Send-Q Local Peer Process
+            local = toks[4]
+            rest = " ".join(toks[5:])
+        else:
+            # netstat：Proto Recv-Q Send-Q Local Foreign State PID/Program
+            local = toks[3]
+            rest = " ".join(toks[5:])
+        host, port = _split_addr_port(local)
+        if port is None:
+            continue
+        proc, pid = "", None
+        m = re.search(r'users:\((.*)\)', rest)
+        if m:
+            first = re.search(r'\("([^"]*)",pid=(\d+)', m.group(1))
+            if first:
+                proc, pid = first.group(1), int(first.group(2))
+        if pid is None:
+            nm = re.search(r'(?:^|\s)(\d+)/(\S+)', rest)
+            if nm:
+                pid, proc = int(nm.group(1)), nm.group(2)
+        out.append({"proto": proto, "host": host, "port": port, "proc": proc, "pid": pid})
+    return out
+
+
+# 平台绝不能自动停用的基础服务（防止误改自定义端口等场景切断接入或系统底座）
+_PROTECTED_UNITS = {
+    "ssh.service", "sshd.service", "ssh.socket", "sshd.socket",
+    "dbus.service", "dbus.socket", "systemd-logind.service", "systemd-journald.service",
+    "systemd-journald.socket", "systemd-udevd.service", "systemd-networkd.service",
+    "systemd-resolved.service", "systemd-networkd.socket", "systemd-resolved.socket",
+}
+
+
+def protected_port_unit(unit: str, proc: str = "") -> bool:
+    """判断 unit/进程是否属于禁止自动停用的基础服务。"""
+    u = (unit or "").strip().lower()
+    p = (proc or "").strip().lower()
+    if p in ("ssh", "sshd"):
+        return True
+    if u in _PROTECTED_UNITS:
+        return True
+    base = u.split(".", 1)[0]
+    return base in ("ssh", "sshd")
+
+
 def os_family_of(*tokens: str) -> str:
     """把 os-release 的 ID / ID_LIKE / 发行版名称归并为平台系统族。"""
     words: set[str] = set()
@@ -920,6 +1000,50 @@ class SSHExecutor(Executor):
             return True, state
         return False, state or self._fail_reason(code, err)
 
+    def _socket_units(self, asset: dict, cache: dict) -> dict[int, str]:
+        """目标机由 systemd socket 激活的端口映射（如 telnet.socket → 23）。"""
+        if "socket_units" in cache:
+            return cache["socket_units"]
+        code, out, _ = self._run(asset, ["systemctl", "list-sockets", "--no-legend", "--no-pager"], timeout=15)
+        cache["socket_units"] = parse_socket_units(out) if code == 0 else {}
+        return cache["socket_units"]
+
+    def _unit_for_listener(self, asset: dict, hit: dict, cache: dict) -> str:
+        """把监听端口对应的进程关联到 systemd unit；关联不到返回空串。"""
+        pid = hit.get("pid")
+        proc = (hit.get("proc") or "").lower()
+        unit = ""
+        if pid and pid != 1:
+            code, out, _ = self._run(asset, ["cat", f"/proc/{pid}/cgroup"], timeout=10)
+            if code == 0:
+                cands = re.findall(r'/([^/\s]+\.(?:service|socket))(?=\s|$)', out, re.M)
+                if cands:
+                    unit = cands[-1]
+        if proc == "systemd" or pid in (None, 1) or not unit:
+            socket_unit = self._socket_units(asset, cache).get(int(hit["port"]), "") if hit.get("port") else ""
+            unit = socket_unit or unit
+        if unit:
+            ok, _ = self._unit_exists(asset, unit)
+            if not ok:
+                unit = ""
+        return unit
+
+    def _listener_procs(self, asset: dict, cache: dict) -> tuple[list[dict], str]:
+        """读取带进程信息的监听端口列表（ss 优先，netstat 回退）。"""
+        if "listeners_proc" in cache:
+            return cache["listeners_proc"]
+        code, out, err = self._run(asset, ["ss", "-lntup"], timeout=15)
+        if code == 0:
+            res = (parse_listener_procs(out), "")
+        else:
+            code2, out2, err2 = self._run(asset, ["netstat", "-lntup"], timeout=15)
+            if code2 == 0:
+                res = (parse_listener_procs(out2), "")
+            else:
+                res = ([], self._fail_reason(code2, err2 or err or "ss/netstat 均不可用"))
+        cache["listeners_proc"] = res
+        return res
+
     def _fail_reason(self, code: int, err: str) -> str:
         err = (err or "").strip().splitlines()[-1] if err.strip() else ""
         # 口令通道（paramiko）返回的已经是翻译后的中文原因，直接透传
@@ -1571,6 +1695,71 @@ class SSHExecutor(Executor):
             tail = "" if sc == 0 else f"（停止进程未成功：{self._fail_reason(sc, serr)}）"
             return ActionResult(True, f"已取消开机自启：{key}（SysV chkconfig）{tail}", before=current, after="disabled")
 
+        if action == "disable_port_service":
+            if not self._has_systemd(asset):
+                return ActionResult(False, "目标机未使用 systemd，无法自动关联并停用对应服务，请人工确认")
+            want = {p.strip() for p in str(value or key).split(",") if p.strip()}
+            scope = str(rule["check"].get("scope") or "any")
+            cache: dict = {}
+            listeners, err = self._listener_procs(asset, cache)
+            if err:
+                return ActionResult(False, f"无法获取监听进程信息：{err}")
+            hits = [
+                h for h in listeners
+                if str(h["port"]) in want
+                and not (scope == "external" and _is_loopback(h["host"]))
+            ]
+            if not hits:
+                return ActionResult(True, f"未发现目标端口在监听（当前 {current}），无需停用",
+                                    before=current, after=current, changed=False)
+            units: dict[str, bool] = {}
+            unresolved: list[str] = []
+            protected: list[str] = []
+            for h in hits:
+                tag = f"{h['port']}/{h['proto']}({h.get('proc') or '未知进程'}, pid={h.get('pid') or '?'})"
+                if h.get("pid") is None:
+                    unresolved.append(tag + " 读不到进程信息（需 sudo 提权）")
+                    continue
+                unit = self._unit_for_listener(asset, h, cache)
+                if not unit:
+                    unresolved.append(tag + " 未关联到 systemd 服务")
+                    continue
+                if protected_port_unit(unit, h.get("proc") or ""):
+                    protected.append(f"{h['port']}/{h['proto']}→{unit}")
+                    continue
+                if unit not in units:
+                    code, out, _ = self._run(asset, ["systemctl", "is-enabled", unit], timeout=10)
+                    units[unit] = code == 0 and out.strip() == "enabled"
+            if protected:
+                return ActionResult(False, "以下端口由受保护的基础服务或 SSH 监听，平台拒绝自动停用："
+                                    + "，".join(protected) + "；请人工核对")
+            if unresolved:
+                return ActionResult(False, "以下监听端口无法自动关联 systemd 服务或无权查看进程，未做停用，"
+                                    "请人工确认业务后处理：" + "；".join(unresolved))
+            if not units:
+                return ActionResult(True, f"没有需要停用的服务（当前 {current}）",
+                                    before=current, after=current, changed=False)
+            stopped: list[tuple[str, bool]] = []
+            for unit, was_enabled in units.items():
+                code, _, err = self._run(asset, ["systemctl", "disable", "--now", unit], timeout=30)
+                if code != 0:
+                    restore_errs: list[str] = []
+                    for u2, e2 in stopped:
+                        cmd = ["systemctl", "enable", "--now", u2] if e2 else ["systemctl", "start", u2]
+                        c2, _, er2 = self._run(asset, cmd, timeout=30)
+                        if c2 != 0:
+                            restore_errs.append(f"{u2}（{self._fail_reason(c2, er2)}）")
+                    extra = ""
+                    if stopped:
+                        extra = ("；已恢复本次已停用的服务" if not restore_errs
+                                 else "；部分服务恢复失败，需人工确认：" + "、".join(restore_errs))
+                    return ActionResult(False, f"停用 {unit} 失败：{self._fail_reason(code, err)}{extra}")
+                stopped.append((unit, was_enabled))
+            ref = ",".join(f"{u}:{'enabled' if e else 'other'}" for u, e in stopped)
+            names = "、".join(u for u, _ in stopped)
+            return ActionResult(True, f"已停用并取消开机自启：{names}", before=current,
+                                after="stopped:" + names, rollback_ref=ref)
+
         if action == "enable_service":
             ok, why = self._unit_exists(asset, key)
             if not ok:
@@ -1880,6 +2069,23 @@ class SSHExecutor(Executor):
                 if code == 0:
                     code, _, err = self._run(asset, ["service", key, "start"], timeout=30)
             return ActionResult(code == 0, "已恢复服务" if code == 0 else f"回滚失败：{self._fail_reason(code, err)}", after=before)
+
+        if action == "disable_port_service":
+            entries = [x for x in (ref or "").split(",") if x]
+            if not entries:
+                return ActionResult(False, "缺少被停用服务的记录，无法自动恢复：请人工恢复服务")
+            restored: list[str] = []
+            for item in entries:
+                unit, _, state = item.partition(":")
+                if state == "enabled":
+                    code, _, err = self._run(asset, ["systemctl", "enable", "--now", unit], timeout=30)
+                else:
+                    code, _, err = self._run(asset, ["systemctl", "start", unit], timeout=30)
+                if code != 0:
+                    return ActionResult(False, f"恢复 {unit} 失败：{self._fail_reason(code, err)}"
+                                               f"；已恢复：{'、'.join(restored) or '无'}", after=before)
+                restored.append(unit)
+            return ActionResult(True, f"已恢复服务：{'、'.join(restored)}", after=before)
 
         if action in ("set_config", "disable_module", "set_pam_policy", "append_lines"):
             path = MODPROBE_FILE if action == "disable_module" else key

@@ -78,8 +78,10 @@ A.8.17 时钟同步、A.8.20 网络安全、A.8.24 密码技术使用。具体�
 > 2026-12-22 增补：按《操作系统安全配置规范》（以麒麟 V10 为例）补齐 PAM 口令复杂度/登录失败锁定、
 > 命令历史记录审计增强、系统资源限制（nofile/nproc）、消息队列参数、IPv6 禁用、SSH 端口规范（51958）共 9 条规则；
 > **`/etc/fstab` 不处理也不检测**：原 `MNT-001~003`（/tmp、/var/tmp、/dev/shm 挂载选项）已从规则包移除，体检不读取 fstab、不调用 findmnt，也不生成任何挂载类计划或变更。
-> **初始化基线新增端口暴露检查**：`PORT-001~003`（L1，`listening_port`，仅判定、人工加固）：
+> **初始化基线新增端口暴露检查**：`PORT-001~003`（L1，`listening_port`）：
 > 445/139/135 文件共享端口、21/23/69/512/513/514 明文远程端口、以及 111/1433/2049/2375/3306/5432/5900/6379/11211/9200/27017 的对外监听。
+> **L1 与 L2 修复策略不同**：L1 基础合规（新机交付）按 `auto` 自动停用对应服务并取消开机自启（`disable_port_service`）；
+> L2 生产加固只告警、不自动停用（`manual`），需要人工核对业务后处理。
 > **LOG-002 兼容纯 journald**：rsyslog 启用，或 systemd-journald 运行且日志持久化（`/var/log/journal`），均判合规。
 > **ACCT-007 修正**：同时检查 `/etc/passwd` 主组 GID 0 的账户与 `/etc/group` 中 GID 0 的组，正常仅 root 时判合规（原实现读错列导致误报）。
 
@@ -187,12 +189,16 @@ SYSCTL-001~016 为 `set_sysctl`（auto），SYSCTL-017/018（禁用 IPv6）为 `
 
 | 编号 | 检查项 | 严重级 | 检查方式 | 修复动作（模式） |
 |---|---|---|---|---|
-| PORT-001 | 未监听文件共享端口 135/137/138/139/445 | high | `listening_port`（任何地址） | 无（manual：停用 smbd/nmbd 或 smb/nmb，防火墙限制来源） |
-| PORT-002 | 未监听明文远程端口 21/23/69/512/513/514 | high | `listening_port`（任何地址） | 无（manual：停用 telnet/rsh/tftp/ftp 服务，改用 SSH/SFTP） |
-| PORT-003 | 数据/缓存/管理端口不对外监听：111/1433/2049/2375/3306/5432/5900/6379/11211/9200/27017 | medium | `listening_port`（仅非回环监听；127.0.0.1 视为合规） | 无（manual：绑定 127.0.0.1 或防火墙限制来源） |
+| PORT-001 | 未监听文件共享端口 135/137/138/139/445 | high | `listening_port`（任何地址） | L1：`disable_port_service`（auto，停用 smbd/nmbd 或 smb/nmb）；L2：manual（仅告警，人工核对） |
+| PORT-002 | 未监听明文远程端口 21/23/69/512/513/514 | high | `listening_port`（任何地址） | L1：`disable_port_service`（auto，停用 telnet/rsh/tftp/ftp 或对应 socket）；L2：manual（仅告警，人工核对） |
+| PORT-003 | 数据/缓存/管理端口不对外监听：111/1433/2049/2375/3306/5432/5900/6379/11211/9200/27017 | medium | `listening_port`（仅非回环监听；127.0.0.1 视为合规） | L1：`disable_port_service`（auto，停用对外监听的服务）；L2：manual（仅告警，人工核对） |
 
-端口检查通过 `ss -lntu` 采集（缺失时回退 `netstat -lntu`），按「端口/协议@监听地址」报告命中项；
-不自动停用未知业务进程，避免误伤，只在报告中给出对应服务与人工加固命令。
+端口检查通过 `ss -lntu` 采集（缺失时回退 `netstat -lntu`），按「端口/协议@监听地址」报告命中项。
+自动停用实现（`disable_port_service`）：用 `ss -lntup`（回退 `netstat -lntup`）取得监听进程，按 `/proc/<pid>/cgroup`
+关联 systemd unit（socket 激活的端口查 `systemctl list-sockets`），逐个 `systemctl disable --now`；
+SSH/系统基础服务（`ssh*`/`sshd*`/`dbus`/`systemd-*` 等）拒绝自动停用，关联不到 unit 或读不到进程信息时
+不做停用并明确交人工，停用中途失败会恢复本次已停服务；回滚按原 `enabled/other` 状态恢复（`enable --now` 或 `start`）。
+L2 生产环境下这些规则在计划阶段即为「需人工处理」，不会进入一键修复。
 
 ### 3.5 日志审计、文件系统与补丁（等保 8.1.4.3 / 8.1.4.2 / 8.1.4.4）
 
@@ -252,7 +258,7 @@ SYSCTL-001~016 为 `set_sysctl`（auto），SYSCTL-017/018（禁用 IPv6）为 `
 ## 7. 验证状态与已知边界
 
 - 规则包解析、70 条规则的**检查器评估与仿真执行**、蓝图展开与推荐、自研/行业标准映射、阈值边界由
-  `tests/test_units.py`（238 项）与 `tests/api_flow.py`（102 项）覆盖，全部通过。
+  `tests/test_units.py`（255 项）与 `tests/api_flow.py`（102 项）覆盖，全部通过。
 - **真机复核（Ubuntu 26.04.1，SSH 通道，普通账号 + `sudo -n`）**：`config_value`、`kernel_module`
   读取与 `set_config`（改写 `/etc/login.defs` 并保留原 Tab 分隔符、新建 `/etc/security/pwquality.conf`、
   回读校验）已实测通过；`bp-std-linux` 全部 6 项可自动/确认项一键修复 12.4s 成功、复验 5.8s
@@ -282,7 +288,9 @@ SYSCTL-001~016 为 `set_sysctl`（auto），SYSCTL-017/018（禁用 IPv6）为 `
   `ACCT-016`（`/root/.bashrc` 补 `HISTTIMEFORMAT`）、`ACCT-017`（`limits.conf` 补 6 行）、`SYSCTL-015/016`
   （`kernel.msgmax/msgmnb=65536`）、`SYSCTL-017/018`（禁用 IPv6）实测检出并由计划修复（6 项全部成功、复验
   `still_bad=0`，`/etc/sysctl.d/99-chsm.conf` 持久化正确）；`SSH-012` 正确检出端口 22 并标为人工处理（未改动 sshd 端口，
-  管理通道保持可用）。其后按用户要求将原 `MNT-001~003` 彻底移出规则包（`/etc/fstab` 不处理也不检测）。`ACCT-014/015` 仅适用于 RHEL/Kylin/openEuler
+  管理通道保持可用）；高危端口规则实测（临时 systemd 服务监听 0.0.0.0:445）：L1 `bp-std-linux` 检出不合规并按计划自动
+  停用对应 unit（`inactive/disabled`、445 关闭、复验 `still_bad=0`），L2 `bp-hardened-linux` 检出不合规为 `manual`、
+  计划 changes=0、尝试修复被拒绝且服务保持 `active/enabled`（随后清理临时服务）。其后按用户要求将原 `MNT-001~003` 彻底移出规则包（`/etc/fstab` 不处理也不检测）。`ACCT-014/015` 仅适用于 RHEL/Kylin/openEuler
   （`/etc/pam.d/system-auth`），由 `FakePamSSH` 单测覆盖读取、替换参数保留原前缀、模块缺失拒绝写入；因当前无麒麟 V10 真机可达，
   尚未在麒麟真机实测这两条规则。
 - **`disable_module`（写 `/etc/modprobe.d/chsm-disable.conf` 并 `modprobe -r`）尚未真机触发**：
