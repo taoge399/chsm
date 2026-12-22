@@ -251,8 +251,11 @@ def create_asset(payload: dict, user: dict, *, trusted: bool = False) -> dict:
     return get_asset(asset["id"])
 
 
-def _credential_payload(payload: dict) -> tuple[str, str, str, int]:
-    """校验「IP + SSH 用户名 + 密码」录入方式并返回 (ip, username, password, port)。"""
+def _credential_payload(payload: dict, exclude_asset_id: str | None = None) -> tuple[str, str, str, int]:
+    """校验「IP + SSH 用户名 + 密码」录入方式并返回 (ip, username, password, port)。
+
+    exclude_asset_id 用于编辑主机时排除自身，避免管理 IP 与自己冲突。
+    """
     from ..core import config
 
     ip = str(payload.get("management_ip") or "").strip()
@@ -269,7 +272,12 @@ def _credential_payload(payload: dict) -> tuple[str, str, str, int]:
     if config.EXECUTOR != "ssh":
         raise ApiError(E_CONFLICT, "当前为仿真执行通道，无法连接真实主机", 409,
                        hint="请以默认的 CHSM_EXECUTOR=ssh 启动平台")
-    if db.query_one("SELECT id FROM assets WHERE management_ip=? AND deleted_at IS NULL", (ip,)):
+    sql = "SELECT id FROM assets WHERE management_ip=? AND deleted_at IS NULL"
+    params: list = [ip]
+    if exclude_asset_id:
+        sql += " AND id<>?"
+        params.append(exclude_asset_id)
+    if db.query_one(sql, params):
         raise ApiError(E_CONFLICT, "该管理 IP 已在纳管列表中", 409, hint="如需重新录入请先删除原主机")
     return ip, username, password, _parse_ssh_port(payload.get("ssh_port"))
 
@@ -361,6 +369,138 @@ def quick_add_host(payload: dict, user: dict) -> dict:
                 detail={"ip": ip, "os": f"{info['os_name']} {info['os_version']}",
                         "family": info["os_family"], "privilege": info["privilege"]})
     return get_asset(asset["id"])
+
+
+def probe_edit_host(asset_id: str, payload: dict, user: dict) -> dict:
+    """编辑主机时的连接探测：与新增主机一致，额外允许沿用该主机已保存的 SSH 口令。"""
+    require(user, "asset.write", "探测主机")
+    row = raw_asset(asset_id)
+    payload = dict(payload or {})
+    if not payload.get("password") and not payload.get("ssh_password"):
+        stored = vault.decrypt(row.get("ssh_password") or "")
+        if stored:
+            payload["password"] = stored
+    ip, username, password, port = _credential_payload(payload, exclude_asset_id=asset_id)
+    info = _discover(ip, port, username, password)
+    from ..core import audit
+
+    audit.audit(user["username"], "asset.edit_probed", asset_id, result="success",
+                detail={"ip": ip, "os": f"{info['os_name']} {info['os_version']}", "family": info["os_family"]})
+    return {
+        "management_ip": ip,
+        "ssh_port": port,
+        "username": username,
+        "hostname": info["hostname"],
+        "os_name": info["os_name"],
+        "os_version": info["os_version"],
+        "os_family": info["os_family"],
+        "arch": info["arch"],
+        "privilege": info["privilege"],
+        "privilege_label": PRIVILEGE_LABEL.get(info["privilege"], "不提权"),
+        "sudo_mode": info["sudo_mode"],
+        "compat": _initial_compat(info["os_family"]),
+        "fingerprint": info["fingerprint"],
+    }
+
+
+def edit_form(asset_id: str, user: dict) -> dict:
+    """编辑主机弹窗回填数据（与新增主机同一套字段）。
+
+    SSH 口令仅在具备 asset.write 的编辑场景下解密回填；未保存口令的资产（如自动导入的云主机）返回空串。
+    """
+    require(user, "asset.write", "编辑主机")
+    row = raw_asset(asset_id)
+    password = vault.decrypt(row.get("ssh_password") or "") if row.get("ssh_password") else ""
+    return {
+        "asset": _row_to_asset(row),
+        "management_ip": row["management_ip"],
+        "ssh_port": row["ssh_port"],
+        "username": row.get("credential_ref") or "root",
+        "password": password,
+        "has_password": bool(row.get("ssh_password")),
+        "environment": row.get("environment") or "",
+        "compat": row.get("compat") or "pending",
+        "owner": row.get("owner") or "",
+        "note": row.get("note") or "",
+    }
+
+
+def reconnect_asset(asset_id: str, payload: dict, user: dict) -> dict:
+    """编辑主机时更新连接参数：与新增主机一样「探测 → 核对指纹 → 写回」。
+
+    指纹必须与探测时展示的一致；密码留空时沿用该主机已保存的口令（未保存口令则必须填写）。
+    系统族/OS/提权方式等由探测结果更新；环境、兼容性、负责人、备注按表单提交。
+    """
+    require(user, "asset.write", "编辑主机")
+    row = raw_asset(asset_id)
+    payload = dict(payload or {})
+    if not payload.get("password") and not payload.get("ssh_password"):
+        stored = vault.decrypt(row.get("ssh_password") or "")
+        if not stored:
+            raise ApiError(E_PARAM, "请填写 SSH 密码", 422, hint="该主机尚未保存 SSH 口令")
+        payload["password"] = stored
+    ip, username, password, port = _credential_payload(payload, exclude_asset_id=asset_id)
+    fingerprint = str(payload.get("fingerprint") or "").strip()
+    if not fingerprint:
+        raise ApiError(E_PARAM, "缺少主机指纹确认", 422, hint="请先探测主机并核对指纹后再保存")
+    env = str(payload.get("environment") or "").strip().lower()
+    if not env:
+        raise ApiError(E_PARAM, "请选择主机环境（必填项）", 422,
+                       hint="可选：production（生产）/ staging（预生产）/ test（测试）/ delivery（初始交付）")
+    if env not in policy.ENV_POLICY:
+        raise ApiError(E_PARAM, f"未知环境类型：{env}", 422,
+                       hint="可选：production / staging / test / delivery")
+    if env != row.get("environment"):
+        require(user, "system.admin", "变更主机环境属性")
+    compat_in = str(payload.get("compat") or "").strip().lower()
+    if compat_in and compat_in not in COMPAT_VALUES:
+        raise ApiError(E_PARAM, f"未知兼容性取值：{compat_in}", 422,
+                       hint=f"可选：{'/'.join(sorted(COMPAT_VALUES))}")
+    info = _discover(ip, port, username, password)
+    if info["fingerprint"] != fingerprint:
+        raise ApiError(E_CONFLICT, f"主机指纹不一致（探测到 {info['fingerprint']}），已拒绝保存", 409,
+                       hint="主机密钥可能在两次连接间发生变化，请重新探测并核对")
+    data = {
+        "management_ip": ip,
+        "ssh_port": port,
+        "credential_ref": username,
+        "ssh_password": vault.encrypt(password),
+        "os_family": info["os_family"],
+        "os_name": info["os_name"] or row.get("os_name") or "Linux",
+        "os_version": info["os_version"] or row.get("os_version") or "unknown",
+        "arch": info["arch"],
+        "privilege": info["privilege"],
+        "sudo_mode": info["sudo_mode"],
+        "environment": env,
+        "status": "online",
+    }
+    if not row.get("hostname") and info.get("hostname"):
+        data["hostname"] = info["hostname"]
+    if compat_in:
+        if compat_in != row.get("compat"):
+            require(user, "system.admin", "变更兼容性验证结论")
+            data["compat"] = compat_in
+    elif not row.get("compat") or row.get("compat") == "pending":
+        data["compat"] = _initial_compat(info["os_family"])
+    if "owner" in payload:
+        data["owner"] = payload.get("owner") or None
+    if "note" in payload:
+        data["note"] = payload.get("note") or None
+    try:
+        from ..executors import ssh as ssh_exec
+
+        ssh_exec.write_known_hosts(asset_id, info["keys"])
+    except OSError as exc:
+        raise ApiError(E_PARAM, f"主机指纹写入失败：{exc}", 422) from exc
+    data["updated_at"] = db.utcnow()
+    db.update("assets", "id", asset_id, data)
+    from ..core import audit
+
+    audit.audit(user["username"], "asset.reconnected", asset_id, result="success",
+                detail={"ip": ip, "os": f"{info['os_name']} {info['os_version']}",
+                        "family": info["os_family"], "privilege": info["privilege"],
+                        "env": env, "compat": data.get("compat") or row.get("compat")})
+    return get_asset(asset_id)
 
 
 def update_asset(asset_id: str, payload: dict, user: dict) -> dict:

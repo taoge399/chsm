@@ -1707,6 +1707,128 @@ finally:
     _pc.VAR_DIR, _pc.DB_PATH = _saved_ci
     shutil.rmtree(_tmp_ci, ignore_errors=True)
 
+print("== 编辑主机：与新增主机一致的连接参数与口令回填 ==")
+from app.core import vault  # noqa: E402
+_saved_ed = (_pc.VAR_DIR, _pc.DB_PATH)
+_tmp_ed = pathlib.Path(tempfile.mkdtemp(prefix="chsm-edit-host-"))
+_ed_old_executor = _pc.EXECUTOR
+try:
+    _pc.VAR_DIR, _pc.DB_PATH = _tmp_ed, _tmp_ed / "chsm.db"
+    _pdb.close()
+    _pdb.init_db()
+    _now_ed = _pdb.utcnow()
+    _pdb.insert("assets", {
+        "id": "AST-EDIT-1", "hostname": "old-name", "management_ip": "10.1.2.3", "provider": "other",
+        "environment": "", "os_family": "other", "os_name": "未知", "os_version": "待探测",
+        "arch": "x86_64", "access_type": "ssh", "credential_ref": "olduser",
+        "ssh_password": vault.encrypt("OldPass#2026"), "ssh_port": 22, "status": "unknown",
+        "compat": "pending", "lifecycle": "supported", "sim_profile": "typical", "tags": [],
+        "created_at": _now_ed, "updated_at": _now_ed,
+    })
+    _admin = {"username": "admin", "display": "平台管理员", "role": "admin"}
+    _viewer = {"username": "viewer", "display": "只读", "role": "viewer"}
+    _ef = assets_svc.edit_form("AST-EDIT-1", _admin)
+    check("编辑主机表单回填：已保存的 SSH 口令解密预填",
+          _ef["password"] == "OldPass#2026" and _ef["has_password"] is True
+          and _ef["username"] == "olduser" and _ef["management_ip"] == "10.1.2.3"
+          and _ef["ssh_port"] == 22 and _ef["environment"] == "", str(_ef)[:200])
+    try:
+        assets_svc.edit_form("AST-EDIT-1", _viewer)
+        _ef_blocked = False
+    except ApiError as _ef_exc:
+        _ef_blocked = _ef_exc.status == 403 or "权限" in _ef_exc.message or _ef_exc.code == "FORBIDDEN"
+    check("无 asset.write 权限不能读取编辑表单与口令", _ef_blocked)
+    _now_ed2 = _pdb.utcnow()
+    _pdb.insert("assets", {
+        "id": "AST-EDIT-2", "hostname": "cloud-ecs", "management_ip": "10.1.2.4", "provider": "other",
+        "environment": "", "os_family": "other", "os_name": "未知", "os_version": "待探测",
+        "arch": "x86_64", "access_type": "ssh", "credential_ref": None,
+        "ssh_password": None, "ssh_port": 22, "status": "unknown",
+        "compat": "pending", "lifecycle": "supported", "sim_profile": "typical", "tags": [],
+        "created_at": _now_ed2, "updated_at": _now_ed2,
+    })
+    _ef2 = assets_svc.edit_form("AST-EDIT-2", _admin)
+    check("未保存口令的云主机：编辑表单密码为空、用户默认 root",
+          _ef2["password"] == "" and _ef2["has_password"] is False and _ef2["username"] == "root")
+    # 未保存口令时留空密码被拒绝
+    try:
+        assets_svc.reconnect_asset("AST-EDIT-2", {"management_ip": "10.1.2.4", "username": "root",
+                                                  "password": "", "fingerprint": "SHA256:x"}, _admin)
+        _blank_blocked, _blank_msg = False, ""
+    except ApiError as _blank_exc:
+        _blank_blocked, _blank_msg = True, _blank_exc.message
+    check("未保存口令的资产编辑时不允许密码留空", _blank_blocked and "SSH 密码" in _blank_msg, _blank_msg)
+    # 以下用假探测验证指纹核对与写回
+    _orig_discover = assets_svc._discover
+    _fake_info = {"hostname": "new-host", "os_name": "Ubuntu", "os_version": "24.04", "os_family": "debian",
+                  "arch": "x86_64", "privilege": "sudo", "sudo_mode": "nopass",
+                  "fingerprint": "SHA256:fakefinger", "keys": ["host ssh-ed25519 AAAAC3NzaFake"]}
+    assets_svc._discover = lambda ip, port, username, password: dict(_fake_info)
+    _pc.EXECUTOR = "ssh"
+    try:
+        try:
+            assets_svc.reconnect_asset("AST-EDIT-1", {"management_ip": "10.1.2.3", "username": "olduser",
+                                                      "password": "OldPass#2026", "environment": "test"}, _admin)
+            _fp_blocked = False
+        except ApiError as _fp_exc:
+            _fp_blocked = _fp_exc.status == 422 and "指纹" in _fp_exc.message
+        check("编辑主机保存缺少指纹确认被拒绝", _fp_blocked)
+        try:
+            assets_svc.reconnect_asset("AST-EDIT-1", {"management_ip": "10.1.2.3", "username": "olduser",
+                                                      "password": "OldPass#2026", "environment": "test",
+                                                      "fingerprint": "SHA256:other"}, _admin)
+            _fp2_blocked = False
+        except ApiError as _fp2_exc:
+            _fp2_blocked = _fp2_exc.status == 409 and "指纹不一致" in _fp2_exc.message
+        check("编辑主机探测指纹与确认指纹不一致被拒绝", _fp2_blocked)
+        try:
+            assets_svc.reconnect_asset("AST-EDIT-1", {"management_ip": "10.1.2.3", "username": "olduser",
+                                                      "password": "OldPass#2026", "environment": "",
+                                                      "fingerprint": "SHA256:fakefinger"}, _admin)
+            _env_blocked = False
+        except ApiError as _env_exc:
+            _env_blocked = _env_exc.status == 422 and "环境" in _env_exc.message
+        check("编辑主机保存环境仍为必填", _env_blocked)
+        try:
+            assets_svc.reconnect_asset("AST-EDIT-1", {"management_ip": "10.1.2.4", "username": "olduser",
+                                                      "password": "OldPass#2026", "environment": "test",
+                                                      "fingerprint": "SHA256:fakefinger"}, _admin)
+            _ipc_blocked = False
+        except ApiError as _ipc_exc:
+            _ipc_blocked = _ipc_exc.status == 409 and "已在纳管列表" in _ipc_exc.message
+        check("编辑主机改成其他主机的管理 IP 被拒绝（不与自己冲突）", _ipc_blocked)
+        _rec = assets_svc.reconnect_asset("AST-EDIT-1", {
+            "management_ip": "10.1.2.3", "username": "olduser", "password": "NewPass#2026",
+            "ssh_port": 2222, "environment": "test", "fingerprint": "SHA256:fakefinger",
+            "owner": "张三", "note": "已补全连接", "compat": "verified",
+        }, _admin)
+        _erow = _pdb.query_one("SELECT * FROM assets WHERE id=?", ("AST-EDIT-1",))
+        check("编辑主机重新连接成功后写回连接参数与探测信息",
+              _rec["environment"] == "test" and _rec["compat"] == "verified"
+              and _rec["management_ip"] == "10.1.2.3" and _rec["ssh_port"] == 2222
+              and _rec["owner"] == "张三" and _rec["note"] == "已补全连接"
+              and _rec["status"] == "online" and _rec["os_name"] == "Ubuntu"
+              and _rec["privilege"] == "sudo" and _rec["hostname"] == "old-name"
+              and _rec["has_password"] is True, str(_rec)[:300])
+        check("编辑主机重新连接后新口令加密保存且可回填",
+              vault.decrypt(_erow["ssh_password"]) == "NewPass#2026"
+              and "NewPass" not in (_erow["ssh_password"] or "")
+              and assets_svc.edit_form("AST-EDIT-1", _admin)["password"] == "NewPass#2026")
+        check("编辑主机重新连接后写入主机指纹 known_hosts",
+              (_pc.VAR_DIR / "known_hosts" / "AST-EDIT-1.hosts").exists())
+        _rec2 = assets_svc.reconnect_asset("AST-EDIT-1", {
+            "management_ip": "10.1.2.3", "username": "olduser", "password": "",
+            "environment": "test", "fingerprint": "SHA256:fakefinger",
+        }, _admin)
+        check("编辑主机密码留空时沿用已保存口令", _rec2["has_password"] is True)
+    finally:
+        assets_svc._discover = _orig_discover
+finally:
+    _pc.EXECUTOR = _ed_old_executor
+    _pdb.close()
+    _pc.VAR_DIR, _pc.DB_PATH = _saved_ed
+    shutil.rmtree(_tmp_ed, ignore_errors=True)
+
 print("== Python 3.11 语法兼容 ==")
 import ast  # noqa: E402
 

@@ -1314,54 +1314,122 @@ async function submitHost() {
   });
 }
 
-function openHostEdit(assetId) {
-  const a = S.assets.find((x) => x.id === assetId);
-  if (!a) return;
+async function openHostEdit(assetId) {
+  let form;
+  try {
+    form = await api('GET', `/api/v1/assets/${assetId}/edit-form`);
+  } catch (e) { showErr(e); return; }
+  const a = form.asset || S.assets.find((x) => x.id === assetId) || {};
+  const origIp = form.management_ip || '';
+  const origUser = form.username || 'root';
+  const origPass = form.password || '';
+  const origPort = String(form.ssh_port || 22);
+  S.editOrig = { ip: origIp, username: origUser, password: origPass, port: origPort };
   const envs = [['delivery', '初始交付'], ['test', '测试环境'], ['staging', '预生产'], ['production', '生产环境']];
-  const opts = `<option value="" ${a.environment ? '' : 'selected'} disabled>待补充（必选）</option>` +
-    envs.map(([v, l]) => `<option value="${v}" ${a.environment === v ? 'selected' : ''}>${l}</option>`).join('');
+  const envOpts = `<option value="" ${form.environment ? '' : 'selected'} disabled>请选择环境（必填）</option>` +
+    envs.map(([v, l]) => `<option value="${v}" ${form.environment === v ? 'selected' : ''}>${l}</option>`).join('');
   const compats = [['verified', '已验证（可选 L1 / L2 基线）'], ['pending', '待验证（仅允许只读核查）'], ['eol', '已停止维护（EOL）']];
-  const compatOpts = compats.map(([v, l]) => `<option value="${v}" ${a.compat === v ? 'selected' : ''}>${l}</option>`).join('');
+  const compatOpts = compats.map(([v, l]) => `<option value="${v}" ${form.compat === v ? 'selected' : ''}>${l}</option>`).join('');
   openModal(`
-    ${modalHead('编辑主机', `${a.hostname} · ${a.management_ip}`)}
+    ${modalHead('编辑主机', `${a.hostname || ''} · ${origIp}`)}
     <div class="modal-body">
       <div class="form-grid">
-        <div class="field"><label>环境 *</label><select id="e_env">${opts}</select></div>
-        <div class="field"><label>系统兼容性</label><select id="e_compat">${compatOpts}</select></div>
-        <div class="field"><label>负责人</label><input id="e_owner" value="${esc(a.owner || '')}" placeholder="可选"></div>
-        <div class="field" style="grid-column:1/-1"><label>备注</label><input id="e_note" value="${esc(a.note || '')}" placeholder="可选"></div>
+        <div class="field"><label>管理 IP *</label><input id="e_ip" value="${esc(origIp)}" placeholder="192.168.1.10"></div>
+        <div class="field"><label>SSH 用户名 *</label><input id="e_user" value="${esc(origUser)}" placeholder="root"></div>
+        <div class="field"><label>SSH 密码 *</label><input id="e_pass" type="password" autocomplete="new-password" value="${esc(origPass)}" placeholder="登录口令"></div>
+        <div class="field"><label>SSH 端口</label><input id="e_port" value="${esc(origPort)}"></div>
+        <div class="field"><label>环境 *</label><select id="e_env">${envOpts}</select></div>
       </div>
-      <div class="banner info">${ico('info')}<div>环境决定体检自动推荐的蓝图（生产/预生产 → L2 加固，测试/初始交付 → L1 基础合规）以及修复执行策略（生产环境逐台执行，单台失败即回滚）。兼容性为「已验证」时才能选择 L1 / L2 基线体检，否则只能做只读核查。</div></div>
+      <div class="form-grid mt12">
+        <div class="field"><label>系统兼容性</label><select id="e_compat">${compatOpts}</select></div>
+        <div class="field"><label>负责人</label><input id="e_owner" value="${esc(form.owner || '')}" placeholder="可选"></div>
+        <div class="field"><label>备注</label><input id="e_note" value="${esc(form.note || '')}" placeholder="可选"></div>
+      </div>
+      <div class="banner info">${ico('info')}<div>${form.has_password ? '该主机已保存 SSH 口令（密码栏已自动填入），状态正常时直接复用现有连接：' : '该主机尚未保存 SSH 口令（如自动导入的云主机），填写后才能连接：'}只改环境、兼容性、负责人或备注会直接保存，<b>不会重新连接校验</b>；只有修改管理 IP、SSH 账号、密码或端口时才重新连接并核对主机指纹。</div></div>
     </div>
     <div class="modal-foot">
       <button class="btn" onclick="closeModal()">取消</button>
-      <button class="btn primary" id="hostEditBtn" onclick="submitHostEdit('${esc(a.id)}')">${ico('check')}保存</button>
-    </div>`);
+      <button class="btn primary" id="hostEditBtn" onclick="submitHostEdit('${esc(assetId)}')">${ico('check')}保存</button>
+    </div>`, true);
 }
 
 async function submitHostEdit(assetId) {
   const val = (id) => (document.getElementById(id) || {}).value || '';
   const a = S.assets.find((x) => x.id === assetId) || {};
-  const payload = {};
-  if (!a.environment && !val('e_env')) { toast('请选择主机环境（必填项）', true); return; }
-  if (val('e_env') && val('e_env') !== a.environment) payload.environment = val('e_env');
-  if (val('e_compat') && val('e_compat') !== a.compat) payload.compat = val('e_compat');
+  const ip = val('e_ip').trim();
+  const username = val('e_user').trim();
+  const password = val('e_pass');
+  const port = String(parseInt(val('e_port') || '22', 10) || 22);
+  const environment = val('e_env');
+  const envLabel = { delivery: '初始交付', test: '测试环境', staging: '预生产', production: '生产环境' }[environment] || environment;
+  const compat = val('e_compat');
   const owner = val('e_owner').trim();
-  if (owner !== (a.owner || '')) payload.owner = owner || null;
   const note = val('e_note').trim();
-  if (note !== (a.note || '')) payload.note = note || null;
-  if (!Object.keys(payload).length) { closeModal(); return; }
+  if (!ip || !username) { toast('请填写管理 IP 和 SSH 用户名', true); return; }
+  if (!password && !(S.editOrig && S.editOrig.password)) { toast('请填写 SSH 密码', true); return; }
+  if (!environment) { toast('请选择主机环境（必填项）', true); return; }
+  const orig = S.editOrig || {};
+  const connChanged = ip !== orig.ip || username !== orig.username || password !== orig.password || port !== String(orig.port || '22');
   const btn = document.getElementById('hostEditBtn');
-  if (btn) btn.disabled = true;
-  try {
-    await api('POST', `/api/v1/assets/${assetId}`, payload);
-    closeModal();
-    toast('主机信息已更新');
-    await renderHosts();
-  } catch (e) {
-    if (btn) btn.disabled = false;
-    showErr(e);
+  if (!connChanged) {
+    const payload = {};
+    if (environment && environment !== a.environment) payload.environment = environment;
+    if (compat && compat !== a.compat) payload.compat = compat;
+    if (owner !== (a.owner || '')) payload.owner = owner || null;
+    if (note !== (a.note || '')) payload.note = note || null;
+    if (!Object.keys(payload).length) { closeModal(); return; }
+    if (btn) btn.disabled = true;
+    try {
+      await api('POST', `/api/v1/assets/${assetId}`, payload);
+      closeModal();
+      toast('主机信息已更新');
+      await renderHosts();
+    } catch (e) {
+      if (btn) btn.disabled = false;
+      showErr(e);
+    }
+    return;
   }
+  const oldText = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '正在连接并识别主机…'; }
+  let info;
+  try {
+    info = await api('POST', `/api/v1/assets/${assetId}/probe`, { management_ip: ip, username, password, ssh_port: parseInt(port, 10) });
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = oldText; }
+    showErr(e);
+    return;
+  }
+  if (btn) { btn.disabled = false; btn.textContent = oldText; }
+  const fam = OS_FAMILY_LABELS[info.os_family] || info.os_family || '其他';
+  const compatLabel = { verified: '已验证（可选 L1 / L2 基线）', pending: '待验证（仅允许只读核查）', eol: '已停止维护（EOL）' }[compat] || compat;
+  confirmDialog({
+    title: '确认保存主机',
+    sub: `${info.hostname || ip} · ${ip}`,
+    danger: false,
+    okText: '指纹一致，保存主机',
+    html: `<div class="banner info">${ico('checkCircle')}<div>连接成功并已识别以下信息，确认后保存主机配置。</div></div>
+      <dl class="kv mt16">
+        <dt>主机名</dt><dd>${esc(info.hostname || a.hostname || ip)}</dd>
+        <dt>管理 IP</dt><dd class="mono">${esc(ip)}${info.ssh_port && info.ssh_port !== 22 ? ':' + esc(String(info.ssh_port)) : ''}</dd>
+        <dt>操作系统</dt><dd>${esc(info.os_name)} ${esc(info.os_version)}（${esc(info.arch)}）</dd>
+        <dt>系统族</dt><dd>${esc(fam)}</dd>
+        <dt>兼容性</dt><dd>${esc(compatLabel)}</dd>
+        <dt>SSH 账号</dt><dd>${esc(info.username)}</dd>
+        <dt>提权方式</dt><dd>${esc(info.privilege_label || '不提权')}</dd>
+        <dt>环境</dt><dd>${esc(envLabel)}</dd>
+        <dt>主机指纹</dt><dd class="mono" style="word-break:break-all">${esc(info.fingerprint || '—')}</dd>
+      </dl>
+      <div class="banner warn mt16">${ico('key')}<div>请确认主机指纹与云控制台 / 机房登记一致，<b>一致才确认</b>；不一致说明可能被中间人替换。</div></div>`,
+    onOk: async () => {
+      await api('POST', `/api/v1/assets/${assetId}/reconnect`, {
+        management_ip: ip, username, password, ssh_port: parseInt(port, 10), fingerprint: info.fingerprint,
+        environment, compat, owner, note,
+      });
+      toast('主机已更新：连接参数与系统信息已刷新');
+      await renderHosts();
+    },
+  });
 }
 
 function openImportModal() {

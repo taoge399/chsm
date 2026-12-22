@@ -267,6 +267,25 @@ def asset_quick_add(ctx):
     return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
 
 
+@route("GET", r"/api/v1/assets/(?P<asset_id>[^/]+)/edit-form")
+def asset_edit_form(ctx, asset_id: str):
+    auth.require(ctx["user"], "asset.write", "编辑主机")
+    return {"code": 0, "message": "success", "data": assets_svc.edit_form(asset_id, ctx["user"]),
+            "request_id": ctx["rid"]}
+
+
+@route("POST", r"/api/v1/assets/(?P<asset_id>[^/]+)/probe")
+def asset_edit_probe(ctx, asset_id: str):
+    data = assets_svc.probe_edit_host(asset_id, ctx["body"] or {}, ctx["user"])
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
+@route("POST", r"/api/v1/assets/(?P<asset_id>[^/]+)/reconnect")
+def asset_reconnect(ctx, asset_id: str):
+    data = assets_svc.reconnect_asset(asset_id, ctx["body"] or {}, ctx["user"])
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
 @route("GET", r"/api/v1/assets/(?P<asset_id>[^/]+)")
 def asset_detail(ctx, asset_id: str):
     auth.require(ctx["user"], "asset.read", "查看主机")
