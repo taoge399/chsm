@@ -1298,6 +1298,12 @@ check("内置 fail2ban 脚本对时钟偏差导致的 apt 时间校验失败有�
       "Acquire::Check-Date=false" in _f2b["content"]
       and "Acquire::Check-Valid-Until=false" in _f2b["content"]
       and "apt-get install -y fail2ban" in _f2b["content"])
+check("内置 fail2ban 脚本重启生效并打印启用验证与使用示例",
+      "systemctl enable fail2ban" in _f2b["content"]
+      and "systemctl restart fail2ban" in _f2b["content"]
+      and "fail2ban-client set sshd unbanip" in _f2b["content"]
+      and "Banned IP list:" in _f2b["content"]
+      and "示例输出" in _f2b["content"])
 
 _saved_s = (_pc.VAR_DIR, _pc.DB_PATH)
 _tmp_s = pathlib.Path(tempfile.mkdtemp(prefix="chsm-builtin-"))

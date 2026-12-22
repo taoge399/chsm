@@ -36,7 +36,8 @@ BUILTIN_SCRIPTS = [
         "id": "SCR-BUILTIN-FAIL2BAN",
         "name": "部署 fail2ban（SSH 防爆破）",
         "description": "在 Debian/Ubuntu、RHEL/CentOS/openSUSE 上安装并启用 fail2ban，"
-                       "写入 sshd 防护策略（可在参数里传 maxretry bantime，默认 5 与 1h）。",
+                       "写入 sshd 防护策略（可在参数里传 maxretry bantime，默认 5 与 1h）；"
+                       "脚本末尾打印启用验证方法、封禁/解封命令与示例输出。",
         "category": "deploy",
         "source": "content",
         "shell": "bash",
@@ -89,14 +90,58 @@ port = ssh
 EOF
 
 if command -v systemctl >/dev/null 2>&1; then
-  systemctl enable --now fail2ban
+  systemctl enable fail2ban
+  systemctl restart fail2ban
   systemctl --no-pager status fail2ban | head -n 15 || true
 else
   service fail2ban restart || /etc/init.d/fail2ban restart
   chkconfig fail2ban on 2>/dev/null || true
 fi
-fail2ban-client status sshd || true
-echo "fail2ban 部署完成（maxretry=${MAXRETRY} bantime=${BANTIME}）"
+
+# 重启后等 fail2ban 服务端就绪再查询 jail 状态（最多 10 秒）
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  if fail2ban-client status sshd 2>/dev/null; then
+    break
+  fi
+  sleep 1
+done
+
+echo "fail2ban 部署完成（maxretry=${MAXRETRY} bantime=${BANTIME}），已设置开机自启"
+cat <<'EOF'
+
+==================== 启用验证与使用方法 ====================
+# 1) 服务状态：应显示 active (running)，且开机自启已开启
+systemctl status fail2ban --no-pager
+systemctl is-enabled fail2ban        # 期望输出：enabled
+
+# 2) 查看 sshd 防护规则与封禁情况（示例输出）
+fail2ban-client status sshd
+# Status for the jail: sshd
+# |- Filter
+# |  |- Currently failed: 0
+# |  |- Total failed:     3
+# |  `- File list:        /var/log/auth.log
+# `- Actions
+#    |- Currently banned: 0
+#    |- Total banned:     0
+#    `- Banned IP list:
+
+# 3) 手动封禁 / 解封 / 全部解封（把示例 IP 换成实际地址）
+fail2ban-client set sshd banip 203.0.113.10      # 手动封禁（可用于验证策略）
+fail2ban-client set sshd unbanip 203.0.113.10    # 解除封禁
+fail2ban-client unban --all                      # 解除全部封禁
+
+# 4) 查看日志与封禁记录
+journalctl -u fail2ban -n 30 --no-pager
+grep -E ' (Ban|Unban) ' /var/log/fail2ban.log | tail -n 20
+
+# 5) 调整策略：重跑本脚本并传参 maxretry bantime（如 3 12h），
+#    或编辑 /etc/fail2ban/jail.local 后执行 systemctl restart fail2ban
+# 注意：SSH 不是 22 端口时，把 jail.local 中 [sshd] 的 port 改为实际端口；
+#       管理机 IP 建议加入 [DEFAULT] 的 ignoreip（空格分隔），避免误封自己。
+#       规则已写入 /etc/fail2ban/jail.local，重新执行本脚本会按新参数覆盖该文件。
+============================================================
+EOF
 """,
     },
     {

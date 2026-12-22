@@ -11,12 +11,18 @@
   前端点击「复验」（含修复任务完成后的自动复验）期间每 500ms 轮询并展示进度条（连接主机 → 读取状态 i/N → 汇总）。
   复验进度使用独立键 `verify:{asset_id}`，与体检进度互不影响。
 
+### Changed
+- **内置 fail2ban 脚本末尾打印启用验证与使用示例**：脚本改为 `systemctl enable` + `systemctl restart`
+  （原 `enable --now` 在服务已运行时不会重新加载 `jail.local`，改阈值后不生效），重启后最多等 10 秒确认
+  `fail2ban-client status sshd` 就绪；末尾输出服务状态检查、封禁/解封命令、日志查看方式、调参方法，并附
+  `fail2ban-client status sshd` 期望输出示例（`Currently banned` / `Banned IP list` 等）与端口、白名单注意事项。
+
 ### Fixed
 - **内置 fail2ban 脚本兼容本机时钟偏差**：目标机系统时间落后于 apt 仓库签发时间时，`apt-get update` 会以退出码 100
   报 `Release file ... is not valid yet`。脚本改为先正常更新/安装，失败时自动带 `Acquire::Check-Date=false`
   `Acquire::Check-Valid-Until=false` 重试，并打印系统时间（UTC）便于排查；`ensure_builtin()` 启动时会把从未被用户
   修改过的内置脚本（`updated_at == created_at`）同步为新内容，用户改过的保持原样。
-- 单测 260 项、端到端 103 项全部通过；Ubuntu 26.04 真机复验 66 项采集 50 个进度点，内置 fail2ban 脚本执行成功
+- 单测 261 项、端到端 103 项全部通过；Ubuntu 26.04 真机复验 66 项采集 50 个进度点，内置 fail2ban 脚本执行成功
   （`SR-20261222-0002`，fail2ban `active/enabled`）。
 
 ## [按操作系统安全配置规范补齐基线 2026-12-22]
