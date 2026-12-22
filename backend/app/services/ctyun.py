@@ -977,6 +977,93 @@ def cloud_security_group_value(ctx: dict) -> str:
     return f"compliant|安全组 {names or '（无）'} 入方向规则符合最小化要求{tail}"
 
 
+def asset_cloud_check(asset_id: str) -> dict:
+    """按当前主机实时只读检查云侧 VPC 子网与安全组入方向，返回逐项判定明细。
+
+    - 未关联天翼云主机：linked=False，不适用；
+    - 已关联：实时调用天翼云只读 OpenAPI 拉取实例/VPC/子网/安全组并给出 CLOUD-001/002 结论；
+    - 未配置凭据或接口失败：抛 ApiError，由前端提示原因（不伪造“合规”结论）。
+    """
+    from . import assets as assets_svc
+
+    asset = assets_svc.raw_asset(asset_id)
+    ctx = cloud_asset_context(dict(asset))
+    if not ctx.get("linked"):
+        return {
+            "asset_id": asset_id,
+            "hostname": asset.get("hostname") or asset_id,
+            "linked": False,
+            "provider": "ctyun",
+            "provider_label": "天翼云",
+            "readonly": True,
+            "checked_at": db.utcnow(),
+            "message": "当前主机未关联天翼云云主机，云侧只读检查不适用",
+        }
+    vpc = ctx.get("vpc") or {}
+    subs = vpc.get("subnets") or []
+    vpc_ok = bool(vpc.get("compliant"))
+    vpc_detail = "、".join(f"{s.get('name') or s.get('subnet_id')}({s.get('cidr') or '未知网段'})" for s in subs) or "无子网"
+    vpc_summary = (
+        f"VPC {vpc.get('name') or vpc.get('vpc_id')}（{vpc.get('cidr') or '未知网段'}，{ctx.get('region_name')}）"
+        f"共 {len(subs)} 个子网：" + vpc_detail
+    )
+    if vpc_ok:
+        vpc_summary += "，符合至少 2 个子网要求"
+    else:
+        vpc_summary += f"，仅 {len(subs)} 个子网（要求至少 2 个，后续扩容子网或接入防火墙时易受网段重叠限制）"
+
+    sgs = ctx.get("security_groups") or []
+    missing = ctx.get("missing_security_group_ids") or []
+    bad = [sg for sg in sgs if not sg.get("compliant")]
+    violation_count = sum(len(sg.get("violations") or []) for sg in sgs)
+    if not sgs and not missing:
+        sg_ok = False
+        sg_summary = "云主机未关联任何安全组，入方向未受安全组保护"
+    elif bad or missing:
+        sg_ok = False
+        bits = []
+        if bad:
+            bits.append(f"{len(bad)}/{len(sgs)} 个安全组入方向规则不符合最小化要求（共 {violation_count} 条违规规则）")
+        if missing:
+            bits.append("关联的安全组在云侧不存在：" + "、".join(missing))
+        sg_summary = "；".join(bits)
+    else:
+        sg_ok = True
+        names = "、".join(f"{sg.get('security_group_name') or sg.get('security_group_id')}({sg.get('security_group_id')})" for sg in sgs)
+        sg_summary = f"已关联安全组 {names}，入方向规则均符合最小化要求"
+
+    return {
+        "asset_id": asset_id,
+        "hostname": asset.get("hostname") or asset_id,
+        "linked": True,
+        "provider": "ctyun",
+        "provider_label": "天翼云",
+        "readonly": True,
+        "region_id": ctx.get("region_id"),
+        "region_name": ctx.get("region_name"),
+        "instance_id": ctx.get("instance_id"),
+        "instance_name": ctx.get("instance_name"),
+        "checked_at": db.utcnow(),
+        "vpc": vpc,
+        "vpc_check": {
+            "rule_id": "CLOUD-001",
+            "compliant": vpc_ok,
+            "requirement": "VPC 内至少规划 2 个子网（便于后续扩容子网与接入防火墙）",
+            "summary": vpc_summary,
+            "value": cloud_vpc_value(ctx),
+        },
+        "security_groups": sgs,
+        "missing_security_group_ids": missing,
+        "sg_check": {
+            "rule_id": "CLOUD-002",
+            "compliant": sg_ok,
+            "requirement": "安全组入方向最小化：禁止 22/3389 等高危端口对 0.0.0.0/0、::/0 放行，禁止全端口放行",
+            "summary": sg_summary,
+            "value": cloud_security_group_value(ctx),
+        },
+    }
+
+
 # ------------------------------------------------------------------ 账号级云资源只读扫描
 
 def _scan_region(ak: str, sk: str, name: str, rid: str) -> dict:

@@ -1698,6 +1698,30 @@ try:
               and "实例 ID 匹配" in _sr2["matched"][0]["match"], str(_sr2)[:200])
         _sr3 = ctyun.sync_hosts("tester", {"import_unmatched": False})
         check("import_unmatched=false 时仅匹配不导入", _sr3["imported_count"] == 0 and _sr3["matched_count"] == 1)
+        _orig_cac = ctyun.cloud_asset_context
+        try:
+            ctyun.cloud_asset_context = lambda asset: {
+                "linked": True, "region_id": "r1", "region_name": "华东1", "instance_id": "ecs-1",
+                "instance_name": "web-01", "vpc": v1, "security_groups": [a], "missing_security_group_ids": []}
+            _ca_bad = ctyun.asset_cloud_check(_crow2[0]["id"])
+            ctyun.cloud_asset_context = lambda asset: {
+                "linked": True, "region_id": "r1", "region_name": "华东1", "instance_id": "ecs-1",
+                "instance_name": "web-01", "vpc": v2, "security_groups": _c2["security_groups"],
+                "missing_security_group_ids": []}
+            _ca_good = ctyun.asset_cloud_check(_crow2[0]["id"])
+            ctyun.cloud_asset_context = lambda asset: {"linked": False}
+            _ca_none = ctyun.asset_cloud_check(_crow2[0]["id"])
+        finally:
+            ctyun.cloud_asset_context = _orig_cac
+        check("主机云侧只读检查：按当前主机实际 VPC/安全组给出合规与不合规明细",
+              _ca_bad["linked"] is True and _ca_bad["vpc_check"]["compliant"] is False
+              and "不符合要求" not in _ca_bad["vpc_check"]["summary"] and "仅 1 个子网" in _ca_bad["vpc_check"]["summary"]
+              and _ca_bad["sg_check"]["compliant"] is False
+              and "1/1 个安全组" in _ca_bad["sg_check"]["summary"]
+              and "22(SSH)" in _ca_bad["sg_check"]["value"]
+              and _ca_good["vpc_check"]["compliant"] is True and "符合" in _ca_good["vpc_check"]["summary"]
+              and _ca_good["sg_check"]["compliant"] is True and "符合" in _ca_good["sg_check"]["summary"]
+              and _ca_none["linked"] is False and "不适用" in _ca_none["message"], str(_ca_bad)[:300])
         _pdb.insert("assets", {"id": "AST-CONFLICT", "hostname": "other", "management_ip": "1.2.3.4", "provider": "other",
                                "environment": "delivery", "os_family": "other", "os_name": "x", "os_version": "1",
                                "arch": "x86_64", "access_type": "ssh", "ssh_port": 22, "status": "unknown",

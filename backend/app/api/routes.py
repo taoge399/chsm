@@ -322,6 +322,13 @@ def asset_trust(ctx, asset_id: str):
             "request_id": ctx["rid"]}
 
 
+@route("GET", r"/api/v1/assets/(?P<asset_id>[^/]+)/cloud-check")
+def asset_cloud_check(ctx, asset_id: str):
+    auth.require(ctx["user"], "asset.read", "查看主机天翼云云资源只读检查")
+    data = ctyun_svc.asset_cloud_check(asset_id)
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
 @route("POST", r"/api/v1/assets/(?P<asset_id>[^/]+)/cloud/bind")
 def asset_cloud_bind(ctx, asset_id: str):
     auth.require(ctx["user"], "asset.write", "关联天翼云云主机")
