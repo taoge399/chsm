@@ -29,6 +29,14 @@ LIFECYCLE_VALUES = {"supported", "eol"}
 PRIVILEGES = set(PRIVILEGE_LABEL)
 
 OS_FAMILIES = {"rhel", "debian", "openeuler", "kylin", "suse", "other"}
+# 规则包与 L1/L2 蓝图已覆盖这些系统族；快速纳管探测到这些系统族时视为兼容性已验证，
+# 可直接选择 L1/L2 基线体检（未覆盖的「其他」仍为 pending，仅允许只读核查）。
+VERIFIED_FAMILIES = {"rhel", "debian", "openeuler", "kylin", "suse"}
+
+
+def _initial_compat(os_family: str) -> str:
+    """快速纳管时的初始兼容性结论：规则包覆盖的系统族直接 verified，其余 pending。"""
+    return "verified" if os_family in VERIFIED_FAMILIES else "pending"
 
 
 def _parse_ssh_port(value) -> int:
@@ -277,6 +285,7 @@ def probe_new_host(payload: dict, user: dict) -> dict:
         "privilege": info["privilege"],
         "privilege_label": PRIVILEGE_LABEL.get(info["privilege"], "不提权"),
         "sudo_mode": info["sudo_mode"],
+        "compat": _initial_compat(info["os_family"]),
         "fingerprint": info["fingerprint"],
     }
 
@@ -314,7 +323,7 @@ def quick_add_host(payload: dict, user: dict) -> dict:
         "ssh_password": password,
         "privilege": info["privilege"],
         "sudo_mode": info["sudo_mode"],
-        "compat": "pending",
+        "compat": _initial_compat(info["os_family"]),
     }
     asset = create_asset(detected, user)
     from ..executors import ssh as ssh_exec

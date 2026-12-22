@@ -749,7 +749,7 @@ function paintHostTable() {
         <div><div class="host-name">${esc(a.hostname)}</div>
         <div class="host-sub mono">${esc(a.management_ip)}${a.ssh_port && a.ssh_port !== 22 ? ':' + esc(a.ssh_port) : ''}<span class="host-status-sm ${st.cls}"><i></i>${st.label}</span></div></div>
       </div></td>
-      <td class="tbl-col-os"><div>${esc(a.os_label || '—')}</div><div class="cell-sub">${esc(a.arch || '')}${a.privilege && a.privilege !== 'none' ? ' · ' + esc(a.privilege_label || a.privilege) : ''}</div></td>
+      <td class="tbl-col-os"><div>${esc(a.os_label || '—')}${a.compat === 'pending' ? ' <span class="tag amber">兼容待验证</span>' : a.compat === 'eol' ? ' <span class="tag">EOL</span>' : ''}</div><div class="cell-sub">${esc(a.arch || '')}${a.privilege && a.privilege !== 'none' ? ' · ' + esc(a.privilege_label || a.privilege) : ''}</div></td>
       <td class="tbl-col-env">${badge(envBadgeCls(a.environment), a.environment_label || a.environment)}</td>
       <td class="tbl-col-status">${badge(st.cls, st.label)}</td>
       <td>${compHtml}</td>
@@ -912,6 +912,7 @@ async function submitHost() {
         <dt>管理 IP</dt><dd class="mono">${esc(ip)}${info.ssh_port && info.ssh_port !== 22 ? ':' + esc(String(info.ssh_port)) : ''}</dd>
         <dt>操作系统</dt><dd>${esc(info.os_name)} ${esc(info.os_version)}（${esc(info.arch)}）</dd>
         <dt>系统族</dt><dd>${esc(fam)}</dd>
+        <dt>兼容性</dt><dd>${info.compat === 'verified' ? '已验证（可选 L1 / L2 基线）' : '待验证（仅允许只读核查）'}</dd>
         <dt>SSH 账号</dt><dd>${esc(info.username)}</dd>
         <dt>提权方式</dt><dd>${esc(info.privilege_label || '不提权')}</dd>
         <dt>环境</dt><dd>${esc(envLabel)}</dd>
@@ -934,15 +935,18 @@ function openHostEdit(assetId) {
   if (!a) return;
   const envs = [['delivery', '初始交付'], ['test', '测试环境'], ['staging', '预生产'], ['production', '生产环境']];
   const opts = envs.map(([v, l]) => `<option value="${v}" ${a.environment === v ? 'selected' : ''}>${l}</option>`).join('');
+  const compats = [['verified', '已验证（可选 L1 / L2 基线）'], ['pending', '待验证（仅允许只读核查）'], ['eol', '已停止维护（EOL）']];
+  const compatOpts = compats.map(([v, l]) => `<option value="${v}" ${a.compat === v ? 'selected' : ''}>${l}</option>`).join('');
   openModal(`
     ${modalHead('编辑主机', `${a.hostname} · ${a.management_ip}`)}
     <div class="modal-body">
       <div class="form-grid">
         <div class="field"><label>环境 *</label><select id="e_env">${opts}</select></div>
+        <div class="field"><label>系统兼容性</label><select id="e_compat">${compatOpts}</select></div>
         <div class="field"><label>负责人</label><input id="e_owner" value="${esc(a.owner || '')}" placeholder="可选"></div>
         <div class="field" style="grid-column:1/-1"><label>备注</label><input id="e_note" value="${esc(a.note || '')}" placeholder="可选"></div>
       </div>
-      <div class="banner info">${ico('info')}<div>环境决定体检自动推荐的蓝图（生产/预生产 → L2 加固，测试/初始交付 → L1 基础合规）以及修复执行策略（生产环境逐台执行，单台失败即回滚）。</div></div>
+      <div class="banner info">${ico('info')}<div>环境决定体检自动推荐的蓝图（生产/预生产 → L2 加固，测试/初始交付 → L1 基础合规）以及修复执行策略（生产环境逐台执行，单台失败即回滚）。兼容性为「已验证」时才能选择 L1 / L2 基线体检，否则只能做只读核查。</div></div>
     </div>
     <div class="modal-foot">
       <button class="btn" onclick="closeModal()">取消</button>
@@ -955,6 +959,7 @@ async function submitHostEdit(assetId) {
   const a = S.assets.find((x) => x.id === assetId) || {};
   const payload = {};
   if (val('e_env') && val('e_env') !== a.environment) payload.environment = val('e_env');
+  if (val('e_compat') && val('e_compat') !== a.compat) payload.compat = val('e_compat');
   const owner = val('e_owner').trim();
   if (owner !== (a.owner || '')) payload.owner = owner || null;
   const note = val('e_note').trim();
@@ -1344,6 +1349,9 @@ function renderCheckBody(keepScroll) {
   }
   const host = (plan.hosts || [])[0] || { items: [] };
   const items = host.items || [];
+  const blockedHtml = (host.status === 'blocked' || host.reason)
+    ? `<div class="card pad mt16"><div class="banner warn">${ico('alert')}<div><b>本次体检被阻断，未执行检查</b>：${esc(host.reason || '主机未通过预检查')}${host.reason && host.reason.indexOf('兼容性') >= 0 ? '。可在「主机管理 → 编辑主机 → 系统兼容性」改为「已验证」后重新体检。' : ''}</div></div></div>`
+    : '';
   const stats = plan.stats || {};
   const busy = run.status === 'executing' || (S.task && S.task.status === 'running');
   const verified = run.status === 'verified';
@@ -1447,6 +1455,7 @@ function renderCheckBody(keepScroll) {
   paint(`${hero}
     <div id="taskPanel">${taskHtml}</div>
     <div id="verifyPanel">${verifyHtml}</div>
+    ${blockedHtml}
     ${itemsCard}`);
 }
 

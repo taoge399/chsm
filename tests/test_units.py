@@ -282,6 +282,14 @@ check("L2 与只读核查展开为全量 61 条，L1 为 25 条",
       and len(bp_svc.get("bp-std-linux")["rule_codes"]) == 25)
 check("兼容性未验证只推荐只读核查",
       bp_svc.recommend({"compat": "pending", "provider": "public_cloud", "environment": "production"}) == "bp-check-linux")
+from app.services import assets as assets_partial  # noqa: E402
+check("快速纳管：规则包覆盖的系统族初始即 verified，其他保持 pending",
+      assets_partial._initial_compat("debian") == "verified"
+      and assets_partial._initial_compat("rhel") == "verified"
+      and assets_partial._initial_compat("openeuler") == "verified"
+      and assets_partial._initial_compat("kylin") == "verified"
+      and assets_partial._initial_compat("suse") == "verified"
+      and assets_partial._initial_compat("other") == "pending")
 
 print("== 部署形态去厂商化 ==")
 from app.services import assets as assets_svc  # noqa: E402
