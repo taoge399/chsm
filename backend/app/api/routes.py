@@ -303,6 +303,16 @@ def asset_fix(ctx, asset_id: str):
     return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
 
 
+@route("GET", r"/api/v1/assets/(?P<asset_id>[^/]+)/verify/progress")
+def asset_verify_progress(ctx, asset_id: str):
+    auth.require(ctx["user"], "order.write", "查看复验进度")
+    data = check_progress.get(asset_id, key=f"verify:{asset_id}") or {
+        "asset_id": asset_id, "running": False, "stage": "idle", "message": "",
+        "done": 0, "total": 0, "percent": 0, "elapsed": 0, "error": None,
+    }
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
 @route("POST", r"/api/v1/assets/(?P<asset_id>[^/]+)/verify")
 def asset_verify(ctx, asset_id: str):
     run_id = (ctx["body"] or {}).get("run_id")

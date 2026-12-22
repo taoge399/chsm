@@ -348,18 +348,43 @@ def verify(order_id: str, user: dict) -> dict:
     verified_hosts = 0
     total = 0
     compliant = 0
-    for host_plan in plan["hosts"]:
-        if host_plan["status"] == "blocked":
-            continue
-        row = assets_svc.raw_asset(host_plan["asset_id"])
-        probe = ex.probe(row)
-        if not probe.reachable:
-            raise ApiError(E_CONFLICT, f"主机 {host_plan.get('hostname') or host_plan['asset_id']} 不可达，无法复验："
-                                       f"{probe.detail or '连接失败'}", 409,
-                           hint="请先恢复主机 SSH 连接与凭据，再重新体检/复验")
-        # 每台主机只读一次：以前这里为统计达标数又 read_states 了一遍，真机下等于读两遍 SSH
-        host_rules = [rules[c] for c in dict.fromkeys(i["code"] for i in host_plan["items"]) if c in rules]
-        read = ex.read_states(row, host_rules)
+    host_plans = [h for h in plan["hosts"] if h["status"] != "blocked"]
+    total_hosts = max(1, len(host_plans))
+    for hi, host_plan in enumerate(host_plans):
+        aid = host_plan["asset_id"]
+        pkey = f"verify:{aid}"
+        host_label = host_plan.get("hostname") or aid
+        base = int(12 * hi / total_hosts)
+        span = 84.0 / total_hosts
+        check_progress.start(aid, f"准备复验 {host_label}…", key=pkey)
+        try:
+            check_progress.update(aid, key=pkey, message=f"连接主机 {host_label}…", percent=base + 2)
+            row = assets_svc.raw_asset(aid)
+            probe = ex.probe(row)
+            if not probe.reachable:
+                check_progress.finish(aid, False, error=f"主机 {host_label} 不可达，无法复验", key=pkey)
+                raise ApiError(E_CONFLICT, f"主机 {host_label} 不可达，无法复验："
+                                           f"{probe.detail or '连接失败'}", 409,
+                               hint="请先恢复主机 SSH 连接与凭据，再重新体检/复验")
+            # 每台主机只读一次：以前这里为统计达标数又 read_states 了一遍，真机下等于读两遍 SSH
+            host_rules = [rules[c] for c in dict.fromkeys(i["code"] for i in host_plan["items"]) if c in rules]
+
+            def _rule_progress(i: int, t: int, code: str,
+                               _aid: str = aid, _key: str = pkey, _base: int = base,
+                               _span: float = span, _label: str = host_label) -> None:
+                pct = int(_base + 4 + _span * min(1.0, i / max(1, t)))
+                check_progress.update(_aid, key=_key,
+                                      message=f"复验 {_label} 读取状态（{i}/{t}）…",
+                                      percent=pct, done=i, total=t)
+
+            check_progress.update(aid, key=pkey, message=f"读取 {host_label} 复验状态（0/{len(host_rules)}）…",
+                                  percent=base + 4, done=0, total=len(host_rules))
+            read = ex.read_states(row, host_rules, on_progress=_rule_progress)
+        except ApiError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 记录进度失败原因后按原样抛出
+            check_progress.finish(aid, False, error=str(exc), key=pkey)
+            raise
         findings = []
         for rule in host_rules:
             value = read.values.get(engine.state_key(rule), "unknown")
@@ -394,6 +419,7 @@ def verify(order_id: str, user: dict) -> dict:
             findings.append(item)
         verified_hosts += 1
         assets_svc.refresh_compliance(row["id"], pack_version, findings, f"VERIFY-{order_id}")
+        check_progress.finish(aid, True, message="复验完成", key=pkey)
 
     if still_bad:
         conclusion = "fail"

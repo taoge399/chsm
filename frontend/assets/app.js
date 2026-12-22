@@ -1693,11 +1693,29 @@ async function doFix(codes) {
 async function doVerify(silent) {
   const run = S.state && S.state.run;
   if (!run) return;
+  const aid = S.hostId;
+  const btn = document.getElementById('btnVerify');
+  if (btn) { btn.disabled = true; btn.innerHTML = `${ico('refresh')}复验中…`; }
+  showCheckProgress('复验进行中…');
+  let stopped = false;
+  const poll = async () => {
+    if (stopped) return;
+    try {
+      const p = await api('GET', `/api/v1/assets/${encodeURIComponent(aid)}/verify/progress`);
+      if (!stopped) updateCheckProgress(p, '复验进行中…');
+    } catch (_) { /* 进度轮询失败不影响复验请求本身 */ }
+  };
+  const timer = setInterval(poll, 500);
+  poll();
   try {
-    const v = await api('POST', `/api/v1/assets/${S.hostId}/verify`, { run_id: run.id });
+    const v = await api('POST', `/api/v1/assets/${aid}/verify`, { run_id: run.id });
     if (!silent) toast('复验完成：' + (v.conclusion_label || ''));
     await loadState();
   } catch (e) { showErr(e); }
+  stopped = true;
+  clearInterval(timer);
+  hideCheckProgress();
+  if (btn) { btn.disabled = false; btn.innerHTML = `${ico('refresh')}复验`; }
 }
 
 function startPoll(taskId) {

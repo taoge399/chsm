@@ -51,8 +51,17 @@ BANTIME="${2:-1h}"
 
 if command -v apt-get >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -y
-  apt-get install -y fail2ban
+  # 本机时钟落后于仓库签发时间时，apt 会报 "Release file ... is not valid yet / has expired"（退出码 100）；
+  # 先正常更新/安装，失败时自动忽略仓库时间校验重试，并打印系统时间便于排查。
+  echo "系统时间（UTC）：$(date -u '+%Y-%m-%d %H:%M:%S')"
+  if ! apt-get update -y; then
+    echo "WARN: apt-get update 失败（常见原因：本机系统时间偏差或仓库不可达），忽略仓库时间校验重试…" >&2
+    apt-get -o Acquire::Check-Date=false -o Acquire::Check-Valid-Until=false update -y
+  fi
+  if ! apt-get install -y fail2ban; then
+    echo "WARN: apt-get install 失败，忽略仓库时间校验重试…" >&2
+    apt-get -o Acquire::Check-Date=false -o Acquire::Check-Valid-Until=false install -y fail2ban
+  fi
 elif command -v dnf >/dev/null 2>&1; then
   dnf install -y epel-release || true
   dnf install -y fail2ban || dnf install -y fail2ban-server
@@ -172,10 +181,27 @@ def _row_to_script(row: dict, *, with_content: bool = True) -> dict:
 
 
 def ensure_builtin() -> None:
-    """启动时补齐内置模板（按固定 ID 幂等，不覆盖用户改过的内容）。"""
+    """启动时补齐内置模板（按固定 ID 幂等，不覆盖用户改过的内容）。
+
+    内置模板做兼容性修正时（如 fail2ban 安装脚本兼容本机时钟偏差引发的 apt
+    仓库时间校验失败），对从未被用户修改过的内置脚本（updated_at == created_at）
+    同步为新内容；用户改过的保持原样。
+    """
     now = db.utcnow()
     for item in BUILTIN_SCRIPTS:
-        if db.query_one("SELECT id FROM scripts WHERE id=?", (item["id"],)):
+        row = db.query_one("SELECT * FROM scripts WHERE id=?", (item["id"],))
+        if row:
+            untouched = bool(row.get("builtin")) and row.get("updated_at") == row.get("created_at")
+            if untouched and (row.get("content") != item["content"]
+                              or row.get("description") != item.get("description") or ""):
+                db.update("scripts", "id", item["id"], {
+                    "name": item["name"],
+                    "description": item["description"],
+                    "content": item["content"],
+                    "shell": item.get("shell") or "bash",
+                    "default_args": item.get("default_args") or "",
+                    "timeout": int(item.get("timeout") or 600),
+                })
             continue
         db.insert("scripts", {
             "id": item["id"],

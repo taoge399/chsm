@@ -331,6 +331,10 @@ def main() -> int:
         v = res.get("data") or {}
         check("复验返回结论", st == 200 and v.get("conclusion") in ("pass", "partial", "fail"), res)
         check("复验摘要计数", isinstance(v.get("summary", {}).get("total"), int), v.get("summary"))
+        st, res = admin.call("GET", f"/api/v1/assets/{aid}/verify/progress")
+        vp = res.get("data") or {}
+        check("复验进度接口可用（结束后 running=False）",
+              st == 200 and vp.get("running") is False and vp.get("percent") == 100, (st, vp))
 
         # 再次体检 → 一键修复全部 → 复验应全部达标（仿真环境下）
         st, res = admin.call("POST", f"/api/v1/assets/{aid}/check", {})

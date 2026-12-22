@@ -258,7 +258,7 @@ L2 生产环境下这些规则在计划阶段即为「需人工处理」，不�
 ## 7. 验证状态与已知边界
 
 - 规则包解析、70 条规则的**检查器评估与仿真执行**、蓝图展开与推荐、自研/行业标准映射、阈值边界由
-  `tests/test_units.py`（255 项）与 `tests/api_flow.py`（102 项）覆盖，全部通过。
+  `tests/test_units.py`（260 项）与 `tests/api_flow.py`（103 项）覆盖，全部通过。
 - **真机复核（Ubuntu 26.04.1，SSH 通道，普通账号 + `sudo -n`）**：`config_value`、`kernel_module`
   读取与 `set_config`（改写 `/etc/login.defs` 并保留原 Tab 分隔符、新建 `/etc/security/pwquality.conf`、
   回读校验）已实测通过；`bp-std-linux` 全部 6 项可自动/确认项一键修复 12.4s 成功、复验 5.8s
@@ -293,6 +293,11 @@ L2 生产环境下这些规则在计划阶段即为「需人工处理」，不�
   计划 changes=0、尝试修复被拒绝且服务保持 `active/enabled`（随后清理临时服务）。其后按用户要求将原 `MNT-001~003` 彻底移出规则包（`/etc/fstab` 不处理也不检测）。`ACCT-014/015` 仅适用于 RHEL/Kylin/openEuler
   （`/etc/pam.d/system-auth`），由 `FakePamSSH` 单测覆盖读取、替换参数保留原前缀、模块缺失拒绝写入；因当前无麒麟 V10 真机可达，
   尚未在麒麟真机实测这两条规则。
+- **复验进度与 fail2ban 脚本（2026-12-22，Ubuntu 26.04.1，AST-20261222-0001）**：复验 66 项采集到 50 个进度点
+  （`连接主机 → 读取状态 i/66 → 汇总`，约 34s），结束后进度返回 `running=false/percent=100`；目标机系统时间比实际慢约 6 天，
+  `apt-get update` 报 `Release file ... is not valid yet`（退出码 100），内置 fail2ban 脚本按新逻辑忽略仓库时间校验重试后
+  执行成功（`SR-20261222-0002`，fail2ban `active/enabled`，`sshd` jail 已生效）。
+
 - **`disable_module`（写 `/etc/modprobe.d/chsm-disable.conf` 并 `modprobe -r`）尚未真机触发**：
   七台次目标机都没有已加载的无用文件系统模块（`MOD-001` 直接合规），目前仍只有单测与仿真覆盖。
 - 真机未安装 `auditd` / `rsyslog` 时，`LOG-001` / `LOG-002`（`service_state=not-found`）在计划阶段

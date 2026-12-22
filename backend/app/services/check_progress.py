@@ -16,10 +16,11 @@ _items: dict[str, dict] = {}
 _STALE_SECONDS = 180
 
 
-def start(asset_id: str, message: str = "准备体检…") -> None:
+def start(asset_id: str, message: str = "准备体检…", *, key: str | None = None) -> None:
+    k = key or asset_id
     now = time.time()
     with _lock:
-        _items[asset_id] = {
+        _items[k] = {
             "asset_id": asset_id,
             "running": True,
             "stage": "prepare",
@@ -34,9 +35,10 @@ def start(asset_id: str, message: str = "准备体检…") -> None:
         }
 
 
-def update(asset_id: str, **kw) -> None:
+def update(asset_id: str, *, key: str | None = None, **kw) -> None:
+    k = key or asset_id
     with _lock:
-        cur = _items.get(asset_id)
+        cur = _items.get(k)
         if cur is None:
             return
         cur.update(kw)
@@ -46,10 +48,11 @@ def update(asset_id: str, **kw) -> None:
 
 
 def finish(asset_id: str, ok: bool = True, error: str | None = None,
-           message: str = "体检完成") -> None:
+           message: str = "体检完成", *, key: str | None = None) -> None:
+    k = key or asset_id
     now = time.time()
     with _lock:
-        cur = _items.get(asset_id)
+        cur = _items.get(k)
         if cur is None:
             return
         cur.update({
@@ -62,10 +65,11 @@ def finish(asset_id: str, ok: bool = True, error: str | None = None,
         })
 
 
-def get(asset_id: str) -> dict | None:
+def get(asset_id: str, *, key: str | None = None) -> dict | None:
+    k = key or asset_id
     now = time.time()
     with _lock:
-        cur = _items.get(asset_id)
+        cur = _items.get(k)
         if cur is None:
             return None
         data = dict(cur)

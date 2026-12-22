@@ -913,6 +913,17 @@ _p2 = _cp.get("A-PROG")
 check("体检进度：运行中可读到百分比/文案，结束后 running=False",
       _p1["running"] is True and _p1["percent"] == 50 and _p1["done"] == 10
       and _p2["running"] is False and _p2["percent"] == 100)
+_cp.start("A-PROG", "准备复验…", key="verify:A-PROG")
+_cp.update("A-PROG", key="verify:A-PROG", message="复验读取", percent=40)
+_pv1 = _cp.get("A-PROG", key="verify:A-PROG")
+_pc1 = _cp.get("A-PROG")
+_cp.finish("A-PROG", True, message="复验完成", key="verify:A-PROG")
+_pv2 = _cp.get("A-PROG", key="verify:A-PROG")
+check("复验进度使用独立键，不影响体检进度",
+      _pv1["running"] is True and _pv1["message"] == "复验读取" and _pv1["percent"] == 40
+      and _pc1["message"] == "体检完成" and _pc1["running"] is False
+      and _pv2["running"] is False and _pv2["percent"] == 100,
+      (_pv1, _pc1, _pv2))
 
 print("== 老系统兼容：OpenSSH 5.3 / SysV / openSUSE 16 ==")
 
@@ -1282,6 +1293,37 @@ try:
 except ApiError as exc:
     bad2 = exc.status == 422
 check("相对脚本路径 422", bad2)
+_f2b = next(x for x in scripts_svc.BUILTIN_SCRIPTS if x["id"] == "SCR-BUILTIN-FAIL2BAN")
+check("内置 fail2ban 脚本对时钟偏差导致的 apt 时间校验失败有兜底",
+      "Acquire::Check-Date=false" in _f2b["content"]
+      and "Acquire::Check-Valid-Until=false" in _f2b["content"]
+      and "apt-get install -y fail2ban" in _f2b["content"])
+
+_saved_s = (_pc.VAR_DIR, _pc.DB_PATH)
+_tmp_s = pathlib.Path(tempfile.mkdtemp(prefix="chsm-builtin-"))
+try:
+    _pc.VAR_DIR, _pc.DB_PATH = _tmp_s, _tmp_s / "chsm.db"
+    _pdb.close()
+    _pdb.init_db()
+    scripts_svc.ensure_builtin()
+    _brow = _pdb.query_one("SELECT * FROM scripts WHERE id=?", ("SCR-BUILTIN-FAIL2BAN",))
+    check("内置脚本首次播种含最新 fail2ban 内容",
+          "Acquire::Check-Date=false" in (_brow or {}).get("content", ""))
+    _pdb.update("scripts", "id", "SCR-BUILTIN-FAIL2BAN", {"content": "#!/bin/bash\napt-get update -y\n"})
+    scripts_svc.ensure_builtin()
+    _brow2 = _pdb.query_one("SELECT * FROM scripts WHERE id=?", ("SCR-BUILTIN-FAIL2BAN",))
+    check("未修改过的内置脚本随版本同步修正内容",
+          "Acquire::Check-Date=false" in (_brow2 or {}).get("content", ""))
+    _pdb.update("scripts", "id", "SCR-BUILTIN-FAIL2BAN",
+                {"content": "# custom by user\n", "updated_at": "2099-01-01 00:00:00"})
+    scripts_svc.ensure_builtin()
+    _brow3 = _pdb.query_one("SELECT * FROM scripts WHERE id=?", ("SCR-BUILTIN-FAIL2BAN",))
+    check("用户改过的内置脚本不被覆盖", (_brow3 or {}).get("content") == "# custom by user\n",
+          (_brow3 or {}).get("content"))
+finally:
+    _pdb.close()
+    _pc.VAR_DIR, _pc.DB_PATH = _saved_s
+    shutil.rmtree(_tmp_s, ignore_errors=True)
 
 print("== 版本比较与发行版同步库 ==")
 import bz2  # noqa: E402

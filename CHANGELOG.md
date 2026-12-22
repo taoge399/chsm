@@ -4,6 +4,21 @@
 
 版本遵循 SemVer，来源为签名 tag；格式参考 Keep a Changelog。
 
+## [复验进度条与 fail2ban 时钟偏差兼容 2026-12-22]
+
+### Added
+- **复验动态进度条**：新增 `GET /api/v1/assets/{id}/verify/progress`，返回复验阶段、已复验规则数/总数、百分比与耗时；
+  前端点击「复验」（含修复任务完成后的自动复验）期间每 500ms 轮询并展示进度条（连接主机 → 读取状态 i/N → 汇总）。
+  复验进度使用独立键 `verify:{asset_id}`，与体检进度互不影响。
+
+### Fixed
+- **内置 fail2ban 脚本兼容本机时钟偏差**：目标机系统时间落后于 apt 仓库签发时间时，`apt-get update` 会以退出码 100
+  报 `Release file ... is not valid yet`。脚本改为先正常更新/安装，失败时自动带 `Acquire::Check-Date=false`
+  `Acquire::Check-Valid-Until=false` 重试，并打印系统时间（UTC）便于排查；`ensure_builtin()` 启动时会把从未被用户
+  修改过的内置脚本（`updated_at == created_at`）同步为新内容，用户改过的保持原样。
+- 单测 260 项、端到端 103 项全部通过；Ubuntu 26.04 真机复验 66 项采集 50 个进度点，内置 fail2ban 脚本执行成功
+  （`SR-20261222-0002`，fail2ban `active/enabled`）。
+
 ## [按操作系统安全配置规范补齐基线 2026-12-22]
 
 按《操作系统安全配置规范》（以麒麟 V10 为例）补齐 9 条基线规则，并随后移除 `/etc/fstab` 挂载类规则；规则包 `rp-2026.12.4` 最终为 70 条（L1 30 条 / L2 70 条）：
