@@ -5,7 +5,9 @@
 - 凭据：AK/SK 经 core.vault 加密后存 settings，接口只返回掩码，不写日志与审计明文；
 - 关联：按主机管理 IP / 业务 IP 匹配云主机实例的私网/公网 IP，也支持手动选择实例；
 - 检查：
-  1) VPC 下子网数是否 ≥ 2（单子网 VPC 后续扩容子网 / 挂载防火墙受限）；
+  1) VPC 子网规划是否可扩展：至少 2 个子网，或仅有 1 个子网但该子网是 VPC 网段的真子集
+     （不是与 VPC 网段全等；真子集说明 VPC 内还有地址空间可继续划分子网）；
+     仅 1 个子网且与 VPC 网段全等（或没有子网）时判不合规；
   2) 关联安全组入方向是否最小化：禁止高危端口（22/3389 等）对 0.0.0.0/0、::/0 放行，
      禁止全端口/全协议对公网放行（以及对非平台内网网段的非最小化全端口放行）。
 """
@@ -844,6 +846,26 @@ def analyze_security_group(sg: dict, region_id: str = "", region_name: str = "")
     }
 
 
+def _subnet_relation(sub_cidr: str, vpc_cidr: str) -> str:
+    """子网网段与所属 VPC 网段的关系：
+
+    - "proper"：真子集（子网网段严格小于 VPC 网段且在 VPC 内），VPC 内仍有空间可继续扩展子网；
+    - "equal"：与 VPC 网段全等，已占满整个 VPC，无法再扩展；
+    - "outside"：子网不在 VPC 网段内；
+    - "unknown"：任一网段缺失或无法解析。
+    """
+    if not sub_cidr or not vpc_cidr:
+        return "unknown"
+    try:
+        sub = ipaddress.ip_network(str(sub_cidr).strip(), strict=False)
+        vpc = ipaddress.ip_network(str(vpc_cidr).strip(), strict=False)
+    except ValueError:
+        return "unknown"
+    if sub.version != vpc.version or not sub.subnet_of(vpc):
+        return "outside"
+    return "proper" if sub.prefixlen > vpc.prefixlen else "equal"
+
+
 def _vpc_summary(vpc: dict, subnets: list[dict], region_id: str, region_name: str) -> dict:
     rows = []
     for s in subnets:
@@ -853,15 +875,48 @@ def _vpc_summary(vpc: dict, subnets: list[dict], region_id: str, region_name: st
             "cidr": s.get("CIDR") or s.get("cidr") or "",
             "az": "、".join(s.get("availabilityZones") or []) if isinstance(s.get("availabilityZones"), list) else "",
         })
+    vpc_id = vpc.get("vpcID") or vpc.get("id") or ""
+    vpc_name = vpc.get("name") or vpc_id or "（未命名）"
+    vpc_cidr = vpc.get("CIDR") or vpc.get("cidr") or ""
+    rels = [(row, _subnet_relation(row["cidr"], vpc_cidr)) for row in rows]
+    proper_rows = [row for row, rel in rels if rel == "proper"]
+    equal_rows = [row for row, rel in rels if rel == "equal"]
+    has_subset = bool(proper_rows)
+    # 合规：至少 2 个子网；或仅有 1 个子网且该子网是 VPC 网段的真子集（非全等，VPC 内仍可继续扩展子网）
+    compliant = len(rows) >= 2 or has_subset
+    sub_txt = "、".join(f"{r['name'] or r['subnet_id']}（{r['cidr'] or '未知网段'}）" for r in rows) or "无子网"
+    base = (f"VPC {vpc_name}（{vpc_cidr or '网段未知'}{'，' + region_name if region_name else ''}）"
+            f"共 {len(rows)} 个子网：{sub_txt}")
+    if not rows:
+        reason = "VPC 内没有任何子网，无法在该 VPC 内扩展子网，不符合要求"
+    elif len(rows) >= 2:
+        reason = f"共 {len(rows)} 个子网，符合至少 2 个子网要求"
+    elif has_subset:
+        r0 = proper_rows[0]
+        reason = (f"该子网 {r0['cidr'] or '未知网段'} 是 VPC 网段 {vpc_cidr} 的真子集（非全等），"
+                  f"可在该 VPC 内继续扩展子网，符合要求")
+    elif equal_rows:
+        r0 = equal_rows[0]
+        reason = (f"该子网 {r0['cidr'] or '未知网段'} 与 VPC 网段 {vpc_cidr} 全等（已占满整个 VPC），"
+                  f"无法再在该 VPC 内扩展子网，不符合要求")
+    elif not vpc_cidr or rels[0][1] == "unknown":
+        reason = "VPC 网段未知，无法确认该子网是否为 VPC 网段的真子集，不符合要求"
+    else:
+        r0 = rows[0]
+        reason = (f"该子网 {r0['cidr'] or '未知网段'} 不在 VPC 网段 {vpc_cidr} 内，"
+                  f"无法确认可在该 VPC 内扩展子网，不符合要求")
     return {
-        "vpc_id": vpc.get("vpcID") or vpc.get("id") or "",
+        "vpc_id": vpc_id,
         "name": vpc.get("name") or "",
-        "cidr": vpc.get("CIDR") or vpc.get("cidr") or "",
+        "cidr": vpc_cidr,
         "region_id": region_id,
         "region_name": region_name,
         "subnet_count": len(rows),
         "subnets": rows,
-        "compliant": len(rows) >= 2,
+        "expandable": has_subset,
+        "reason": reason,
+        "summary": base + "，" + reason,
+        "compliant": compliant,
     }
 
 
@@ -945,11 +1000,12 @@ def cloud_vpc_value(ctx: dict) -> str:
     if not ctx.get("linked"):
         return "not-cloud|未关联天翼云主机，不适用"
     vpc = ctx.get("vpc") or {}
+    head = "compliant" if vpc.get("compliant") else "noncompliant"
     subs = vpc.get("subnets") or []
     sub_txt = "、".join(f"{s['name'] or s['subnet_id']}({s['cidr']})" for s in subs) or "无子网"
-    head = str(vpc.get("subnet_count") or 0)
-    detail = (f"VPC {vpc.get('name') or vpc.get('vpc_id')}（{vpc.get('cidr') or '未知网段'}，{ctx.get('region_name')}）"
-              f"共 {len(subs)} 个子网：{sub_txt}")
+    detail = vpc.get("summary") or (
+        f"VPC {vpc.get('name') or vpc.get('vpc_id')}（{vpc.get('cidr') or '未知网段'}，{ctx.get('region_name')}）"
+        f"共 {len(subs)} 个子网：{sub_txt}")
     return f"{head}|{detail}"
 
 
@@ -1002,15 +1058,11 @@ def asset_cloud_check(asset_id: str) -> dict:
     vpc = ctx.get("vpc") or {}
     subs = vpc.get("subnets") or []
     vpc_ok = bool(vpc.get("compliant"))
-    vpc_detail = "、".join(f"{s.get('name') or s.get('subnet_id')}({s.get('cidr') or '未知网段'})" for s in subs) or "无子网"
-    vpc_summary = (
+    vpc_detail = "、".join(f"{s.get('name') or s.get('subnet_id')}（{s.get('cidr') or '未知网段'}）" for s in subs) or "无子网"
+    vpc_summary = vpc.get("summary") or (
         f"VPC {vpc.get('name') or vpc.get('vpc_id')}（{vpc.get('cidr') or '未知网段'}，{ctx.get('region_name')}）"
-        f"共 {len(subs)} 个子网：" + vpc_detail
+        f"共 {len(subs)} 个子网：{vpc_detail}"
     )
-    if vpc_ok:
-        vpc_summary += "，符合至少 2 个子网要求"
-    else:
-        vpc_summary += f"，仅 {len(subs)} 个子网（要求至少 2 个，后续扩容子网或接入防火墙时易受网段重叠限制）"
 
     sgs = ctx.get("security_groups") or []
     missing = ctx.get("missing_security_group_ids") or []
@@ -1048,7 +1100,7 @@ def asset_cloud_check(asset_id: str) -> dict:
         "vpc_check": {
             "rule_id": "CLOUD-001",
             "compliant": vpc_ok,
-            "requirement": "VPC 内至少规划 2 个子网（便于后续扩容子网与接入防火墙）",
+            "requirement": "VPC 内至少 2 个子网；或仅有 1 个子网且其为 VPC 网段的真子集（不是全等，VPC 内仍可继续扩展子网）",
             "summary": vpc_summary,
             "value": cloud_vpc_value(ctx),
         },

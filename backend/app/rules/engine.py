@@ -414,12 +414,8 @@ def compare(kind: str, value: str, expect: str, op: str = "eq") -> bool:
         head = v.split("|", 1)[0].strip()
         if head == "not-cloud":
             return True
-        if kind == "cloud_security_group":
-            return head == e
-        a, b = _num(head), _num(e)
-        if a is None or b is None:
-            return False
-        return {"le": a <= b, "ge": a >= b, "lt": a < b, "gt": a > b, "eq": a == b}.get(op, a == b)
+        # 云侧判定头统一为 compliant / noncompliant（如安全组合规、VPC 子网可扩展）
+        return head == e
     if op == "ne":
         return v != e
     if op in ("le", "ge", "lt", "gt"):

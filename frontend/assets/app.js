@@ -976,7 +976,7 @@ function cloudScanHtml(scan) {
   const errors = scan.errors || [];
   const chips = `<div class="chip-grid">
     <div class="stat-chip"><b>${sm.vpcs_total ?? 0}</b>VPC 总数</div>
-    <div class="stat-chip ${vpcs.length ? 'err' : 'ok'}"><b>${vpcs.length}</b>单子网 VPC</div>
+    <div class="stat-chip ${vpcs.length ? 'err' : 'ok'}"><b>${vpcs.length}</b>不符合 VPC</div>
     <div class="stat-chip"><b>${sm.security_groups_total ?? 0}</b>安全组总数</div>
     <div class="stat-chip ${sgs.length ? 'err' : 'ok'}"><b>${sgs.length}</b>不合规安全组</div>
     <div class="stat-chip"><b>${scan.region_count ?? 0}</b>扫描资源池</div>
@@ -985,14 +985,14 @@ function cloudScanHtml(scan) {
   <div class="small muted" style="margin-top:8px">检查时间 ${esc(fmtTime(scan.scanned_at, true))} · 只读检查，不修改任何云资源${scan.region_names ? ' · 资源池：' + esc((scan.region_names || []).join('、')) : ''}</div>`;
   const vpcHtml = vpcs.length ? vpcs.map((v) => `<div class="cloud-finding">
       <div class="row-between" style="gap:8px;align-items:flex-start">
-        <div><b>${esc(v.region_name || '')} · ${esc(v.name || v.vpc_id)}</b> <span class="tag amber">仅 ${v.subnet_count} 个子网</span></div>
+        <div><b>${esc(v.region_name || '')} · ${esc(v.name || v.vpc_id)}</b> <span class="tag amber">${v.subnet_count ? '单子网与 VPC 全等' : '无子网'}</span></div>
         <span class="small muted mono">${esc(v.vpc_id)}</span>
       </div>
       <div class="cell-sub mono">VPC 网段 ${esc(v.cidr || '—')}</div>
       <div class="small" style="margin-top:4px">现有子网：${(v.subnets || []).length ? (v.subnets || []).map((x) => `${esc(x.name || x.subnet_id)}（${esc(x.cidr || '—')}）`).join('、') : '无子网'}</div>
-      <div class="small muted" style="margin-top:4px">建议：VPC 内至少规划 2 个子网，避免后续扩容子网或接入防火墙时因网段重叠难以扩展。</div>
+      <div class="small muted" style="margin-top:4px">${esc(v.reason || '建议：VPC 内至少规划 2 个子网，或确保单子网小于 VPC 网段（真子集），保留后续扩展子网与接入防火墙的空间。')}</div>
       ${(v.linked_assets || []).length ? `<div class="small muted" style="margin-top:4px">已关联主机：${esc((v.linked_assets || []).map((a) => a.hostname).join('、'))}</div>` : ''}
-    </div>`).join('') : `<div class="banner ok">${ico('checkCircle')}<div>未发现单子网 VPC（所有已扫描 VPC 的子网数均 ≥ 2）。</div></div>`;
+    </div>`).join('') : `<div class="banner ok">${ico('checkCircle')}<div>未发现不符合要求的 VPC（所有已扫描 VPC 均有 2 个子网以上，或仅有 1 个为 VPC 真子集的子网）。</div></div>`;
   const sgHtml = sgs.length ? sgs.map((sg) => `<div class="cloud-finding">
       <div class="row-between" style="gap:8px;align-items:flex-start">
         <div><b>${esc(sg.region_name || '')} · ${esc(sg.security_group_name || sg.security_group_id)}</b> <span class="tag red">不合规</span></div>
@@ -1003,7 +1003,7 @@ function cloudScanHtml(scan) {
       ${(sg.linked_assets || []).length ? `<div class="small muted" style="margin-top:4px">同资源池已关联主机：${esc((sg.linked_assets || []).map((a) => a.hostname).join('、'))}</div>` : ''}
     </div>`).join('') : `<div class="banner ok">${ico('checkCircle')}<div>未发现入方向规则不合规的安全组。</div></div>`;
   return `${chips}
-    <div class="cloud-section-title">${ico('layers')}不符合要求的 VPC（子网数 < 2） <span class="tag ${vpcs.length ? 'amber' : 'green'}">${vpcs.length}</span></div>
+    <div class="cloud-section-title">${ico('layers')}不符合要求的 VPC（无子网，或单子网与 VPC 网段全等） <span class="tag ${vpcs.length ? 'amber' : 'green'}">${vpcs.length}</span></div>
     <div class="cloud-list">${vpcHtml}</div>
     <div class="cloud-section-title" style="margin-top:12px">${ico('shield')}不符合最小化要求的安全组 <span class="tag ${sgs.length ? 'red' : 'green'}">${sgs.length}</span></div>
     <div class="cloud-list">${sgHtml}</div>
@@ -1029,7 +1029,7 @@ async function runCloudScan(btnId) {
     S.cloudCfg.last_scan = r;
     paintCloudScanBoxes();
     const sm = r.summary || {};
-    toast(`只读检查完成：${sm.vpcs_noncompliant ?? 0} 个单子网 VPC、${sm.security_groups_noncompliant ?? 0} 个不合规安全组`);
+    toast(`只读检查完成：${sm.vpcs_noncompliant ?? 0} 个不符合要求的 VPC、${sm.security_groups_noncompliant ?? 0} 个不合规安全组`);
   } catch (e) { showErr(e); }
   finally {
     S.cloudBusy = false;
@@ -1079,7 +1079,7 @@ function cloudHostCheckHtml(asset, st) {
   const missing = d.missing_security_group_ids || [];
   const vpcTag = vc.compliant ? '<span class="tag green">合规</span>' : '<span class="tag red">不合规</span>';
   const sgTag = sc.compliant ? '<span class="tag green">合规</span>' : '<span class="tag red">不合规</span>';
-  const vpcBanner = `<div class="banner ${vc.compliant ? 'ok' : 'err'}" style="margin-top:8px">${ico(vc.compliant ? 'checkCircle' : 'alert')}<div><b>${vc.compliant ? '符合要求' : '不符合要求'}</b>：${esc(vc.summary || '')}</div></div>${vc.compliant ? '' : '<div class="small muted" style="margin-top:4px">建议：在 VPC 内至少规划 2 个不重叠子网，避免后续扩容子网或接入防火墙时因网段重叠受限。</div>'}`;
+  const vpcBanner = `<div class="banner ${vc.compliant ? 'ok' : 'err'}" style="margin-top:8px">${ico(vc.compliant ? 'checkCircle' : 'alert')}<div><b>${vc.compliant ? '符合要求' : '不符合要求'}</b>：${esc(vc.summary || '')}</div></div>${vc.compliant ? '' : '<div class="small muted" style="margin-top:4px">建议：在 VPC 内至少规划 2 个子网，或确保单子网小于 VPC 网段（真子集），保留后续扩展子网与接入防火墙的空间。</div>'}`;
   const sgBanner = `<div class="banner ${sc.compliant ? 'ok' : 'err'}" style="margin-top:8px">${ico(sc.compliant ? 'checkCircle' : 'alert')}<div><b>${sc.compliant ? '符合要求' : '不符合要求'}</b>：${esc(sc.summary || '')}</div></div>`;
   const sgRows = sgs.length ? sgs.map((sg) => {
     const viol = sg.violations || [];
@@ -1094,7 +1094,7 @@ function cloudHostCheckHtml(asset, st) {
   }).join('') : `<div class="cloud-finding"><span class="tag red">不合规</span> 云主机未关联任何安全组，入方向未受安全组保护。</div>`;
   const missingHtml = missing.length ? `<div class="banner warn" style="margin-top:8px">${ico('alert')}<div>关联的安全组在云侧不存在：<span class="mono">${esc(missing.join('、'))}</span></div></div>` : '';
   return `<div class="cloud-section-title">${ico('layers')}VPC 与子网 <span class="tag blue">CLOUD-001</span> ${vpcTag}</div>
-    <div class="small muted">要求：VPC 内至少规划 2 个子网。当前 VPC：<b>${esc(vpc.name || vpc.vpc_id || '—')}</b>，网段 <span class="mono">${esc(vpc.cidr || '—')}</span>，资源池 ${esc(d.region_name || d.region_id || '—')}，共 ${subs.length} 个子网。</div>
+    <div class="small muted">要求：VPC 内至少 2 个子网；或仅有 1 个子网且该子网是 VPC 网段的真子集（非全等，VPC 内仍可继续扩展子网）。仅有 1 个与 VPC 网段全等的子网或无子网则不符合要求。当前 VPC：<b>${esc(vpc.name || vpc.vpc_id || '—')}</b>，网段 <span class="mono">${esc(vpc.cidr || '—')}</span>，资源池 ${esc(d.region_name || d.region_id || '—')}，共 ${subs.length} 个子网。</div>
     ${vpcBanner}
     <div class="cloud-section-title" style="margin-top:12px">${ico('shield')}安全组入方向 <span class="tag blue">CLOUD-002</span> ${sgTag}</div>
     <div class="small muted">要求：入方向最小化 —— 禁止 22(SSH)/3389(RDP) 等高危端口对 0.0.0.0/0、::/0 放行，禁止所有端口全部放行；仅检查入方向 accept 规则，80/443 等业务端口与平台内网段不视为违规。</div>

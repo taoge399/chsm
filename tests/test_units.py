@@ -1609,22 +1609,31 @@ check("安全组：3306 对公网放行判不合规",
 check("安全组：80/443 对公网放行属正常业务，不算违规",
       ctyun.analyze_security_group(_sg([_r(range="80"), _r(range="443", id="sgr-2")]))["compliant"] is True)
 
-v1 = ctyun._vpc_summary({"vpcID": "vpc-a", "name": "vpc-a", "CIDR": "10.0.0.0/8"}, [
+v_sub = ctyun._vpc_summary({"vpcID": "vpc-a", "name": "vpc-a", "CIDR": "10.0.0.0/8"}, [
     {"subnetID": "sub-1", "name": "sub-1", "CIDR": "10.0.0.0/24"}], "r1", "华东1")
+v_eq = ctyun._vpc_summary({"vpcID": "vpc-c", "name": "vpc-c", "CIDR": "10.0.0.0/24"}, [
+    {"subnetID": "sub-1", "name": "sub-1", "CIDR": "10.0.0.0/24"}], "r1", "华东1")
+v_none = ctyun._vpc_summary({"vpcID": "vpc-d", "name": "vpc-d", "CIDR": "10.2.0.0/16"}, [], "r1", "华东1")
 v2 = ctyun._vpc_summary({"vpcID": "vpc-b", "name": "vpc-b", "CIDR": "192.168.0.0/16"}, [
     {"subnetID": "sub-1", "name": "sub-1", "CIDR": "192.168.1.0/25"},
     {"subnetID": "sub-2", "name": "sub-2", "CIDR": "192.168.2.0/25"}], "r1", "华东1")
-check("VPC 子网数 <2 判不合规、>=2 合规",
-      v1["compliant"] is False and v1["subnet_count"] == 1 and v2["compliant"] is True and v2["subnet_count"] == 2)
-_c1 = {"linked": True, "region_name": "华东1", "vpc": v1, "security_groups": [a], "missing_security_group_ids": []}
+check("VPC 单子网为 VPC 真子集判合规；单子网与 VPC 全等或无子网判不合规；>=2 合规",
+      v_sub["compliant"] is True and v_sub["expandable"] is True and "真子集" in v_sub["summary"]
+      and v_eq["compliant"] is False and v_eq["expandable"] is False and "全等" in v_eq["summary"]
+      and v_none["compliant"] is False and v_none["subnet_count"] == 0
+      and v2["compliant"] is True and v2["subnet_count"] == 2)
+_c1 = {"linked": True, "region_name": "华东1", "vpc": v_eq, "security_groups": [a], "missing_security_group_ids": []}
 _c2 = {"linked": True, "region_name": "华东1", "vpc": v2,
        "security_groups": [ctyun.analyze_security_group(_sg([_r(destCidrIp="218.64.25.220/32")]))],
        "missing_security_group_ids": []}
+_c3 = {"linked": True, "region_name": "华东1", "vpc": v_sub, "security_groups": [], "missing_security_group_ids": []}
 _cloud_rule = next(r for r in new_pack["rules"] if r["code"] == "CLOUD-001")
 _cloud_sg_rule = next(r for r in new_pack["rules"] if r["code"] == "CLOUD-002")
-check("VPC 规则值格式与判定：1 个子网不合规、2 个子网合规",
-      ctyun.cloud_vpc_value(_c1).startswith("1|")
+check("VPC 规则值格式与判定：单子网与 VPC 全等不合规、单子网为真子集合规、2 个子网合规",
+      ctyun.cloud_vpc_value(_c1).startswith("noncompliant|")
       and engine.evaluate(_cloud_rule, ctyun.cloud_vpc_value(_c1))["status"] == "noncompliant"
+      and ctyun.cloud_vpc_value(_c3).startswith("compliant|")
+      and engine.evaluate(_cloud_rule, ctyun.cloud_vpc_value(_c3))["status"] == "compliant"
       and engine.evaluate(_cloud_rule, ctyun.cloud_vpc_value(_c2))["status"] == "compliant")
 check("安全组规则值格式与判定：不合规列出安全组与规则，合规通过",
       ctyun.cloud_security_group_value(_c1).startswith("noncompliant|")
@@ -1639,7 +1648,8 @@ check("非云主机（未关联）云检查项判不适用视为合规，显示�
       and "不适用" in engine.evaluate(_cloud_sg_rule, "not-cloud|未关联天翼云主机，不适用")["current"])
 check("云检查项 current 去掉判定头，不向用户暴露竖线编码",
       "|" not in engine.evaluate(_cloud_rule, ctyun.cloud_vpc_value(_c1))["current"]
-      and "共 1 个子网" in engine.evaluate(_cloud_rule, ctyun.cloud_vpc_value(_c1))["current"])
+      and "共 1 个子网" in engine.evaluate(_cloud_rule, ctyun.cloud_vpc_value(_c1))["current"]
+      and "全等" in engine.evaluate(_cloud_rule, ctyun.cloud_vpc_value(_c1))["current"])
 check("仿真模式云检查项初始化为不适用，不伪造云上合规结论",
       engine.initial_value(_cloud_rule, {"id": "AST-1"}).startswith("not-cloud|"))
 check("云规则在规则包中为只读 check 模式且属于 L1/L2",
@@ -1702,11 +1712,11 @@ try:
         try:
             ctyun.cloud_asset_context = lambda asset: {
                 "linked": True, "region_id": "r1", "region_name": "华东1", "instance_id": "ecs-1",
-                "instance_name": "web-01", "vpc": v1, "security_groups": [a], "missing_security_group_ids": []}
+                "instance_name": "web-01", "vpc": v_eq, "security_groups": [a], "missing_security_group_ids": []}
             _ca_bad = ctyun.asset_cloud_check(_crow2[0]["id"])
             ctyun.cloud_asset_context = lambda asset: {
                 "linked": True, "region_id": "r1", "region_name": "华东1", "instance_id": "ecs-1",
-                "instance_name": "web-01", "vpc": v2, "security_groups": _c2["security_groups"],
+                "instance_name": "web-01", "vpc": v_sub, "security_groups": _c2["security_groups"],
                 "missing_security_group_ids": []}
             _ca_good = ctyun.asset_cloud_check(_crow2[0]["id"])
             ctyun.cloud_asset_context = lambda asset: {"linked": False}
@@ -1715,11 +1725,12 @@ try:
             ctyun.cloud_asset_context = _orig_cac
         check("主机云侧只读检查：按当前主机实际 VPC/安全组给出合规与不合规明细",
               _ca_bad["linked"] is True and _ca_bad["vpc_check"]["compliant"] is False
-              and "不符合要求" not in _ca_bad["vpc_check"]["summary"] and "仅 1 个子网" in _ca_bad["vpc_check"]["summary"]
+              and "全等" in _ca_bad["vpc_check"]["summary"] and "不符合要求" in _ca_bad["vpc_check"]["summary"]
               and _ca_bad["sg_check"]["compliant"] is False
               and "1/1 个安全组" in _ca_bad["sg_check"]["summary"]
               and "22(SSH)" in _ca_bad["sg_check"]["value"]
-              and _ca_good["vpc_check"]["compliant"] is True and "符合" in _ca_good["vpc_check"]["summary"]
+              and _ca_good["vpc_check"]["compliant"] is True and "真子集" in _ca_good["vpc_check"]["summary"]
+              and "符合" in _ca_good["vpc_check"]["summary"]
               and _ca_good["sg_check"]["compliant"] is True and "符合" in _ca_good["sg_check"]["summary"]
               and _ca_none["linked"] is False and "不适用" in _ca_none["message"], str(_ca_bad)[:300])
         _pdb.insert("assets", {"id": "AST-CONFLICT", "hostname": "other", "management_ip": "1.2.3.4", "provider": "other",
