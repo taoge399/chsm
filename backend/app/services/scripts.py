@@ -36,7 +36,8 @@ BUILTIN_SCRIPTS = [
         "id": "SCR-BUILTIN-FAIL2BAN",
         "name": "部署 fail2ban（SSH 防爆破）",
         "description": "在 Debian/Ubuntu、RHEL/CentOS/openSUSE 上安装并启用 fail2ban，"
-                       "写入 sshd 防护策略（可在参数里传 maxretry bantime，默认 5 与 1h）；"
+                       "写入 sshd 自动封禁策略：默认 1 分钟内登录失败 10 次封禁该 IP 1 小时"
+                       "（参数依次可传 maxretry bantime findtime）；"
                        "脚本末尾打印启用验证方法、封禁/解封命令与示例输出。",
         "category": "deploy",
         "source": "content",
@@ -45,12 +46,15 @@ BUILTIN_SCRIPTS = [
         "timeout": 600,
         "content": r"""#!/usr/bin/env bash
 # CHSM 内置模板：安装并启用 fail2ban（sshd 防爆破）
-# 参数：$1 = maxretry（默认 5），$2 = bantime（默认 1h）
+# 参数：$1 = maxretry（默认 10），$2 = bantime（默认 1h），$3 = findtime（默认 1m）
 set -euo pipefail
-MAXRETRY="${1:-5}"
+MAXRETRY="${1:-10}"
 BANTIME="${2:-1h}"
+FINDTIME="${3:-1m}"
 
-if command -v apt-get >/dev/null 2>&1; then
+if command -v fail2ban-client >/dev/null 2>&1; then
+  echo "检测到 fail2ban 已安装：$(fail2ban-client --version 2>/dev/null | head -n 1 || true)，跳过安装步骤"
+elif command -v apt-get >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
   # 本机时钟落后于仓库签发时间时，apt 会报 "Release file ... is not valid yet / has expired"（退出码 100）；
   # 先正常更新/安装，失败时自动忽略仓库时间校验重试，并打印系统时间便于排查。
@@ -59,9 +63,23 @@ if command -v apt-get >/dev/null 2>&1; then
     echo "WARN: apt-get update 失败（常见原因：本机系统时间偏差或仓库不可达），忽略仓库时间校验重试…" >&2
     apt-get -o Acquire::Check-Date=false -o Acquire::Check-Valid-Until=false update -y
   fi
-  if ! apt-get install -y fail2ban; then
-    echo "WARN: apt-get install 失败，忽略仓库时间校验重试…" >&2
-    apt-get -o Acquire::Check-Date=false -o Acquire::Check-Valid-Until=false install -y fail2ban
+  # 安装可能被 unattended-upgrades / apt 自动更新占用 dpkg 锁，失败时等待后重试（最多约 60 秒）
+  _f2b_installed=0
+  for _try in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    if apt-get install -y fail2ban; then
+      _f2b_installed=1
+      break
+    fi
+    if apt-get -o Acquire::Check-Date=false -o Acquire::Check-Valid-Until=false install -y fail2ban; then
+      _f2b_installed=1
+      break
+    fi
+    echo "WARN: fail2ban 安装失败（第 ${_try} 次），可能被后台更新占用 dpkg 锁，5 秒后重试…" >&2
+    sleep 5
+  done
+  if [ "${_f2b_installed}" != "1" ]; then
+    echo "ERROR: fail2ban 安装失败，请检查 dpkg 锁（/var/lib/dpkg/lock-frontend）与软件源后重试" >&2
+    exit 1
   fi
 elif command -v dnf >/dev/null 2>&1; then
   dnf install -y epel-release || true
@@ -80,9 +98,10 @@ mkdir -p /etc/fail2ban
 cat > /etc/fail2ban/jail.local <<EOF
 [DEFAULT]
 bantime = ${BANTIME}
-findtime = 10m
+findtime = ${FINDTIME}
 maxretry = ${MAXRETRY}
 backend = auto
+ignoreip = 127.0.0.1/8 ::1
 
 [sshd]
 enabled = true
@@ -106,13 +125,22 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
   sleep 1
 done
 
-echo "fail2ban 部署完成（maxretry=${MAXRETRY} bantime=${BANTIME}），已设置开机自启"
+echo "fail2ban 部署完成（策略：${FINDTIME} 内失败 ${MAXRETRY} 次封禁 ${BANTIME}），已设置开机自启"
 cat <<'EOF'
+
+==================== 自动封禁策略 ====================
+# 当前生效策略：同一 IP 在 findtime 时间窗内 sshd 登录失败达到 maxretry 次，
+# 立即封禁该 IP，封禁时长 bantime。默认：1 分钟内失败 10 次 -> 封禁 1 小时。
+# 规则文件：/etc/fail2ban/jail.local（[DEFAULT] 与 [sshd]），127.0.0.1/8 ::1 已默认放行。
+# 封禁落地方式：iptables/nftables 防火墙规则（fail2ban 自动管理），到期自动解封。
 
 ==================== 启用验证与使用方法 ====================
 # 1) 服务状态：应显示 active (running)，且开机自启已开启
 systemctl status fail2ban --no-pager
 systemctl is-enabled fail2ban        # 期望输出：enabled
+fail2ban-client get sshd maxretry    # 查看生效阈值（默认 10）
+fail2ban-client get sshd findtime    # 查看统计时间窗（默认 60 秒）
+fail2ban-client get sshd bantime     # 查看封禁时长（默认 3600 秒）
 
 # 2) 查看 sshd 防护规则与封禁情况（示例输出）
 fail2ban-client status sshd
@@ -135,11 +163,12 @@ fail2ban-client unban --all                      # 解除全部封禁
 journalctl -u fail2ban -n 30 --no-pager
 grep -E ' (Ban|Unban) ' /var/log/fail2ban.log | tail -n 20
 
-# 5) 调整策略：重跑本脚本并传参 maxretry bantime（如 3 12h），
+# 5) 调整策略：重跑本脚本并传参 maxretry bantime findtime（如 5 12h 10m），
 #    或编辑 /etc/fail2ban/jail.local 后执行 systemctl restart fail2ban
 # 注意：SSH 不是 22 端口时，把 jail.local 中 [sshd] 的 port 改为实际端口；
 #       管理机 IP 建议加入 [DEFAULT] 的 ignoreip（空格分隔），避免误封自己。
 #       规则已写入 /etc/fail2ban/jail.local，重新执行本脚本会按新参数覆盖该文件。
+#       调整阈值/时长后，已封禁 IP 仍按原时长到期；可执行 fail2ban-client unban --all 清空后按新策略重新统计。
 ============================================================
 EOF
 """,

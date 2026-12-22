@@ -1304,6 +1304,18 @@ check("内置 fail2ban 脚本重启生效并打印启用验证与使用示例",
       and "fail2ban-client set sshd unbanip" in _f2b["content"]
       and "Banned IP list:" in _f2b["content"]
       and "示例输出" in _f2b["content"])
+check("内置 fail2ban 默认策略为 1 分钟内失败 10 次封禁 1 小时且放行本机",
+      'MAXRETRY="${1:-10}"' in _f2b["content"]
+      and 'BANTIME="${2:-1h}"' in _f2b["content"]
+      and 'FINDTIME="${3:-1m}"' in _f2b["content"]
+      and "findtime = ${FINDTIME}" in _f2b["content"]
+      and "ignoreip = 127.0.0.1/8 ::1" in _f2b["content"]
+      and "1 分钟内失败 10 次 -> 封禁 1 小时" in _f2b["content"])
+check("内置 fail2ban 已安装时跳过 apt，安装遇 dpkg 锁等待重试",
+      "command -v fail2ban-client" in _f2b["content"]
+      and "跳过安装步骤" in _f2b["content"]
+      and "占用 dpkg 锁" in _f2b["content"]
+      and "sleep 5" in _f2b["content"])
 
 _saved_s = (_pc.VAR_DIR, _pc.DB_PATH)
 _tmp_s = pathlib.Path(tempfile.mkdtemp(prefix="chsm-builtin-"))

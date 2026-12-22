@@ -12,17 +12,24 @@
   复验进度使用独立键 `verify:{asset_id}`，与体检进度互不影响。
 
 ### Changed
+- **内置 fail2ban 默认自动封禁策略改为「1 分钟内失败 10 次封禁 1 小时」**：`jail.local` 的 `findtime`
+  默认 `1m`、`maxretry` 默认 `10`、`bantime` 默认 `1h`，并可依次通过参数 `maxretry bantime findtime` 调整；
+  `[DEFAULT]` 增加 `ignoreip = 127.0.0.1/8 ::1` 放行本机。脚本末尾增加「自动封禁策略」说明，以及
+  `fail2ban-client get sshd maxretry|findtime|bantime` 查看生效阈值的方法。
 - **内置 fail2ban 脚本末尾打印启用验证与使用示例**：脚本改为 `systemctl enable` + `systemctl restart`
   （原 `enable --now` 在服务已运行时不会重新加载 `jail.local`，改阈值后不生效），重启后最多等 10 秒确认
   `fail2ban-client status sshd` 就绪；末尾输出服务状态检查、封禁/解封命令、日志查看方式、调参方法，并附
   `fail2ban-client status sshd` 期望输出示例（`Currently banned` / `Banned IP list` 等）与端口、白名单注意事项。
 
 ### Fixed
+- **内置 fail2ban 脚本已安装时跳过 apt，安装遇 dpkg 锁自动等待重试**：真机执行时遇 `unattended-upgr` 占用
+  `/var/lib/dpkg/lock-frontend` 导致 `apt-get install` 退出码 100；改为检测到 `fail2ban-client` 已存在即跳过安装，
+  未安装时安装失败后每 5 秒重试一次（最多约 60 秒），仍失败给出明确的 dpkg 锁/软件源排查提示。
 - **内置 fail2ban 脚本兼容本机时钟偏差**：目标机系统时间落后于 apt 仓库签发时间时，`apt-get update` 会以退出码 100
   报 `Release file ... is not valid yet`。脚本改为先正常更新/安装，失败时自动带 `Acquire::Check-Date=false`
   `Acquire::Check-Valid-Until=false` 重试，并打印系统时间（UTC）便于排查；`ensure_builtin()` 启动时会把从未被用户
   修改过的内置脚本（`updated_at == created_at`）同步为新内容，用户改过的保持原样。
-- 单测 261 项、端到端 103 项全部通过；Ubuntu 26.04 真机复验 66 项采集 50 个进度点，内置 fail2ban 脚本执行成功
+- 单测 263 项、端到端 103 项全部通过；Ubuntu 26.04 真机复验 66 项采集 50 个进度点，内置 fail2ban 脚本执行成功
   （`SR-20261222-0002`，fail2ban `active/enabled`）。
 
 ## [按操作系统安全配置规范补齐基线 2026-12-22]
