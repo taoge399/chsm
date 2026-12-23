@@ -40,6 +40,9 @@
   系统设置里的账号级扫描保留并明确标注为「账号级扫描（所选资源池全部 VPC 与安全组，仅用于资产盘点）」。
 
 ### Fixed
+- **不可达主机点击体检仍提示「正在检查主机连通性…」并重复探测**：主机状态「不可达」（`offline`）代表最近一次连通性探测已失败，现在点击体检直接复用该结论并弹出失败原因，不再弹「正在检查主机连通性…」提示、不再发探测请求；批量体检时不可达主机同样直接计入失败，仅「未知」状态（未检测）主机才在体检时触发连通性检查（单台与批量均如此）。
+  数据库迁移 v12 为 `assets` 增加 `status_detail`，连通测试/体检预检写入最近一次探测说明（失败原因或连通说明），主机状态「未知」标签由「未检测」调整。单测 322/0，端到端 103/0。
+
 - **ACCT-015（PAM 登录失败锁定）在 CTyunOS / RHEL 8+ 等使用 `pam_faillock.so` 的主机上修复失败**：原规则固定检查并写入 `pam_tally2.so`，目标机未安装该旧模块时修复中止并回滚。新增 `pam_lockout` 检查器与 `set_pam_lockout` 动作：按目标机实际安装并启用的 PAM 模块检查（优先 `pam_faillock.so`，旧版回退 `pam_tally2.so`），校验 `audit deny=5 unlock_time=180`，`pam_faillock` 额外要求 preauth/authfail/authsucc 三行与 account 段引用完整；修复时改写 faillock 参数（保留 even_deny_root 等原有选项），并同步更新 `/etc/pam.d/password-auth`（sshd 认证使用）中同模块配置，修改前备份、失败/回滚时从备份还原两个文件；模块未安装或文件中无对应配置行时明确拒绝写入。规则包重新生成，单测 318/0。
 
 - **CTyunOS 被识别为「其他」系统族导致兼容性待验证**：`os_family_of` 补入 `ctyunos` 归为 `rhel`（CTyunOS 为 RHEL 系、已通过真机验证），探测到后兼容性自动置为已验证；迁移 v11 将已有 CTyunOS 资产修正为 `os_family=rhel`、`compat=verified`。

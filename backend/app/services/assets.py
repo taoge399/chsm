@@ -112,6 +112,7 @@ def _row_to_asset(row: dict) -> dict:
         "sudo_mode": row.get("sudo_mode") or "",
         "ssh_port": row["ssh_port"],
         "status": row["status"],
+        "status_detail": row.get("status_detail") or "",
         "compat": row["compat"],
         "lifecycle": row["lifecycle"],
         "business": row["business"],
@@ -364,7 +365,7 @@ def quick_add_host(payload: dict, user: dict) -> dict:
     except OSError as exc:
         db.execute("DELETE FROM assets WHERE id=?", (asset["id"],))
         raise ApiError(E_PARAM, f"主机指纹写入失败：{exc}", 422) from exc
-    db.update("assets", "id", asset["id"], {"status": "online", "updated_at": db.utcnow()})
+    db.update("assets", "id", asset["id"], {"status": "online", "status_detail": "", "updated_at": db.utcnow()})
     audit.audit(user["username"], "asset.discovered", asset["id"], result="success",
                 detail={"ip": ip, "os": f"{info['os_name']} {info['os_version']}",
                         "family": info["os_family"], "privilege": info["privilege"]})
@@ -469,6 +470,7 @@ def reconnect_asset(asset_id: str, payload: dict, user: dict) -> dict:
         "environment": env,
         "compat": compat,
         "status": "online",
+        "status_detail": info.get("detail") or "",
     }
     if not row.get("hostname") and info.get("hostname"):
         data["hostname"] = info["hostname"]
@@ -547,7 +549,9 @@ def test_connection(asset_id: str, user: dict) -> dict:
         "assets",
         "id",
         asset_id,
-        {"status": "online" if probe.reachable else "offline", "updated_at": db.utcnow()},
+        {"status": "online" if probe.reachable else "offline",
+         "status_detail": probe.detail or "",
+         "updated_at": db.utcnow()},
     )
     from ..core import audit
 

@@ -163,7 +163,7 @@ function envAvaCls(env) { return (ENV_META[env] || {}).ava || ''; }
 function statusMeta(status) {
   if (status === 'online') return { cls: 'ok', label: '在线' };
   if (status === 'offline') return { cls: 'err', label: '不可达' };
-  return { cls: 'slate', label: '未检测' };
+  return { cls: 'slate', label: '未知' };
 }
 
 const RUN_STATUS = {
@@ -826,6 +826,13 @@ async function probeHostForCheck(assetId, opts) {
   if (o.reuseOnline !== false) {
     const a = (S.assets || []).find((x) => x.id === assetId);
     if (a && a.status === 'online') return { ok: true, reused: true, r: { reachable: true, reused: true } };
+    // 主机状态「不可达」表示最近一次连通性探测已失败：体检直接复用该结论与原因，不重复探测
+    if (a && a.status === 'offline') {
+      return {
+        ok: false, reused: true, offline: true,
+        r: { reachable: false, reused: true, detail: a.status_detail || '主机当前状态为不可达（最近一次连通性检查未通过）' },
+      };
+    }
   }
   const cached = S.connPass && S.connPass[assetId];
   if (o.useCache && cached && Date.now() - cached.at < 30000) return { ok: true, r: cached.r };
@@ -864,7 +871,7 @@ function showConnFail(rows, batch) {
     <div class="modal-body">
       <div class="banner err">${ico('xCircle')}<div><b>${multi ? `以下 ${list.length} 台主机连通性检查未通过，已取消体检：` : '连通性检查未通过，无法开始体检。'}</b></div></div>
       <div class="tbl-wrap mt12"><table class="tbl"><thead><tr><th>主机</th><th>失败原因</th></tr></thead><tbody>${items}</tbody></table></div>
-      <div class="small muted mt12">请先确认目标主机网络可达、SSH 用户名/密码正确，并在主机管理「信任主机指纹」登记指纹；连通性恢复后再进行体检。</div>
+      <div class="small muted mt12">请先确认目标主机网络可达、SSH 用户名/密码正确，并在主机管理「信任主机指纹」登记指纹；连通性恢复后再进行体检。${list.some((x) => x.pr && x.pr.offline) ? '主机状态「不可达」表示最近一次连通性检查已失败，本次体检直接复用已有结论，未重复探测；如网络或口令已恢复，请先点击行内「连通测试」更新主机状态。' : ''}</div>
       ${needCred ? `<div class="banner info mt12">${ico('cloud')}<div>该主机为天翼云云主机，尚未录入 SSH 登录凭据：主机侧体检需先点击「编辑主机」补全 SSH 用户名和密码；云侧只读检查（VPC 子网、安全组入方向）可在体检页下方「天翼云云资源只读检查」查看，不受 SSH 连通性影响。</div></div>` : ''}
     </div>
     <div class="modal-foot">
@@ -878,6 +885,12 @@ async function openCheck(assetId, opts) {
   if (!o.skipProbe) {
     const a = (S.assets || []).find((x) => x.id === assetId) || { id: assetId, hostname: assetId, management_ip: '', environment: '' };
     if (!a.environment) { showEnvMissing([a], false); return; }
+    if (a.status === 'offline') {
+      // 已校验为不可达：直接提示失败原因，不再提示「正在检查连通性」也不重复探测
+      const pr = await probeHostForCheck(assetId, {});
+      showConnFail([{ asset: a, pr }], false);
+      return;
+    }
     if (a.status !== 'online') {
       toast('正在检查主机连通性…');
       const pr = await probeHostForCheck(assetId, { useCache: true });
@@ -2177,6 +2190,11 @@ async function doCheck() {
   const bp = currentBpValue();
   const _asset = (S.assets || []).find((x) => x.id === aid) || { id: aid, hostname: aid, management_ip: '', environment: '' };
   if (!_asset.environment) { showEnvMissing([_asset], false); return; }
+  if (_asset.status === 'offline') {
+    const _pr = await probeHostForCheck(aid, {});
+    showConnFail([{ asset: _asset, pr: _pr }], false);
+    return;
+  }
   if (_asset.status !== 'online') {
     toast('正在检查主机连通性…');
     const _pr = await probeHostForCheck(aid, { useCache: true });
@@ -2216,7 +2234,12 @@ async function doBatchCheck() {
   const _envBad = envMissingRows(ids);
   if (_envBad.length) { showEnvMissing(_envBad, true); return; }
   const _assetOf = (id) => (S.assets || []).find((x) => x.id === id) || { id, hostname: id, management_ip: '' };
-  const _needProbe = ids.filter((id) => _assetOf(id).status !== 'online');
+  // 不可达为主机列表已校验的结论：直接复用，不重复探测；仅未检测（未知）主机才在体检时触发连通性检查
+  const _offlineIds = ids.filter((id) => _assetOf(id).status === 'offline');
+  const _needProbe = ids.filter((id) => {
+    const s = _assetOf(id).status;
+    return s !== 'online' && s !== 'offline';
+  });
   if (_needProbe.length) {
     toast(`正在检查 ${_needProbe.length} 台主机连通性…`);
   }
@@ -2224,7 +2247,11 @@ async function doBatchCheck() {
     asset: _assetOf(id),
     pr: await probeHostForCheck(id, { useCache: true }),
   })));
-  const bad = probes.filter((x) => !x.pr.ok);
+  const knownBad = await Promise.all(_offlineIds.map(async (id) => ({
+    asset: _assetOf(id),
+    pr: await probeHostForCheck(id, {}),
+  })));
+  const bad = knownBad.concat(probes.filter((x) => !x.pr.ok));
   if (bad.length) {
     showConnFail(bad.map((x) => ({ asset: x.asset, pr: x.pr })), true);
     try { await loadAssets(); paintCheckPicks(); } catch (_) { /* ignore */ }

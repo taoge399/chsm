@@ -401,7 +401,7 @@ def scan(asset_ids, user: dict) -> dict:
                 "distro_version": (facts.get("os_release") or {}).get("version_id") or "",
             },
         })
-        db.update("assets", "id", aid, {"status": "online", "updated_at": db.utcnow()})
+        db.update("assets", "id", aid, {"status": "online", "status_detail": "", "updated_at": db.utcnow()})
 
     total_findings = sum(len(h["findings"]) for h in hosts_out)
     by_sev = {k: 0 for k in SEV_RANK}

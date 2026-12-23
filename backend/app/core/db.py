@@ -472,6 +472,14 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
             "AND lower(os_name) LIKE '%ctyunos%'",
         ],
     ),
+    (
+        12,
+        [
+            # 记录最近一次连通性探测（成功/失败）的说明：状态为「不可达」时体检直接复用该结论与原因，
+            # 不再重新探测；仅「未检测」状态才会在体检时触发连通性检查。
+            "ALTER TABLE assets ADD COLUMN status_detail TEXT NOT NULL DEFAULT ''",
+        ],
+    ),
 ]
 
 

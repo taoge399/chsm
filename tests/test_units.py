@@ -1980,6 +1980,64 @@ finally:
     _pc.VAR_DIR, _pc.DB_PATH = _saved_ed
     shutil.rmtree(_tmp_ed, ignore_errors=True)
 
+print("== 主机连通状态缓存与失败原因（不可达时体检不重复探测） ==")
+_saved_st = (_pc.VAR_DIR, _pc.DB_PATH)
+_tmp_st = pathlib.Path(tempfile.mkdtemp(prefix="chsm-status-"))
+_orig_ge = assets_svc.get_executor
+try:
+    _pc.VAR_DIR, _pc.DB_PATH = _tmp_st, _tmp_st / "chsm.db"
+    _pdb.close()
+    _pdb.init_db()
+    _now_st = _pdb.utcnow()
+    _pdb.insert("assets", {
+        "id": "AST-ST-1", "hostname": "st-1", "management_ip": "10.9.9.9", "provider": "other",
+        "environment": "test", "os_family": "rhel", "os_name": "CTyunOS", "os_version": "4",
+        "arch": "x86_64", "access_type": "ssh", "credential_ref": "root",
+        "ssh_password": vault.encrypt("Pass#2026"), "ssh_port": 22, "status": "unknown",
+        "compat": "verified", "lifecycle": "supported", "sim_profile": "typical", "tags": [],
+        "created_at": _now_st, "updated_at": _now_st,
+    })
+    _st_admin = {"username": "admin", "display": "平台管理员", "role": "admin"}
+    _a0 = assets_svc.get_asset("AST-ST-1")
+    check("未检测主机状态为 unknown 且 status_detail 为空", _a0["status"] == "unknown" and _a0["status_detail"] == "")
+
+    class _FakeOfflineExec:
+        name = "ssh"
+        simulated = False
+
+        def probe(self, row):
+            return ssh.Probe(False, "SSH 连接超时：目标不可达或 22 端口被防火墙拦截")
+
+    assets_svc.get_executor = lambda: _FakeOfflineExec()
+    _r_fail = assets_svc.test_connection("AST-ST-1", _st_admin)
+    _a1 = assets_svc.get_asset("AST-ST-1")
+    check("连通测试失败写入不可达状态与失败原因 status_detail",
+          _r_fail["reachable"] is False and _a1["status"] == "offline"
+          and _a1["status_detail"] == "SSH 连接超时：目标不可达或 22 端口被防火墙拦截", str(_a1)[:200])
+
+    class _FakeOnlineExec:
+        name = "ssh"
+        simulated = False
+
+        def probe(self, row):
+            return ssh.Probe(True, "SSH 连通：CTyunOS 4 (x86_64)", fingerprint="SHA256:abc")
+
+    assets_svc.get_executor = lambda: _FakeOnlineExec()
+    _r_ok = assets_svc.test_connection("AST-ST-1", _st_admin)
+    _a2 = assets_svc.get_asset("AST-ST-1")
+    check("连通测试成功恢复在线并写入连通说明",
+          _r_ok["reachable"] is True and _a2["status"] == "online"
+          and "SSH 连通" in _a2["status_detail"], str(_a2)[:200])
+    _app_js = (ROOT / "frontend/assets/app.js").read_text(encoding="utf-8")
+    check("前端：不可达主机体检复用结论（不弹正在检查连通性提示），仅未知主机触发探测",
+          "a.status === 'offline'" in _app_js and "本次体检直接复用已有结论" in _app_js
+          and "_asset.status === 'offline'" in _app_js)
+finally:
+    assets_svc.get_executor = _orig_ge
+    _pdb.close()
+    _pc.VAR_DIR, _pc.DB_PATH = _saved_st
+    shutil.rmtree(_tmp_st, ignore_errors=True)
+
 print("== Python 3.11 语法兼容 ==")
 import ast  # noqa: E402
 

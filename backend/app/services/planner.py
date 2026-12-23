@@ -166,11 +166,11 @@ def precheck(order: dict, actor: str, progress=None) -> dict:
                 findings.append(item)
             _prog(message="判定规则并刷新合规基线…", percent=94, done=total_rules, total=total_rules)
             assets_svc.refresh_compliance(row["id"], pack_version, findings, scan_ref)
-            db.update("assets", "id", row["id"], {"status": "online", "updated_at": db.utcnow()})
+            db.update("assets", "id", row["id"], {"status": "online", "status_detail": probe.detail or "", "updated_at": db.utcnow()})
         elif probe.reachable:
-            db.update("assets", "id", row["id"], {"status": "online", "updated_at": db.utcnow()})
+            db.update("assets", "id", row["id"], {"status": "online", "status_detail": probe.detail or "", "updated_at": db.utcnow()})
         else:
-            db.update("assets", "id", row["id"], {"status": "offline", "updated_at": db.utcnow()})
+            db.update("assets", "id", row["id"], {"status": "offline", "status_detail": probe.detail or "", "updated_at": db.utcnow()})
 
         summary = _summarize(findings)
         hosts.append(
