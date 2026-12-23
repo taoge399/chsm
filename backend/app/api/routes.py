@@ -624,6 +624,12 @@ def appscan_scan(ctx):
     return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
 
 
+@route("POST", r"/api/v1/appscan/sync")
+def appscan_sync(ctx):
+    return {"code": 0, "message": "success", "data": appscan_svc.start_sync(ctx["user"]),
+            "request_id": ctx["rid"]}
+
+
 @route("GET", r"/api/v1/appscan/scans")
 def appscan_scans(ctx):
     auth.require(ctx["user"], "asset.read", "查看应用漏洞扫描记录")

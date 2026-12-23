@@ -4,6 +4,24 @@
 
 版本遵循 SemVer，来源为签名 tag；格式参考 Keep a Changelog。
 
+## [应用漏洞库（NVD CPE 在线同步）2026-12-23]
+
+### Added
+- **应用漏洞库同步**（`services/appvulnsync.py`）：从 NVD API 2.0 按 `rules/appvuln/app-vuln.json` 的
+  `library_products`（24 个常见对外服务：OpenSSH、nginx/OpenResty、Apache HTTP Server、Tomcat、IIS、lighttpd、
+  Caddy、Jetty、Dropbear、PHP、Jenkins、Elasticsearch、Docker Engine、Redis、Memcached、MySQL、MariaDB、
+  PostgreSQL、MongoDB、Postfix、Exim、OpenSMTPD、RabbitMQ）拉取 CVE 与 CPE 版本区间，归一化写入数据目录
+  `appvuln/app-vuln-db.json.gz`（不随软件分发）；解析 `configurations/nodes/cpeMatch` 的精确版本、左闭/右开区间，
+  跳过 Rejected 记录与含其它应用产品 AND 条件的配置，取最高 CVSS 严重级并给出上游修复版本提示；单产品/单 CPE
+  失败隔离，全部失败保留原有库不变。
+- **扫描时自动合并 NVD 库命中**：按服务指纹产品与版本匹配（支持 `10.2p1`、多段数字版本），与内置规则同 CVE 去重
+  （保留内置中文说明），每个命中项标注来源、NVD 链接、CVSS 分值、修复版本提示与「未考虑发行版回移植补丁」边界。
+- **接口与界面**：`POST /api/v1/appscan/sync`（管理员，后台同步，审计 `appscan.sync`）；`GET /api/v1/appscan/meta`
+  返回漏洞库状态与产品映射；应用漏洞页展示 NVD 库同步状态、产品标签与「同步/更新应用漏洞库」按钮（带进度轮询），
+  探测结果记录本次使用的漏洞库；未同步时在无命中横幅与规则库卡片明确提示仅覆盖内置规则。
+- **测试**：单测新增 16 项（372 → 388），端到端新增 1 项（146 → 147），静态契约新增 2 项（61 → 63），
+  合计 535 项可运行断言；用真实 NVD OpenSSH 数据验证 10.2p1 命中 34 条（严重 1 / 高危 12 / 中危 14 / 低危 7）。
+
 ## [应用漏洞扫描（公网暴露面主动探测）2026-12-23]
 
 ### Added

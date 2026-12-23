@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from ..core import audit, db
 from ..core.auth import require
 from ..core.errors import ApiError, E_NOT_FOUND, E_PARAM
-from . import appvuln, assets as assets_svc, netprobe
+from . import appvuln, appvulnsync, assets as assets_svc, netprobe
 from . import policy
 
 SEV_RANK = appvuln.SEV_RANK
@@ -90,6 +90,7 @@ def meta() -> dict:
         "default_ports": len(netprobe.DEFAULT_PORTS),
         "target_modes": [{"value": k, "label": v} for k, v in TARGET_MODES.items()],
         "limits": {"max_hosts": MAX_HOSTS, "max_ports": MAX_PORTS},
+        "library": {**appvuln.library_status(), "sync": appvulnsync.state()},
     }
 
 
@@ -125,6 +126,12 @@ def scan(asset_ids, user: dict, target_mode=None, ports=None, deep=None) -> dict
         raise ApiError(E_PARAM, "deep 必须是布尔值", 422)
     port_list = _clean_ports(ports)
     pack = appvuln.load_pack()
+    appdb = appvuln.load_library()
+    lib_meta = {
+        "available": bool(appdb),
+        "generated_at": (appdb or {}).get("generated_at") or "",
+        "record_count": sum(len(v) for v in (appdb or {}).get("records", {}).values() if isinstance(v, list)),
+    }
 
     def _scan_one(aid: str) -> dict:
         try:
@@ -163,7 +170,7 @@ def scan(asset_ids, user: dict, target_mode=None, ports=None, deep=None) -> dict
                     "open_ports": [], "findings": [], "counts": appvuln.count_severity([]),
                     "probe": {"ports_scanned": len(port_list), "states": {"open": 0, "closed": 0, "filtered": 0},
                               "duration_ms": 0}}
-        findings = appvuln.evaluate_probe(probe, pack)
+        findings = appvuln.evaluate_probe(probe, pack, appdb)
         return {
             **base, "ok": True, "error": None,
             "reachable": probe.get("reachable", False),
@@ -202,6 +209,7 @@ def scan(asset_ids, user: dict, target_mode=None, ports=None, deep=None) -> dict
             "deep": deep,
         },
         "rule_version": pack.get("version") or "",
+        "library": lib_meta,
         "summary": summary,
         "hosts": hosts,
     }
@@ -213,6 +221,15 @@ def scan(asset_ids, user: dict, target_mode=None, ports=None, deep=None) -> dict
                         "by_severity": summary["by_severity"], "ports_open": summary["ports_open"],
                         "target_mode": mode, "ports": len(port_list)})
     return payload
+
+
+def start_sync(user: dict) -> dict:
+    """后台同步应用漏洞库（NVD API 2.0）；仅管理员可用。"""
+    require(user, "system.admin", "同步应用漏洞库")
+    try:
+        return appvulnsync.start_async(user)
+    except RuntimeError as exc:
+        raise ApiError(E_PARAM, str(exc), 409)
 
 
 def list_scans(limit: int = 20) -> list[dict]:

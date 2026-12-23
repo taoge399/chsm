@@ -2452,6 +2452,152 @@ finally:
     _acfg.VAR_DIR, _acfg.DB_PATH = _saved_app_cfg
     shutil.rmtree(_tmp_app, ignore_errors=True)
 
+print("== 应用漏洞库（NVD CPE 同步、解析与匹配）==")
+import gzip as _gzip  # noqa: E402
+
+from app.services import appvulnsync as _appsync  # noqa: E402
+
+check("应用版本键：支持 OpenSSH p 后缀与多段数字",
+      appvuln.version_key("10.2p1") == ((10, 2, 0), 1)
+      and appvuln.version_key("10.2") == ((10, 2, 0), 0)
+      and appvuln.version_key("9.8p1") < appvuln.version_key("9.8.1")
+      and appvuln.version_key("1.2.3.4")[0] == (1, 2, 3, 4)
+      and appvuln.version_key("abc") is None)
+_hit = appvuln.version_in_range
+check("应用版本区间：左闭右开/精确/无界判定",
+      _hit(appvuln.version_key("10.2p1"), ["10.0", True, "10.3", False])
+      and not _hit(appvuln.version_key("10.3"), ["10.0", True, "10.3", False])
+      and _hit(appvuln.version_key("10.3"), ["10.0", True, "10.3", True])
+      and not _hit(appvuln.version_key("10.0"), ["10.0", False, "10.3", False])
+      and _hit(appvuln.version_key("10.2p1"), ["10.2p1", True, "10.2p1", True])
+      and not _hit(appvuln.version_key("10.2p2"), ["10.2p1", True, "10.2p1", True])
+      and _hit(appvuln.version_key("10.2p1"), ["", True, "10.6", False])
+      and _hit(appvuln.version_key("10.2p1"), ["", True, "", True])
+      and not _hit(appvuln.version_key("10.2p1"), ["", True, "badver", False]))
+
+
+def _nvd_cve(cid, configs, score=8.1, sev="HIGH", desc="test description", status="Analyzed"):
+    return {"cve": {
+        "id": cid, "vulnStatus": status, "published": "2026-04-02T10:00:00.000",
+        "descriptions": [{"lang": "en", "value": desc}, {"lang": "zh", "value": "中文描述"}],
+        "metrics": {"cvssMetricV31": [{"cvssData": {"baseScore": score, "baseSeverity": sev}}]},
+        "configurations": configs,
+    }}
+
+
+_nvd_samples = [
+    _nvd_cve("CVE-2099-0001", [{"nodes": [{"operator": "OR", "cpeMatch": [
+        {"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*",
+         "versionStartIncluding": "10.0", "versionEndExcluding": "10.3"}]}]}], 7.5, "HIGH"),
+    _nvd_cve("CVE-2099-0002", [{"nodes": [{"operator": "OR", "cpeMatch": [
+        {"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:9.8:p1:*:*:*:*:*:*:*"}]}]}], 9.8, "CRITICAL"),
+    _nvd_cve("CVE-2099-0003", [{"nodes": [
+        {"operator": "OR", "cpeMatch": [{"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*",
+                                         "versionEndExcluding": "10.3"}]},
+        {"operator": "OR", "cpeMatch": [{"vulnerable": True, "criteria": "cpe:2.3:a:samba:samba:*:*:*:*:*:*:*:*",
+                                         "versionEndExcluding": "4.0"}]}]}]),
+    _nvd_cve("CVE-2099-0004", [{"nodes": [{"operator": "OR", "cpeMatch": [
+        {"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*",
+         "versionEndExcluding": "10.3"}]}]}], status="Rejected"),
+    _nvd_cve("CVE-2099-0005", [{"nodes": [
+        {"operator": "OR", "cpeMatch": [{"vulnerable": True, "criteria": "cpe:2.3:o:canonical:ubuntu_linux:22.04:*:*:*:*:*:*:*"}]},
+        {"operator": "OR", "cpeMatch": [{"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*",
+                                         "versionEndExcluding": "10.4"}]}]}], 6.5, "MEDIUM"),
+    _nvd_cve("CVE-2099-0006", [{"nodes": [{"operator": "OR", "cpeMatch": [
+        {"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*"}]}]}], 5.0, "MEDIUM"),
+    _nvd_cve("CVE-2099-0007", [{"nodes": [{"operator": "OR", "cpeMatch": [
+        {"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*", "versionEndIncluding": "10.6"},
+        {"vulnerable": False, "criteria": "cpe:2.3:a:openbsd:openssh:10.0:*:*:*:*:*:*:*"}]}]}], 4.0, "MEDIUM"),
+]
+_parsed = _appsync.parse_nvd_records(_nvd_samples, ["openbsd:openssh"])
+check("NVD 解析：跳过 Rejected 与被其它应用产品 AND 约束的配置，保留平台节点",
+      "CVE-2099-0004" not in _parsed and "CVE-2099-0003" not in _parsed
+      and {"CVE-2099-0001", "CVE-2099-0002", "CVE-2099-0005", "CVE-2099-0006", "CVE-2099-0007"} <= set(_parsed),
+      sorted(_parsed))
+_sev_rank = {"critical": 4, "high": 3, "medium": 2, "low": 1}
+check("NVD 解析：CVSS 严重级/分数/英文描述/修复版本提示/published",
+      _parsed["CVE-2099-0002"]["s"] == "critical" and _parsed["CVE-2099-0002"]["c"] == 9.8
+      and _parsed["CVE-2099-0001"]["s"] == "high" and _parsed["CVE-2099-0001"]["t"] == "test description"
+      and _parsed["CVE-2099-0001"]["f"] == "10.3" and _parsed["CVE-2099-0001"]["pub"] == "2026-04-02"
+      and _parsed["CVE-2099-0002"]["f"] == "", (_parsed["CVE-2099-0001"], _parsed["CVE-2099-0002"]))
+check("NVD 解析：边界版本精确匹配与右闭区间",
+      _parsed["CVE-2099-0002"]["r"] == [["9.8p1", True, "9.8p1", True]]
+      and _parsed["CVE-2099-0007"]["r"][0][2] == "10.6" and _parsed["CVE-2099-0007"]["r"][0][3] is True)
+_nvd_db = {"records": {"openssh": list(_parsed.values())}}
+_probe_nvd = {"target": "192.168.171.136", "open_ports": [{
+    "port": 22, "proto": "tcp", "service": "ssh", "service_label": "SSH", "product": "openssh",
+    "version": "10.2p1", "product_label": "OpenSSH", "banner": "SSH-2.0-OpenSSH_10.2p1 Ubuntu-2ubuntu3.8",
+    "evidence": "SSH 横幅：SSH-2.0-OpenSSH_10.2p1", "tls": None, "http": None, "unauth": False}]}
+_hits_102 = {r["id"] for r in appvuln.match_library(_probe_nvd["open_ports"][0], _nvd_db)}
+check("NVD 应用漏洞库匹配：OpenSSH 10.2p1 命中区间与无界记录，不命中 9.8p1 精确记录",
+      _hits_102 == {"CVE-2099-0001", "CVE-2099-0005", "CVE-2099-0006", "CVE-2099-0007"}, sorted(_hits_102))
+_hits_98 = {r["id"] for r in appvuln.match_library(dict(_probe_nvd["open_ports"][0], version="9.8p1"), _nvd_db)}
+check("NVD 应用漏洞库匹配：9.8p1 命中精确记录，不命中 10.0 起区间",
+      "CVE-2099-0002" in _hits_98 and "CVE-2099-0001" not in _hits_98, sorted(_hits_98))
+_fs_nvd = appvuln.evaluate_probe(_probe_nvd, appvuln.load_pack(), _nvd_db)
+_f1 = next(f for f in _fs_nvd if f["id"] == "CVE-2099-0001")
+check("NVD 库命中生成风险项：带来源说明/NVD 链接/修复版本/证据",
+      _f1["kind"] == "appcve" and _f1["severity"] == "high" and _f1["ref"].endswith("/CVE-2099-0001")
+      and "NVD" in _f1["note"] and "回移植" in _f1["note"] and "OpenSSH 10.3" in _f1["fixed"]
+      and "10.2p1" in _f1["title"] and _f1["evidence"] and _f1["advice"],
+      _f1)
+_probe_97 = {"target": "x", "open_ports": [dict(_probe_nvd["open_ports"][0], version="9.7p1")]}
+_fs_97 = appvuln.evaluate_probe(_probe_97, appvuln.load_pack(), _nvd_db)
+_dup = [f for f in _fs_97 if f["id"] == "CVE-2024-6387"]
+check("内置规则与 NVD 库同 CVE 去重（保留内置中文说明）",
+      len(_dup) == 1 and "regreSSHion" in _dup[0]["title"], [f["title"] for f in _dup])
+
+_tmp_lib = pathlib.Path(tempfile.mkdtemp(prefix="chsm-appvuln-lib-"))
+_saved_lib_cfg = (_acfg.VAR_DIR, _acfg.DB_PATH)
+try:
+    _acfg.VAR_DIR, _acfg.DB_PATH = _tmp_lib, _tmp_lib / "chsm.db"
+    _st0 = appvuln.library_status()
+    _sync_ok = _appsync.sync(products=["openssh"], out_dir=_tmp_lib / "appvuln", fetch=lambda url: {
+        "totalResults": 2, "vulnerabilities": _nvd_samples[:2]} if "openbsd%3Aopenssh" in url or "openbsd:openssh" in url else None)
+    _st1 = appvuln.library_status()
+    check("应用漏洞库同步：按产品拉取并写入数据目录，状态可读",
+          _sync_ok["ok"] is True and _sync_ok["record_count"] >= 2
+          and _st0["available"] is False and _st1["available"] is True
+          and _st1["record_count"] == _sync_ok["record_count"] and _st1["product_count"] == 1
+          and _st1["products"][0]["product"] == "openssh" and _st1["updated_at"], (_sync_ok, _st1))
+    check("应用漏洞库同步：单产品同步成功且无 failed 项",
+          _sync_ok["failed"] == {} and not _sync_ok.get("products", {}).get("nginx"))
+    _before = appvuln.library_path().read_bytes()
+    try:
+        _appsync.sync(products=["openssh"], out_dir=_tmp_lib / "appvuln", fetch=lambda url: (_ for _ in ()).throw(RuntimeError("net down")))
+        _fail_kept = False
+    except RuntimeError as _exc:
+        _fail_kept = "保留原有" in str(_exc)
+    check("应用漏洞库同步：全部失败时保留原有库不变",
+          _fail_kept and appvuln.library_path().read_bytes() == _before)
+    _partial = _appsync.sync(products=["openssh", "nginx"], out_dir=_tmp_lib / "appvuln",
+                             fetch=lambda url: {"totalResults": 1, "vulnerabilities": _nvd_samples[1:2]}
+                             if "openbsd" in url else (_ for _ in ()).throw(RuntimeError("blocked")))
+    _st2 = appvuln.library_status()
+    check("应用漏洞库同步：部分产品失败仍写入成功产品并列出 failed",
+          _partial["ok"] is True and "nginx" in _partial["failed"] and "openssh" in _partial["products"]
+          and "nginx" not in _partial["products"] and _st2["available"] is True, _partial)
+    try:
+        _appsync.sync(products=["no-such-product"], fetch=lambda url: {})
+        _unknown_ok = False
+    except ValueError:
+        _unknown_ok = True
+    check("应用漏洞库同步：未知产品名被拒绝", _unknown_ok)
+    _appvuln_meta = appscan_svc.meta()
+    check("应用漏洞元数据包含漏洞库状态/产品映射与同步状态",
+          _appvuln_meta["library"]["available"] is True and _appvuln_meta["library"]["record_count"] >= 1
+          and "running" in _appvuln_meta["library"]["sync"]
+          and _appvuln_meta["library_product_count"] == len(_appvuln_meta["library_products"]) >= 20
+          and any(p["product"] == "openssh" and p["cpes"] == ["openbsd:openssh"] for p in _appvuln_meta["library_products"]))
+    # 损坏库：状态报错、匹配按无库处理
+    appvuln.library_path().write_bytes(b"not a gzip file")
+    check("应用漏洞库损坏时状态给出错误且扫描不中断",
+          appvuln.load_library() is None and appvuln.library_status()["available"] is False
+          and bool(appvuln.library_status()["error"]))
+finally:
+    _acfg.VAR_DIR, _acfg.DB_PATH = _saved_lib_cfg
+    shutil.rmtree(_tmp_lib, ignore_errors=True)
+
 print("== Python 3.11 语法兼容 ==")
 import ast  # noqa: E402
 

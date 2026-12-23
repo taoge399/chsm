@@ -132,8 +132,9 @@ check("公共白名单内的路由都已注册",
 check("全部路由 handler 可调用", all(callable(fn) for _, _, fn in ROUTES))
 check("未注册路径不匹配任何路由", http_mod.match("GET", "/api/v1/definitely-not-a-route")[0] is None)
 app_routes = {(m, p.pattern) for m, p, _ in ROUTES if "/appscan/" in p.pattern}
-check("应用漏洞扫描 4 条路由已注册（meta / scan / scans / scans/{id}）",
+check("应用漏洞扫描 5 条路由已注册（meta / scan / sync / scans / scans/{id}）",
       app_routes == {("GET", r"^/api/v1/appscan/meta$"), ("POST", r"^/api/v1/appscan/scan$"),
+                     ("POST", r"^/api/v1/appscan/sync$"),
                      ("GET", r"^/api/v1/appscan/scans$"), ("GET", r"^/api/v1/appscan/scans/(?P<scan_id>[^/]+)$")},
       sorted(app_routes))
 
@@ -233,6 +234,19 @@ check("应用漏洞高危端口与未授权规则编号唯一",
 check("规则包加载器可读取且产品清单一致",
       _appvuln.pack_info()["rule_count"] == 6
       and set(_appvuln.pack_info()["products"]) == {"openssh", "apache", "nginx"})
+lib_products = app_pack_raw.get("library_products") or []
+_cpe_re = re.compile(r"^[a-z0-9_.-]+:[a-z0-9_.-]+$")
+_lib_bad = [p.get("product") for p in lib_products
+            if not p.get("product") or not p.get("label") or not isinstance(p.get("cpes"), list)
+            or not p["cpes"] or any(not _cpe_re.match(str(c)) for c in p["cpes"])]
+check("应用漏洞库产品映射合法（product 唯一、CPE 为 vendor:product，覆盖常见对外服务）",
+      len(lib_products) >= 20 and len({p["product"] for p in lib_products}) == len(lib_products)
+      and not _lib_bad and {"openssh", "nginx", "apache", "tomcat", "redis", "mysql", "php"} <= {p["product"] for p in lib_products},
+      _lib_bad[:5])
+from app.services import appvulnsync as _appsync  # noqa: E402
+check("应用漏洞同步模块可导入且对外暴露 sync/state/start_async",
+      all(callable(getattr(_appsync, n, None)) for n in ("sync", "state", "start_async", "parse_nvd_records"))
+      and _appsync.FORMAT == "chsm-appvulndb")
 
 # ---------------------------------------------------------------- 4. 构建脚本可复现
 

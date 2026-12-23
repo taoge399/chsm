@@ -1,9 +1,13 @@
 """应用漏洞规则：服务指纹版本匹配 + 暴露面/未授权/配置弱项判定。
 
 规则包 `rules/appvuln/app-vuln.json` 数据外置，可随规则包更新：
-- rules：产品 + 版本区间（gte/lt）匹配已知 CVE；
+- rules：产品 + 版本区间（gte/lt）匹配已知 CVE（内置高置信规则）；
 - risky_ports：已知不应暴露到非受信网络的端口；
-- unauth_rules：可匿名读取的关键服务（Redis / Memcached / Docker API / Elasticsearch）。
+- unauth_rules：可匿名读取的关键服务（Redis / Memcached / Docker API / Elasticsearch）；
+- library_products：产品与 NVD CPE 的映射，供在线同步完整应用漏洞库使用。
+
+应用漏洞库由 appvulnsync 从 NVD API 2.0 拉取并归一化到数据目录（appvuln/app-vuln-db.json.gz），
+按 CPE 版本区间匹配；未同步时仅使用内置规则。
 
 所有命中项都是「疑似」：版本来自服务横幅或响应头，可能被隐藏、伪造或回移植补丁；
 不包含登录后验证与漏洞利用验证。
@@ -11,6 +15,7 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import pathlib
 import re
@@ -23,8 +28,9 @@ SEV_LABEL = {"critical": "严重", "high": "高危", "medium": "中危", "low": 
 
 _PACK_FILE = config.RULES_DIR / "appvuln" / "app-vuln.json"
 _CACHE: dict = {"mtime": None, "data": None}
+_LIB_CACHE: dict = {"key": None, "data": None, "error": ""}
 
-_VER_RE = re.compile(r"^(\d+(?:\.\d+)*)(?:p(\d+))?")
+_VER_RE = re.compile(r"^(\d+(?:\.\d+)*)(?:p(\d+))?", re.I)
 
 
 def load_pack() -> dict:
@@ -49,6 +55,7 @@ def load_pack() -> dict:
 
 def pack_info() -> dict:
     pack = load_pack()
+    lib_products = pack.get("library_products") or []
     return {
         "version": pack.get("version") or "",
         "updated_at": pack.get("updated_at") or "",
@@ -56,6 +63,12 @@ def pack_info() -> dict:
         "rule_count": len(pack.get("rules") or []),
         "risky_port_count": len(pack.get("risky_ports") or []),
         "unauth_count": len(pack.get("unauth_rules") or []),
+        "library_product_count": len(lib_products),
+        "library_products": [
+            {"product": p.get("product"), "label": p.get("label") or p.get("product"),
+             "cpes": list(p.get("cpes") or [])}
+            for p in lib_products if isinstance(p, dict) and p.get("product")
+        ],
         "products": sorted({r.get("product") for r in pack.get("rules") or [] if r.get("product")}),
         "rules": [
             {"id": r.get("id"), "product": r.get("product"), "product_label": r.get("product_label"),
@@ -115,6 +128,132 @@ def match_rules(port: dict, pack: dict) -> list[dict]:
     return out
 
 
+# ---------------------------------------------------------------- 应用漏洞库（NVD CPE）
+
+def version_key(text: str) -> tuple[tuple[int, ...], int] | None:
+    """把版本串解析为可比较键：((数字段...), p 级别)。
+
+    与 parse_product_version 相比支持任意数字段数（如 1.2.3.4）与 `p` 后缀（OpenSSH 的 9.8p1）。
+    """
+    s = str(text or "").strip()
+    if not s:
+        return None
+    m = _VER_RE.match(s)
+    if not m:
+        return None
+    nums = [int(x) for x in m.group(1).split(".")]
+    while len(nums) < 3:
+        nums.append(0)
+    return tuple(nums), int(m.group(2) or 0)
+
+
+def version_in_range(key, rng) -> bool:
+    """判断版本键是否落在区间 [lo, lo_inc, hi, hi_inc] 内（空串表示该侧无界）。"""
+    if not isinstance(rng, (list, tuple)) or len(rng) != 4:
+        return False
+    lo, lo_inc, hi, hi_inc = rng
+    if lo:
+        lk = version_key(lo)
+        if lk is None:
+            return False
+        if key < lk or (key == lk and not lo_inc):
+            return False
+    if hi:
+        hk = version_key(hi)
+        if hk is None:
+            return False
+        if key > hk or (key == hk and not hi_inc):
+            return False
+    return True
+
+
+def library_path() -> pathlib.Path:
+    """应用漏洞库文件路径（位于数据目录，不随软件分发）。"""
+    return pathlib.Path(config.VAR_DIR) / "appvuln" / "app-vuln-db.json.gz"
+
+
+def load_library() -> dict | None:
+    """读取应用漏洞库（带 mtime 缓存）；不存在或损坏时返回 None。"""
+    p = library_path()
+    try:
+        st = p.stat()
+    except OSError:
+        _LIB_CACHE.update({"key": None, "data": None, "error": ""})
+        return None
+    key = (str(p), st.st_mtime_ns, st.st_size)
+    if _LIB_CACHE["key"] == key:
+        return _LIB_CACHE["data"]
+    try:
+        with gzip.open(p, "rt", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict) or not isinstance(data.get("records"), dict):
+            raise ValueError("records 字段缺失或格式错误")
+    except Exception as exc:  # noqa: BLE001 - 损坏库按不可用处理，不中断扫描
+        _LIB_CACHE.update({"key": key, "data": None, "error": f"{type(exc).__name__}: {exc}"[:200]})
+        return None
+    _LIB_CACHE.update({"key": key, "data": data, "error": ""})
+    return data
+
+
+def library_status() -> dict:
+    """应用漏洞库状态（供接口/页面展示）。"""
+    p = library_path()
+    info = {
+        "available": False, "exists": p.is_file(), "generated_at": "", "updated_at": "",
+        "product_count": 0, "record_count": 0, "products": [], "size_bytes": 0, "error": "",
+        "source": "NVD API 2.0",
+    }
+    if not p.is_file():
+        return info
+    try:
+        info["size_bytes"] = p.stat().st_size
+    except OSError:
+        pass
+    data = load_library()
+    if data is None:
+        info["error"] = _LIB_CACHE.get("error") or "应用漏洞库读取失败"
+        return info
+    recs = data.get("records") or {}
+    counts = {prod: len(v) for prod, v in recs.items() if isinstance(v, list)}
+    prod_meta = data.get("products") if isinstance(data.get("products"), dict) else {}
+    info.update({
+        "available": True,
+        "generated_at": data.get("generated_at") or "",
+        "updated_at": data.get("generated_at") or "",
+        "product_count": len(counts),
+        "record_count": sum(counts.values()),
+        "products": [
+            {"product": prod, "label": (prod_meta.get(prod) or {}).get("label") or prod, "count": n}
+            for prod, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        ],
+    })
+    return info
+
+
+def match_library(port: dict, db: dict | None) -> list[dict]:
+    """按端口服务指纹在产品索引中匹配 NVD 应用漏洞库记录。"""
+    if not db:
+        return []
+    product = (port.get("product") or "").strip().lower()
+    version = (port.get("version") or "").strip()
+    if not product or not version:
+        return []
+    key = version_key(version)
+    if key is None:
+        return []
+    recs = (db.get("records") or {}).get(product)
+    if not isinstance(recs, list):
+        return []
+    out = []
+    for rec in recs:
+        if not isinstance(rec, dict):
+            continue
+        if any(version_in_range(key, rng) for rng in (rec.get("r") or [])):
+            out.append(rec)
+    out.sort(key=lambda r: (-SEV_RANK.get(r.get("s") or "medium", 0), r.get("id") or ""))
+    return out
+
+
 def _sev(value: str) -> str:
     return value if value in SEV_RANK else "medium"
 
@@ -152,8 +291,8 @@ def _component(port: dict, target: str) -> str:
     return f"{label}{ver} @ {target}:{port.get('port')}/{port.get('proto') or 'tcp'}"
 
 
-def evaluate_port(port: dict, pack: dict, target: str) -> list[dict]:
-    """对单个已识别端口给出风险项。"""
+def evaluate_port(port: dict, pack: dict, target: str, appdb: dict | None = None) -> list[dict]:
+    """对单个已识别端口给出风险项。appdb 为应用漏洞库（NVD CPE），为空时仅用内置规则。"""
     findings: list[dict] = []
     pno = port.get("port")
     comp = _component(port, target)
@@ -189,12 +328,16 @@ def evaluate_port(port: dict, pack: dict, target: str) -> list[dict]:
                 evidence=port.get("evidence") or "",
             ))
 
-    # 3) 版本漏洞
+    # 3) 版本漏洞（内置高置信规则 + 应用漏洞库 NVD CPE 版本区间）
+    builtin_ids: set[str] = set()
+    label = port.get("product_label") or svc
+    ver = port.get("version") or ""
     for rule in match_rules(port, pack):
-        label = rule.get("product_label") or port.get("product_label") or svc
-        ver = port.get("version") or ""
+        rid = rule.get("id") or ""
+        if rid:
+            builtin_ids.add(rid)
         findings.append(_finding(
-            "appcve", rule.get("id") or "", rule.get("title") or "", rule.get("severity") or "medium",
+            "appcve", rid, rule.get("title") or "", rule.get("severity") or "medium",
             port=port, component=comp,
             fixed=rule.get("fixed") or "",
             advice=rule.get("advice") or "",
@@ -202,6 +345,29 @@ def evaluate_port(port: dict, pack: dict, target: str) -> list[dict]:
             note=rule.get("note") or "",
             ref=rule.get("ref") or "",
             evidence=f"服务指纹识别为 {label} {ver}，落入该漏洞受影响的版本范围（版本来自服务横幅/响应头）",
+        ))
+    for rec in match_library(port, appdb):
+        cid = rec.get("id") or ""
+        if not cid or cid in builtin_ids:
+            continue
+        builtin_ids.add(cid)
+        score = rec.get("c") if isinstance(rec.get("c"), (int, float)) else 0
+        pub = rec.get("pub") or ""
+        fixed = rec.get("f") or ""
+        advise = (f"优先升级 {label} 到 {fixed} 或更高版本并重启服务；发行版环境请以发行版最新安全更新为准。"
+                  if fixed else f"关注 {label} 的上游修复版本与厂商安全公告，按发行版最新安全更新升级并重启服务。")
+        findings.append(_finding(
+            "appcve", cid, f"{label} {ver} 疑似受 {cid} 影响：{rec.get('t') or ''}".strip(),
+            rec.get("s") or "medium", port=port, component=comp,
+            fixed=fixed and f"{label} {fixed} 及以上（上游版本）",
+            advice=advise,
+            confidence="中",
+            note=("来源：NVD 应用漏洞库（CPE 版本区间匹配，上游版本）；未考虑发行版回移植补丁，"
+                  "Ubuntu/RHEL 等发行版可能已回移植修复，需结合系统漏洞扫描与发行版公告复核。"),
+            ref=f"https://nvd.nist.gov/vuln/detail/{cid}",
+            evidence=(f"服务指纹识别为 {label} {ver}，落入 NVD CPE 受影响版本区间"
+                      + (f"（CVSS {score}）" if score else "")
+                      + (f"，发布于 {pub}" if pub else "")),
         ))
 
     # 4) TLS 配置弱项
@@ -277,12 +443,12 @@ def evaluate_port(port: dict, pack: dict, target: str) -> list[dict]:
     return uniq
 
 
-def evaluate_probe(probe: dict, pack: dict) -> list[dict]:
+def evaluate_probe(probe: dict, pack: dict, appdb: dict | None = None) -> list[dict]:
     """汇总一台主机的探测结果，返回风险项（按严重级、类型、编号排序）。"""
     target = probe.get("target") or ""
     findings: list[dict] = []
     for port in probe.get("open_ports") or []:
-        findings.extend(evaluate_port(port, pack, target))
+        findings.extend(evaluate_port(port, pack, target, appdb))
     findings.sort(key=lambda f: (-SEV_RANK.get(f.get("severity"), 0), f.get("kind") or "", f.get("id") or "",
                                  f.get("port") or 0))
     return findings

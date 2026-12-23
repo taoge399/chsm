@@ -1,7 +1,7 @@
 {
-  "version": "2026.12.1",
+  "version": "2026.12.23",
   "updated_at": "2026-12-23",
-  "notes": "应用漏洞扫描规则包：面向经网络可达的对外服务端口，基于服务指纹（产品 + 版本）匹配公开版本边界明确的已知漏洞，并给出高危端口暴露、未授权访问与 TLS/HTTP 配置弱项判定。版本来自服务横幅或响应头，可能被修改、隐藏或回移植补丁，命中项属于「疑似」，需结合厂商公告与人工复核；不执行登录后验证与漏洞利用验证。",
+  "notes": "应用漏洞扫描规则包：面向经网络可达的对外服务端口，基于服务指纹（产品 + 版本）匹配公开版本边界明确的已知漏洞，并给出高危端口暴露、未授权访问与 TLS/HTTP 配置弱项判定；可从 NVD API 2.0 同步完整应用漏洞库（library_products 定义产品与 CPE 映射，库文件存于数据目录，不随软件分发）。版本来自服务横幅或响应头，可能被修改、隐藏或回移植补丁，命中项属于「疑似」，需结合厂商公告与人工复核；不执行登录后验证与漏洞利用验证。",
   "rules": [
     {
       "id": "CVE-2024-6387",
@@ -319,6 +319,180 @@
       "severity": "high",
       "title": "Elasticsearch 未认证可访问（可读取集群与版本信息）",
       "advice": "启用 xpack.security 或前置鉴权网关，禁止对公网开放 9200，并检查索引数据是否可被匿名读取。"
+    }
+  ],
+  "library_products": [
+    {
+      "product": "openssh",
+      "label": "OpenSSH",
+      "cpes": [
+        "openbsd:openssh"
+      ]
+    },
+    {
+      "product": "nginx",
+      "label": "nginx",
+      "cpes": [
+        "f5:nginx",
+        "nginx:nginx"
+      ]
+    },
+    {
+      "product": "openresty",
+      "label": "OpenResty",
+      "cpes": [
+        "openresty:openresty"
+      ]
+    },
+    {
+      "product": "apache",
+      "label": "Apache HTTP Server",
+      "cpes": [
+        "apache:http_server"
+      ]
+    },
+    {
+      "product": "tomcat",
+      "label": "Apache Tomcat",
+      "cpes": [
+        "apache:tomcat"
+      ]
+    },
+    {
+      "product": "iis",
+      "label": "Microsoft IIS",
+      "cpes": [
+        "microsoft:internet_information_services",
+        "microsoft:internet_information_server"
+      ]
+    },
+    {
+      "product": "lighttpd",
+      "label": "lighttpd",
+      "cpes": [
+        "lighttpd:lighttpd"
+      ]
+    },
+    {
+      "product": "caddy",
+      "label": "Caddy",
+      "cpes": [
+        "caddyserver:caddy"
+      ]
+    },
+    {
+      "product": "jetty",
+      "label": "Jetty",
+      "cpes": [
+        "eclipse:jetty"
+      ]
+    },
+    {
+      "product": "dropbear",
+      "label": "Dropbear",
+      "cpes": [
+        "dropbear_ssh_project:dropbear_ssh"
+      ]
+    },
+    {
+      "product": "php",
+      "label": "PHP",
+      "cpes": [
+        "php:php"
+      ]
+    },
+    {
+      "product": "jenkins",
+      "label": "Jenkins",
+      "cpes": [
+        "jenkins:jenkins"
+      ]
+    },
+    {
+      "product": "elasticsearch",
+      "label": "Elasticsearch",
+      "cpes": [
+        "elastic:elasticsearch"
+      ]
+    },
+    {
+      "product": "docker",
+      "label": "Docker Engine",
+      "cpes": [
+        "docker:docker"
+      ]
+    },
+    {
+      "product": "redis",
+      "label": "Redis",
+      "cpes": [
+        "redis:redis"
+      ]
+    },
+    {
+      "product": "memcached",
+      "label": "Memcached",
+      "cpes": [
+        "memcached:memcached"
+      ]
+    },
+    {
+      "product": "mysql",
+      "label": "MySQL",
+      "cpes": [
+        "oracle:mysql",
+        "mysql:mysql"
+      ]
+    },
+    {
+      "product": "mariadb",
+      "label": "MariaDB",
+      "cpes": [
+        "mariadb:mariadb"
+      ]
+    },
+    {
+      "product": "postgresql",
+      "label": "PostgreSQL",
+      "cpes": [
+        "postgresql:postgresql"
+      ]
+    },
+    {
+      "product": "mongodb",
+      "label": "MongoDB",
+      "cpes": [
+        "mongodb:mongodb"
+      ]
+    },
+    {
+      "product": "postfix",
+      "label": "Postfix",
+      "cpes": [
+        "postfix:postfix"
+      ]
+    },
+    {
+      "product": "exim",
+      "label": "Exim",
+      "cpes": [
+        "exim:exim"
+      ]
+    },
+    {
+      "product": "opensmtpd",
+      "label": "OpenSMTPD",
+      "cpes": [
+        "openbsd:opensmtpd"
+      ]
+    },
+    {
+      "product": "rabbitmq",
+      "label": "RabbitMQ",
+      "cpes": [
+        "vmware:rabbitmq",
+        "broadcom:rabbitmq_server"
+      ]
     }
   ]
 }

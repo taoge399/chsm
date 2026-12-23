@@ -692,14 +692,21 @@ def main() -> int:
         try:
             st, res = admin.call("GET", "/api/v1/appscan/meta")
             _am = res.get("data") or {}
+            _amlib = _am.get("library") or {}
             check("应用漏洞规则元数据可读（纯标准库引擎，不依赖 nmap）",
                   st == 200 and (_am.get("engine") or {}).get("name") == "python-stdlib-probe"
                   and _am.get("rule_count") == 6 and _am.get("risky_port_count") == 29
                   and _am.get("default_ports", 0) >= 100, (st, _am.get("engine"), _am.get("rule_count")))
+            check("应用漏洞元数据包含 NVD 漏洞库状态与产品映射",
+                  _am.get("library_product_count", 0) >= 20
+                  and isinstance(_amlib.get("sync"), dict) and "available" in _amlib
+                  and "record_count" in _amlib,
+                  (_am.get("library_product_count"), list(_amlib.keys())))
             st_unauth = anon2.call("GET", "/api/v1/appscan/meta")[0]
             st_post_unauth = anon2.call("POST", "/api/v1/appscan/scan", {"asset_ids": [aid]})[0]
-            check("未登录不可访问应用漏洞接口 401", st_unauth == 401 and st_post_unauth == 401,
-                  (st_unauth, st_post_unauth))
+            st_sync_unauth = anon2.call("POST", "/api/v1/appscan/sync", {})[0]
+            check("未登录不可访问应用漏洞接口 401", st_unauth == 401 and st_post_unauth == 401
+                  and st_sync_unauth == 401, (st_unauth, st_post_unauth, st_sync_unauth))
             st, res = admin.call("POST", "/api/v1/assets", {
                 "hostname": "app-scan-local", "management_ip": "127.0.0.1", "business_ip": "127.0.0.1",
                 "os_name": "Ubuntu", "os_version": "22.04", "environment": "test", "os_family": "debian"})
@@ -723,7 +730,9 @@ def main() -> int:
                   all(f.get("advice") and f.get("evidence") and f.get("severity") in ("critical", "high", "medium", "low")
                       for f in _ah.get("findings") or [])
                   and (_ascan.get("summary") or {}).get("ports_open") == 1
-                  and (_ascan.get("summary") or {}).get("findings", 0) >= 2, _ascan.get("summary"))
+                  and (_ascan.get("summary") or {}).get("findings", 0) >= 2
+                  and isinstance(_ascan.get("library"), dict) and "available" in _ascan["library"],
+                  _ascan.get("summary"))
             st, res = admin.call("GET", f"/api/v1/appscan/scans/{_ascan.get('id')}")
             check("应用扫描结果可按编号取回", st == 200 and (res.get("data") or {}).get("id") == _ascan.get("id"))
             st, res = admin.call("GET", "/api/v1/appscan/scans?limit=5")
