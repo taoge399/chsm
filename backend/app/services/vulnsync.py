@@ -55,6 +55,7 @@ UBUNTU_SERIES = [("focal", "20.04"), ("jammy", "22.04"), ("noble", "24.04"), ("r
 DISTRO_LABEL = {
     "debian": "Debian", "ubuntu": "Ubuntu", "alpine": "Alpine", "rocky": "Rocky Linux",
     "almalinux": "AlmaLinux", "rhel": "RHEL/CentOS", "openeuler": "openEuler", "opensuse": "openSUSE",
+    "ctyunos": "CTyunOS",
 }
 DISTRO_PKG_SYSTEM = {
     "debian": "dpkg", "ubuntu": "dpkg", "alpine": "apk",

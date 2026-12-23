@@ -943,6 +943,174 @@ def parse_scan_packages(output: str) -> tuple[str, dict[str, str], dict[str, lis
     return system, packages, sources
 
 
+_DNF_SEV_MAP = {"critical": "critical", "important": "high", "moderate": "medium", "low": "low"}
+_ADV_FIELD_RE = re.compile(
+    r"^\s*(Update ID|Type|Updated|Issued|CVEs|Description|Severity|Rights|Title)\s*:\s?(.*)$")
+_ADV_CONT_RE = re.compile(r"^\s*:\s?(.*)$")
+_CVE_RE = re.compile(r"CVE-\d{4}-\d+", re.I)
+
+
+def _adv_is_sep(line: str) -> bool:
+    s = (line or "").strip()
+    return len(s) >= 8 and set(s) == {"="}
+
+
+def _collapse_ws(text: str) -> str:
+    return re.sub(r"\s+", " ", text or "").strip()
+
+
+def _split_nevra(nevra: str) -> tuple[str, str] | None:
+    """拆分 RPM 的 `name-[epoch:]version-release.arch`，返回 (包名, [epoch:]version-release)。"""
+    s = (nevra or "").strip()
+    if not s or "." not in s:
+        return None
+    base, _arch = s.rsplit(".", 1)
+    parts = base.rsplit("-", 2)
+    if len(parts) != 3 or not all(parts):
+        return None
+    return parts[0], f"{parts[1]}-{parts[2]}"
+
+
+def parse_dnf_advisory_list(output: str, packages: dict[str, str]) -> dict[str, list[dict]]:
+    """解析 `dnf -q updateinfo list --security --available` 输出。
+
+    行形如 `CTyunOS-SA-2026-30649 Moderate/Sec.  bzip2-1.0.8-7.ctl3.x86_64`（严重级列可能缺省）。
+    只保留本机已安装、且候选版本高于已安装版本的包；`updateinfo list` 不打印 epoch，
+    候选版本缺 epoch 时沿用已安装版本的 epoch（如 bind-libs 的 32:），否则 rpm 版本比较会失真。
+    返回 {通告号: [{"package", "version"}]}。
+    """
+    out: dict[str, list[dict]] = {}
+    for raw in (output or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("Last metadata", "Updating", "Available Upgrades")):
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        adv_id = parts[0]
+        if not re.match(r"^[A-Za-z][A-Za-z0-9_.:-]*\d", adv_id):
+            continue
+        split = _split_nevra(parts[-1])
+        if not split:
+            continue
+        name, cand = split
+        installed = packages.get(name)
+        if not installed:
+            continue
+        if ":" not in cand and ":" in installed:
+            cand = installed.split(":", 1)[0] + ":" + cand
+        if vulnver.compare_version("rpm", cand, installed) <= 0:
+            continue
+        rows = out.setdefault(adv_id, [])
+        if not any(r["package"] == name and r["version"] == cand for r in rows):
+            rows.append({"package": name, "version": cand})
+    return out
+
+
+def parse_dnf_advisory_info(output: str) -> dict[str, dict]:
+    """解析 `dnf -q updateinfo info --security --available` 输出为 {通告号: {...}}。
+
+    每个通告块由分隔线、标题、Update ID / Type / Updated / CVEs / Description / Severity 组成，
+    续行以 `:` 开头；多行 CVE 与描述合并，严重级映射为 critical / high / medium / low。
+    """
+    lines = (output or "").splitlines()
+    out: dict[str, dict] = {}
+    cur: dict | None = None
+    last_field = ""
+    pending_title = ""
+    cve_parts: list[str] = []
+    desc_parts: list[str] = []
+
+    def _flush() -> None:
+        nonlocal cur, cve_parts, desc_parts
+        if cur is None:
+            return
+        cves: list[str] = []
+        for c in _CVE_RE.findall(" ".join(cve_parts)):
+            c = c.upper()
+            if c not in cves:
+                cves.append(c)
+        cur["cves"] = cves
+        cur["description"] = _collapse_ws(" ".join(desc_parts))[:400]
+        cur["severity"] = _DNF_SEV_MAP.get((cur.get("severity") or "").strip().lower(), "medium")
+        if not cur.get("title"):
+            cur["title"] = cur["description"][:80]
+        out[cur["id"]] = cur
+        cur = None
+        cve_parts = []
+        desc_parts = []
+
+    for idx, raw in enumerate(lines):
+        line = raw.rstrip()
+        stripped = line.strip()
+        if not stripped or _adv_is_sep(line):
+            continue
+        m = _ADV_FIELD_RE.match(line)
+        if m:
+            key, val = m.group(1), m.group(2).strip()
+            if key == "Update ID":
+                _flush()
+                cur = {"id": val, "title": pending_title, "severity": "", "cves": [], "description": ""}
+                last_field = "Update ID"
+                cve_parts = []
+                desc_parts = []
+                pending_title = ""
+            elif cur is None:
+                continue
+            elif key == "CVEs":
+                cve_parts = [val] if val else []
+                last_field = "CVEs"
+            elif key == "Description":
+                desc_parts = [val] if val else []
+                last_field = "Description"
+            elif key == "Severity":
+                cur["severity"] = val
+                last_field = "Severity"
+            elif key == "Title":
+                cur["title"] = val or cur.get("title") or ""
+                last_field = "Title"
+            else:
+                last_field = key
+            continue
+        mc = _ADV_CONT_RE.match(line)
+        if mc and cur is not None:
+            val = mc.group(1).strip()
+            if last_field == "CVEs":
+                if val:
+                    cve_parts.append(val)
+            elif last_field == "Description":
+                desc_parts.append(val)
+            continue
+        # 分隔线之间的纯文本行是通告标题（位于 Update ID 之前）
+        prev_sep = idx > 0 and _adv_is_sep(lines[idx - 1])
+        next_sep = idx + 1 < len(lines) and _adv_is_sep(lines[idx + 1])
+        if prev_sep and next_sep:
+            pending_title = stripped
+    _flush()
+    return out
+
+
+def parse_dnf_advisories(list_output: str, info_output: str, packages: dict[str, str]) -> list[dict]:
+    """合并 `dnf updateinfo list` 与 `info` 输出：仅保留有适用安装包的通告，按严重级降序返回。"""
+    rows_by_adv = parse_dnf_advisory_list(list_output, packages)
+    infos = parse_dnf_advisory_info(info_output)
+    rank = {"critical": 4, "high": 3, "medium": 2, "low": 1}
+    out: list[dict] = []
+    for adv_id, rows in rows_by_adv.items():
+        meta = infos.get(adv_id) or {}
+        title = (meta.get("title") or "").strip() or (meta.get("description") or "")[:80] or adv_id
+        out.append({
+            "id": adv_id,
+            "title": title,
+            "description": (meta.get("description") or "").strip(),
+            "severity": meta.get("severity") or "medium",
+            "cves": meta.get("cves") or [],
+            "packages": rows,
+        })
+    out.sort(key=lambda a: (-rank.get(a["severity"], 0), a["id"]))
+    return out
+
+
 # ------------------------------------------------------------------ 执行器
 
 class SSHExecutor(Executor):
@@ -1350,8 +1518,59 @@ class SSHExecutor(Executor):
                     "elif command -v netstat >/dev/null 2>&1; then netstat -lntu 2>/dev/null; fi")
         code, out, _ = self._run(asset, ["sh", "-c", port_cmd], timeout=20)
         ports = parse_listening_ports(out) if code == 0 else []
-        return {"packages": packages, "pkg_source": sources, "pkg_system": system or "rpm",
-                "os_release": os_release, "kernel": kernel, "ports": ports}
+        facts = {"packages": packages, "pkg_source": sources, "pkg_system": system or "rpm",
+                 "os_release": os_release, "kernel": kernel, "ports": ports}
+        # 同步库未收录的 RPM 发行版（如 CTyunOS、麒麟）：改读目标机仓库自带的安全通告元数据
+        mapped, _rel, _sys = vulnver.host_target(
+            (os_release or {}).get("id") or "", (os_release or {}).get("version_id") or "",
+            (os_release or {}).get("version") or "")
+        if (system or "rpm") == "rpm" and not mapped:
+            facts.update(self._collect_native_advisories(asset, packages))
+        return facts
+
+    def _collect_native_advisories(self, asset: dict, packages: dict[str, str]) -> dict:
+        """只读读取目标机仓库安全通告（dnf updateinfo），用于同步库未收录的 RPM 发行版。
+
+        返回 native_advisory_ok / native_advisory_source / native_advisory_error / native_advisories。
+        目标机没有 dnf、仓库不提供 updateinfo 或联网失败时 ok=False 并带原因，由调用方降级说明。
+        """
+        # 单行脚本：远端命令参数校验不允许含换行，用 ; 连接各步
+        script = (
+            "if ! command -v dnf >/dev/null 2>&1; then echo '@@NODNF'; exit 0; fi; "
+            "LC_ALL=C dnf -q updateinfo list --security --available; echo \"@@LIST_RC=$?\"; "
+            "echo '@@INFO_MARK'; "
+            "LC_ALL=C dnf -q updateinfo info --security --available; echo \"@@INFO_RC=$?\""
+        )
+        code, out, err = self._run(asset, ["sh", "-c", script], timeout=120)
+        base = {"native_advisory_source": "dnf updateinfo"}
+        if "@@NODNF" in out:
+            return {**base, "native_advisory_ok": False,
+                    "native_advisory_error": "目标机未安装 dnf", "native_advisories": []}
+        list_part, info_part = "", ""
+        list_rc = info_rc = None
+        section = "list"
+        for raw in out.splitlines():
+            line = raw.strip()
+            m = re.match(r"^@@(LIST|INFO)_RC=(\d+)$", line)
+            if m:
+                if m.group(1) == "LIST":
+                    list_rc = int(m.group(2))
+                else:
+                    info_rc = int(m.group(2))
+                continue
+            if line == "@@INFO_MARK":
+                section = "info"
+                continue
+            if section == "list":
+                list_part += raw + "\n"
+            else:
+                info_part += raw + "\n"
+        if code != 0 or list_rc != 0 or info_rc != 0:
+            reason = _collapse_ws(err)[:160] or f"dnf updateinfo 返回码 list={list_rc} info={info_rc}"
+            return {**base, "native_advisory_ok": False,
+                    "native_advisory_error": f"读取仓库安全通告失败：{reason}", "native_advisories": []}
+        return {**base, "native_advisory_ok": True, "native_advisory_error": "",
+                "native_advisories": parse_dnf_advisories(list_part, info_part, packages)}
 
     # ---------- 读状态 ----------
 

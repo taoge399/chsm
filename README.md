@@ -40,7 +40,9 @@ python run.py                     # http://127.0.0.1:8788
    同步生成紧凑库 `var/vuln/vuln-db.jsonl.gz`（全量约 23.8 MB，覆盖 8 个发行版 65 万条「发行版 × 发布版本 × 包」
    记录）。扫描时只读采集主机 `/etc/os-release`、已安装软件包（dpkg/rpm/apk 及 dpkg 源包名）、内核与监听端口，
    按**本发行版官方安全通告给出的修复版本**做精确版本比较（已装版本 < 修复版本才命中），规避上游版本区间导致的
-   回移植误报；未收录的发行版（麒麟、CTyunOS、Alibaba Cloud Linux 等）只做高危监听端口检查。命中项带严重级别、
+   回移植误报；同步库未收录的 RPM 发行版（如 CTyunOS、麒麟、Alibaba Cloud Linux）改读目标机仓库自带的
+   安全通告（`dnf updateinfo`，只读）比对，修复版本与严重级来自发行版自己的仓库元数据；仓库不提供安全通告
+   元数据或无法读取时明确标注原因并只做高危监听端口检查。命中项带严重级别、
    置信度、组件版本、修复版本、比对基线与参考链接；支持多选主机、历史扫描回看。同步未进行前回退到内置示例
    特征库（`rules/vulnerability/vuln-db.json`，6 条 CVE + 12 条端口规则），仅作演示兜底。**内核版本与模块流 /
    ESM 等定制通道未覆盖**，结果仍需结合业务复核。
@@ -100,12 +102,12 @@ python tools/vuln_sync.py --from-dir D:/cache   # 用本地已下载的原始文
   Canonical Ubuntu CVE OVAL（focal / jammy / noble / resolute）。单源失败不影响其他源；全部失败不覆盖旧库。
 - 每个源下载、转换完成后立即删除原始文件，只保留 gzip 紧凑库（约 23.8 MB；空库首次加载约 3 秒）。
 - 依赖仅 Python 标准库（`urllib` / `gzip` / `bz2` / `xml.etree` / `sqlite3`）；同步过程写审计 `vuln.sync`。
-- 边界：未收录发行版仅做端口检查；内核 CVE、模块流（RHEL EUS/EUS 之外子通道）、Ubuntu ESM、代码仓库依赖包不在比对范围。
+- 边界：同步库未收录的 RPM 发行版读取目标机 `dnf updateinfo` 仓库安全通告，目标机无 dnf / 仓库无 updateinfo 时仅做端口检查；内核 CVE、模块流（RHEL EUS/EUS 之外子通道）、Ubuntu ESM、代码仓库依赖包不在比对范围。
 
 ## 测试与自检
 
 ```bash
-python tests/test_units.py        # 324 项纯函数单测（比较语义/配置改写/缺失状态/账户与哈希解析/rpm 提供关系/指纹去重/SysV 与 openSUSE 兼容/规则包校验/蓝图/回滚/版本比较（dpkg/rpm/apk）/同步库转换与比对/监听端口解析/脚本字段校验）
+python tests/test_units.py        # 337 项纯函数单测（比较语义/配置改写/缺失状态/账户与哈希解析/rpm 提供关系/指纹去重/SysV 与 openSUSE 兼容/规则包校验/蓝图/回滚/版本比较（dpkg/rpm/apk）/同步库转换与比对/监听端口解析/脚本字段校验）
 python tests/api_flow.py          # 133 项 HTTP 端到端回归（自起临时服务，跑完整主流程 + 安全与输入边界）
 python tests/regression.py        # 静态契约回归（路由/规则包/蓝图/构建复现/前端/迁移/文档数字，秒级）
 python tests/regression.py --full # 串跑上面两套动态回归并核对文档里写的断言数

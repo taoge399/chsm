@@ -6,7 +6,7 @@ Last reviewed: 2026-12-23（`slim` 分支：去掉补丁体系与审批后同步
 > 随补丁体系一并移除；第 1~6 条依赖外部工具链（tsc/mypy/ruff/gitleaks/osv-scanner/semgrep），
 > 本仓库坚持零第三方依赖，未引入，全部未生效。
 >
-> 当前真正可复跑的下限是三套回归：`python tests/test_units.py`（324 项纯函数断言）、
+> 当前真正可复跑的下限是三套回归：`python tests/test_units.py`（337 项纯函数断言）、
 > `python tests/api_flow.py`（133 项端到端断言，自起临时服务跑完整主流程）与
 > `python tests/regression.py --full`（静态契约/跨文件一致性与文档数字核对，并串跑上面两套），
 > 外加 `python scripts/chsmctl.py doctor`（9 项现场自检）。有数字却没有可复跑命令 = 愿望，不是约束。
@@ -37,7 +37,7 @@ Last reviewed: 2026-12-23（`slim` 分支：去掉补丁体系与审批后同步
 
 | 指标 | 今天 | 方向 | 判据来源 |
 |---|---|---|---|
-| 可运行断言数 | **457 项**（单测 324 + 端到端 133；静态契约另由 `tests/regression.py` 当场输出） | 必须上升，不得下降 | `python tests/test_units.py`、`python tests/api_flow.py` |
+| 可运行断言数 | **470 项**（单测 337 + 端到端 133；静态契约另由 `tests/regression.py` 当场输出） | 必须上升，不得下降 | `python tests/test_units.py`、`python tests/api_flow.py` |
 | 静态契约回归 | 56 项（路由/规则包/蓝图/构建复现/前端/迁移/文档一致性） | 不得下降 | `python tests/regression.py` |
 | 现场自检项数 | 9 项 | 不得下降 | `python scripts/chsmctl.py doctor` |
 | 已生效外部门禁数 | 0 / 6 | 不承诺 | — |

@@ -9,7 +9,8 @@
 边界：
 - 扫描只读：采集已安装包版本、内核、监听端口，不修改主机；不做 PoC 探测、不扫 Web 漏洞；
 - 不对内核、服务指纹单独做 CVE 匹配；
-- 同步库只收录官方已给出修复版本的条目；未覆盖的发行版（如麒麟、CTyunOS）仅做端口检查。
+- 同步库只收录官方已给出修复版本的条目；同步库未收录的 RPM 发行版（如 CTyunOS、麒麟）改读
+  目标机仓库自带的安全通告（dnf updateinfo，只读），仍无法获取时仅做端口检查并明确标注。
 """
 
 from __future__ import annotations
@@ -164,11 +165,20 @@ def warm_synced_db() -> None:
 
 def _host_scope(facts: dict, synced_meta: dict | None) -> str:
     osr = facts.get("os_release") or {}
-    distro, rel, pkg_sys = vulnver.host_target(osr.get("id"), osr.get("version_id"), osr.get("version") or "")
+    oid = (osr.get("id") or "").strip().lower()
+    distro, rel, pkg_sys = vulnver.host_target(oid, osr.get("version_id") or "", osr.get("version") or "")
+    if facts.get("native_advisory_ok"):
+        label = vulnsync.DISTRO_LABEL.get(oid, oid or "未知发行版")
+        base = f"{label} {osr.get('version_id') or ''}".strip()
+        return f"{base} · 发行版仓库安全通告（{facts.get('native_advisory_source') or 'dnf updateinfo'}）"
     if not synced_meta:
         return "内置示例特征（未同步发行版漏洞库）"
     if not distro or not rel:
-        return f"{osr.get('id') or '未知发行版'} {osr.get('version_id') or ''} · 已同步库未收录，仅检查端口"
+        base = f"{osr.get('id') or '未知发行版'} {osr.get('version_id') or ''}".strip()
+        msg = f"{base} · 已同步库未收录，仅检查端口"
+        if facts.get("native_advisory_error"):
+            msg += f"（{facts['native_advisory_error']}）"
+        return msg
     label = vulnsync.DISTRO_LABEL.get(distro, distro)
     return f"{label} {rel} · 发行版修复版本库（{pkg_sys}）"
 
@@ -306,6 +316,68 @@ def evaluate_synced(facts: dict, synced: dict) -> list[dict]:
     return out
 
 
+def evaluate_native(facts: dict, distro_label: str = "") -> list[dict]:
+    """用目标机仓库安全通告（dnf updateinfo）生成命中项。
+
+    面向同步库未收录的 RPM 发行版（如 CTyunOS）：修复版本与严重级来自发行版自己的仓库通告，
+    不跨发行版套用上游数据。按 (CVE, 包名) 去重：同一 CVE 出现在多个通告时保留更高严重级或更高修复版本；
+    没有 CVE 编号的通告以通告号作为 id。
+    """
+    installed = facts.get("packages") or {}
+    source = facts.get("native_advisory_source") or "dnf updateinfo"
+    label = distro_label or ((facts.get("os_release") or {}).get("id") or "发行版")
+    hits: dict[tuple[str, str], dict] = {}
+    for adv in facts.get("native_advisories") or []:
+        adv_id = (adv.get("id") or "").strip()
+        sev = adv.get("severity") or "medium"
+        if sev not in SEV_RANK:
+            sev = "medium"
+        adv_title = (adv.get("title") or "").strip()
+        desc = (adv.get("description") or "").strip()
+        short = desc if len(desc) <= 150 else desc[:147].rstrip() + "…"
+        title = short or adv_title or adv_id
+        ids = [c for c in (adv.get("cves") or []) if c] or ([adv_id] if adv_id else [])
+        for row in adv.get("packages") or []:
+            name = row.get("package") or ""
+            fixed = row.get("version") or ""
+            if not name:
+                continue
+            ver = installed.get(name) or ""
+            for fid in ids:
+                cand = {
+                    "kind": "cve",
+                    "id": fid,
+                    "title": title,
+                    "severity": sev,
+                    "severity_label": SEV_LABEL.get(sev, sev),
+                    "component": f"{name} {ver}".strip(),
+                    "package": name,
+                    "version": ver,
+                    "fixed": fixed,
+                    "advice": f"升级 {name} 到 {fixed} 或更高版本（使用发行版包管理器更新并重启相关服务）",
+                    "confidence": "高",
+                    "note": f"依据 {label} 官方安全通告 {adv_id}（{source}）；rpm 版本语义。"
+                            + (f" {desc[:200]}" if desc else ""),
+                    "ref": "",
+                    "evidence": f"已安装 {name} {ver}，低于修复版本 {fixed}（通告 {adv_id}）".strip(),
+                    "advisory": adv_id,
+                }
+                key = (fid, name)
+                prev = hits.get(key)
+                if prev is None:
+                    hits[key] = cand
+                    continue
+                better_sev = SEV_RANK.get(sev, 0) > SEV_RANK.get(prev["severity"], 0)
+                higher_fix = (
+                    SEV_RANK.get(sev, 0) == SEV_RANK.get(prev["severity"], 0)
+                    and fixed and prev.get("fixed")
+                    and vulnver.compare_version("rpm", fixed, prev["fixed"]) > 0
+                )
+                if better_sev or higher_fix:
+                    hits[key] = cand
+    return list(hits.values())
+
+
 def evaluate_facts(facts: dict, vuln_db: dict, synced: dict | None = None) -> list[dict]:
     """用一台主机的事实（packages/kernel/ports）匹配漏洞库，返回风险项列表。
 
@@ -364,6 +436,10 @@ def evaluate_facts(facts: dict, vuln_db: dict, synced: dict | None = None) -> li
             "ref": "",
             "evidence": f"监听 {port.get('addr')}:{port.get('port')}/{proto}，对外可达",
         })
+
+    osr = facts.get("os_release") or {}
+    os_id = (osr.get("id") or "").strip().lower()
+    findings.extend(evaluate_native(facts, vulnsync.DISTRO_LABEL.get(os_id, osr.get("id") or "")))
 
     findings.sort(key=lambda f: (-SEV_RANK.get(f.get("severity"), 0), f.get("kind") or "", f.get("id") or ""))
     return findings
@@ -438,6 +514,8 @@ def scan(asset_ids, user: dict) -> dict:
                 "pkg_system": facts.get("pkg_system") or "",
                 "distro": (facts.get("os_release") or {}).get("id") or "",
                 "distro_version": (facts.get("os_release") or {}).get("version_id") or "",
+                "advisory_source": (facts.get("native_advisory_source") or "") if facts.get("native_advisory_ok") else "",
+                "advisory_count": len(facts.get("native_advisories") or []),
             },
         })
         db.update("assets", "id", aid, {"status": "online", "status_detail": "", "updated_at": db.utcnow()})

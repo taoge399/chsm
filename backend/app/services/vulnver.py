@@ -321,7 +321,8 @@ def parse_os_release(text: str) -> dict:
 def host_target(os_id: str, version_id: str, version: str = "") -> tuple[str | None, str, str]:
     """把主机 /etc/os-release 的 ID / VERSION_ID 映射为 (同步库发行版键, 版本, 包体系)。
 
-    未收录的发行版（如麒麟、CTyunOS、Alibaba Cloud Linux）返回 None，同步库不做匹配。
+    未收录的发行版（如麒麟、CTyunOS、Alibaba Cloud Linux）返回 None，同步库不做匹配；
+    其中 RPM 系发行版由 ssh.collect_scan_facts 读取目标机仓库安全通告（dnf updateinfo）补充比对。
     """
     oid = (os_id or "").strip().lower()
     ver = (version_id or "").strip()
@@ -341,4 +342,5 @@ def host_target(os_id: str, version_id: str, version: str = "") -> tuple[str | N
     if oid in ("opensuse-leap", "opensuse", "sles", "sled", "opensuse-tumbleweed"):
         m = re.match(r"^(\d+(?:\.\d+)?)", ver)
         return "opensuse", (m.group(1) if m else ver), "rpm"
-    return None, ver, ("dpkg" if oid in ("kylin", "ctyunos", "uos", "deepin") else "rpm")
+    # CTyunOS 为 RPM 系（dnf/rpm），不能按 dpkg 处理；实际包体系以目标机采集结果为准，这里只做缺省回退
+    return None, ver, ("dpkg" if oid in ("kylin", "uos", "deepin") else "rpm")

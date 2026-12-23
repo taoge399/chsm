@@ -4,6 +4,27 @@
 
 版本遵循 SemVer，来源为签名 tag；格式参考 Keep a Changelog。
 
+## [未收录 RPM 发行版读取仓库安全通告（CTyunOS）2026-12-23]
+
+### Added
+- **同步库未收录的 RPM 发行版改用目标机仓库安全通告（`dnf updateinfo`，只读）**：漏洞扫描采集事实时，
+  若 `/etc/os-release` 的发行版不在同步库覆盖范围且包体系为 rpm（如 CTyunOS 23.01、麒麟等），读取
+  `dnf -q updateinfo list/info --security --available`，按通告的修复版本与已安装版本比对生成命中项
+  （CVE 编号、严重级 Critical/Important/Moderate/Low → critical/high/medium/low、修复版本、通告号、
+  描述摘要）；同一 CVE 重复出现时保留更高严重级或更高修复版本。目标机无 dnf、仓库无 updateinfo 或读取失败时
+  返回失败原因并降级为「已同步库未收录，仅检查端口」。此前 CTyunOS 23.01 主机扫描恒为「无命中」，
+  而目标机仓库实际有 72 条适用安全通告（13 Critical / 31 Important / 25 Moderate / 3 Low），修复后
+  实测命中 354 项、覆盖 186 个 CVE。
+- 单测新增 13 项（324 → 337），覆盖 dnf 通告 list/info 解析、epoch 继承、严重级映射、合并与去重、
+  SSH 读取成功/无 dnf/读取失败三条路径、未收录 RPM 主机评估与比对基线文案、前端提示。
+
+### Fixed
+- `vulnver.host_target` 未收录发行版的缺省包体系：CTyunOS 为 RPM 系却被回退成 `dpkg`，现改为 `rpm`。
+- 漏洞结果页无命中横幅区分「仓库安全通告未发现适用项」与「同步库未收录」；底部说明补充未收录 RPM 发行版的比对来源。
+
+### Changed
+- 文档数字同步：`CONSTRAINTS.md`（实测 470 项 = 单测 337 + 端到端 133）、`README.md`、`docs/10-baseline-standards.md`。
+
 ## [定稿回归与输入健壮性修补 2026-12-23]
 
 ### Added

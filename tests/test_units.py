@@ -1502,6 +1502,129 @@ check("rpm 包解析：补齐 epoch", _sys2 == "rpm" and _pkr["sudo"] == "0:1.8.
 _, _pka, _ = ssh.parse_scan_packages("@@apk\nmusl-1.2.4-r2\n")
 check("apk 包解析", _pka.get("musl") == "1.2.4-r2", str(_pka))
 
+print("== 未收录发行版：仓库安全通告（dnf updateinfo）==")
+check("CTyunOS 未收录同步库但缺省包体系为 rpm",
+      vulnver.host_target("ctyunos", "23.01", "23.01 3") == (None, "23.01", "rpm"),
+      str(vulnver.host_target("ctyunos", "23.01", "23.01 3")))
+_dnf_list = (
+    "Last metadata expiration check: 0:00:01 ago.\n"
+    "CTyunOS-SA-2026-30649 Moderate/Sec.  bzip2-1.0.8-7.ctl3.x86_64\n"
+    "CTyunOS-SA-2026-30665 Important/Sec. curl-7.79.1-49.ctl3.x86_64\n"
+    "CTyunOS-SA-2026-30900 Low/Sec.       coreutils-9.0-27.ctl3.x86_64\n"
+    "CTyunOS-SA-2026-30450 Important/Sec. bind-libs-9.16.23-31.ctl3.x86_64\n"
+    "CTyunOS-SA-2026-39999 Critical/Sec.  not-installed-1.0-1.ctl3.x86_64\n"
+    "CTyunOS-SA-2026-39998 Critical/Sec.  curl-7.79.1-40.ctl3.x86_64\n"
+)
+_pk_dnf = {"bzip2": "0:1.0.8-5.ctl3", "curl": "0:7.79.1-48.ctl3",
+           "coreutils": "0:9.0-27.ctl3", "bind-libs": "32:9.16.23-28.ctl3"}
+_adv_rows = ssh.parse_dnf_advisory_list(_dnf_list, _pk_dnf)
+check("dnf updateinfo list 解析：只留候选版本更高的已安装包",
+      set(_adv_rows) == {"CTyunOS-SA-2026-30649", "CTyunOS-SA-2026-30665", "CTyunOS-SA-2026-30450"}
+      and _adv_rows["CTyunOS-SA-2026-30649"] == [{"package": "bzip2", "version": "0:1.0.8-7.ctl3"}],
+      str(_adv_rows))
+check("dnf updateinfo list 解析：候选版本缺 epoch 时沿用已安装包的 epoch",
+      _adv_rows["CTyunOS-SA-2026-30450"] == [{"package": "bind-libs", "version": "32:9.16.23-31.ctl3"}],
+      str(_adv_rows.get("CTyunOS-SA-2026-30450")))
+_dnf_info = (
+    "===============================================================================\n"
+    "  bzip2 security update\n"
+    "===============================================================================\n"
+    "  Update ID: CTyunOS-SA-2026-30649\n"
+    "       Type: security\n"
+    "    Updated: 2026-08-18 02:10:31\n"
+    "       CVEs: CVE-2026-42250\n"
+    "           : CVE-2026-42251\n"
+    "Description: bzip2 contains an off-by-one error\n"
+    "           : in the recover utility.\n"
+    "   Severity: Critical\n"
+    "\n"
+    "===============================================================================\n"
+    "  bind-libs security update\n"
+    "===============================================================================\n"
+    "  Update ID: CTyunOS-SA-2026-30450\n"
+    "       Type: security\n"
+    "       CVEs: CVE-2024-39689,\n"
+    "           : CVE-2024-39690\n"
+    "Description: bind update\n"
+    "   Severity: Important\n"
+)
+_infos = ssh.parse_dnf_advisory_info(_dnf_info)
+check("dnf updateinfo info 解析：标题、多行 CVE 与描述、严重级映射",
+      set(_infos) == {"CTyunOS-SA-2026-30649", "CTyunOS-SA-2026-30450"}
+      and _infos["CTyunOS-SA-2026-30649"]["title"] == "bzip2 security update"
+      and _infos["CTyunOS-SA-2026-30649"]["cves"] == ["CVE-2026-42250", "CVE-2026-42251"]
+      and _infos["CTyunOS-SA-2026-30649"]["description"]
+      == "bzip2 contains an off-by-one error in the recover utility."
+      and _infos["CTyunOS-SA-2026-30649"]["severity"] == "critical"
+      and _infos["CTyunOS-SA-2026-30450"]["severity"] == "high",
+      str(_infos)[:300])
+_advs = ssh.parse_dnf_advisories(
+    _dnf_list + "CTyunOS-SA-2026-30999 Moderate/Sec.  curl-7.79.1-53.ctl3.x86_64\n", _dnf_info, _pk_dnf)
+_by_adv = {a["id"]: a for a in _advs}
+check("dnf 通告合并：仅保留有适用包的通告，缺 info 时按默认中危处理并按严重级降序",
+      _advs[0]["id"] == "CTyunOS-SA-2026-30649" and _advs[0]["severity"] == "critical"
+      and _by_adv["CTyunOS-SA-2026-30450"]["severity"] == "high"
+      and _by_adv["CTyunOS-SA-2026-30999"]["severity"] == "medium"
+      and _by_adv["CTyunOS-SA-2026-30999"]["cves"] == []
+      and len(_advs) == 4, str([(a["id"], a["severity"]) for a in _advs]))
+_ex = ssh.SSHExecutor()
+_ex._run = lambda asset, argv, stdin_text=None, timeout=None: (
+    0, _dnf_list + "@@LIST_RC=0\n@@INFO_MARK\n" + _dnf_info + "@@INFO_RC=0\n", "")
+_nr = _ex._collect_native_advisories({}, _pk_dnf)
+check("SSH 执行器：正常读取仓库安全通告并返回解析结果",
+      _nr["native_advisory_ok"] is True and _nr["native_advisory_source"] == "dnf updateinfo"
+      and len(_nr["native_advisories"]) == 3 and _nr["native_advisory_error"] == "", str(_nr)[:200])
+_ex._run = lambda asset, argv, stdin_text=None, timeout=None: (0, "@@NODNF\n", "")
+_nr2 = _ex._collect_native_advisories({}, _pk_dnf)
+check("SSH 执行器：目标机无 dnf 时明确降级原因",
+      _nr2["native_advisory_ok"] is False and "未安装 dnf" in _nr2["native_advisory_error"]
+      and _nr2["native_advisories"] == [], str(_nr2))
+_ex._run = lambda asset, argv, stdin_text=None, timeout=None: (
+    0, "@@LIST_RC=1\n@@INFO_MARK\n@@INFO_RC=1\n", "Error: no enabled repositories")
+_nr3 = _ex._collect_native_advisories({}, _pk_dnf)
+check("SSH 执行器：仓库元数据读取失败时返回原因而不是空结果",
+      _nr3["native_advisory_ok"] is False and "读取仓库安全通告失败" in _nr3["native_advisory_error"]
+      and "no enabled repositories" in _nr3["native_advisory_error"], str(_nr3))
+_facts_native = {
+    "packages": _pk_dnf, "pkg_source": {}, "pkg_system": "rpm",
+    "os_release": {"id": "ctyunos", "version_id": "23.01", "version": "23.01 3"},
+    "ports": [], "native_advisory_ok": True, "native_advisory_source": "dnf updateinfo",
+    "native_advisories": _advs,
+}
+_fs_native = vulnscan.evaluate_facts(_facts_native, {"entries": [], "risky_ports": []})
+_native_by_id = {f["id"]: f for f in _fs_native}
+check("未收录 RPM 主机：按仓库通告生成命中项（CVE、严重级、修复版本、通告号）",
+      _native_by_id.get("CVE-2026-42250", {}).get("package") == "bzip2"
+      and _native_by_id["CVE-2026-42250"]["severity"] == "critical"
+      and _native_by_id["CVE-2026-42250"]["fixed"] == "0:1.0.8-7.ctl3"
+      and _native_by_id["CVE-2026-42250"]["version"] == "0:1.0.8-5.ctl3"
+      and _native_by_id["CVE-2026-42250"]["advisory"] == "CTyunOS-SA-2026-30649"
+      and "CTyunOS-SA-2026-30649" in _native_by_id["CVE-2026-42250"]["evidence"]
+      and _native_by_id["CVE-2026-42250"]["confidence"] == "高"
+      and len(_fs_native) == 6, str(sorted(_native_by_id))[:300])
+_native_dedupe = vulnscan.evaluate_native({
+    "packages": {"curl": "0:7.79.1-48.ctl3"},
+    "native_advisories": [
+        {"id": "ADV-1", "severity": "medium", "title": "old", "cves": ["CVE-2099-0001"],
+         "packages": [{"package": "curl", "version": "0:7.79.1-49.ctl3"}]},
+        {"id": "ADV-2", "severity": "medium", "title": "new", "cves": ["CVE-2099-0001"],
+         "packages": [{"package": "curl", "version": "0:7.79.1-53.ctl3"}]},
+    ]}, "CTyunOS")
+check("仓库通告同一 CVE 重复出现时保留更高修复版本",
+      len(_native_dedupe) == 1 and _native_dedupe[0]["fixed"] == "0:7.79.1-53.ctl3",
+      str(_native_dedupe)[:200])
+_sc_native = vulnscan._host_scope(_facts_native, {"meta": {}})
+check("比对基线：未收录 RPM 发行版标注仓库安全通告",
+      "CTyunOS 23.01" in _sc_native and "发行版仓库安全通告（dnf updateinfo）" in _sc_native, _sc_native)
+_sc_err = vulnscan._host_scope(dict(_facts_native, native_advisory_ok=False,
+                                    native_advisory_error="读取仓库安全通告失败：超时",
+                                    native_advisories=[]), {"meta": {}})
+check("比对基线：仓库安全通告不可用时说明原因并保留未收录提示",
+      "已同步库未收录" in _sc_err and "读取仓库安全通告失败" in _sc_err, _sc_err)
+_appjs_n = (ROOT / "frontend/assets/app.js").read_text(encoding="utf-8")
+check("前端：仓库安全通告无命中提示与底部说明覆盖未收录 RPM 发行版",
+      "未发现适用的仓库安全通告" in _appjs_n and "改读目标机仓库安全通告" in _appjs_n)
+
 _buf = pathlib.Path(tempfile.mkdtemp(prefix="chsm-vulnunit-"))
 _zip = _buf / "rocky.zip"
 with zipfile.ZipFile(_zip, "w") as _zf:

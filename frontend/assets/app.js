@@ -2986,7 +2986,9 @@ function paintVulnResult() {
     const findings = h.findings || [];
     let bodyHtml;
     if (!findings.length) {
-      bodyHtml = `<div class="banner ok mt12">${ico('checkCircle')}<div>在当前漏洞库比对范围内未发现命中项（${esc(facts.package_count ?? 0)} 个软件包，${esc(facts.listening_total ?? 0)} 个监听端口）。${h.scope ? '比对基线：' + esc(h.scope) : ''}</div></div>`;
+      const nativeAdv = (h.scope || '').indexOf('仓库安全通告') >= 0;
+      const emptyLead = nativeAdv ? '未发现适用的仓库安全通告' : '在当前漏洞库比对范围内未发现命中项';
+      bodyHtml = `<div class="banner ok mt12">${ico('checkCircle')}<div>${emptyLead}（${esc(facts.package_count ?? 0)} 个软件包，${esc(facts.listening_total ?? 0)} 个监听端口）。${h.scope ? '比对基线：' + esc(h.scope) : ''}</div></div>`;
     } else {
       const groups = vulnGroupFindings(findings);
       const sevBits = vulnSevBits(counts);
@@ -3042,7 +3044,7 @@ function paintVulnResult() {
     </div>
     ${hostCards || '<div class="card pad mt12"><div class="empty"><div class="empty-text">本次扫描没有主机结果</div></div></div>'}
     <div class="small muted" style="margin-top:10px">${ico('info')} ${v.db && v.db.mode === 'synced'
-      ? '命中项依据各发行版官方安全通告的修复版本比对（dpkg/rpm/apk 版本语义），不依赖上游版本区间；模块流、ESM 等定制通道与未收录的发行版请结合人工复核。'
+      ? '命中项依据各发行版官方安全通告的修复版本比对（dpkg/rpm/apk 版本语义），不依赖上游版本区间；同步库未收录的 RPM 发行版（如 CTyunOS、麒麟）改读目标机仓库安全通告（dnf updateinfo）比对；模块流、ESM 等定制通道与仓库无安全通告元数据的发行版请结合人工复核。'
       : '当前使用内置示例特征（版本区间匹配），发行版回移植补丁可能不体现为版本号变化，处置前请人工复核；建议先同步发行版漏洞库。'}</div>`;
 }
 
