@@ -127,6 +127,15 @@ codes_ubuntu = sorted(r["code"] for r in planner.rules_for_asset(mixed, "debian"
 check("Ubuntu 不包含 firewalld 规则", codes_ubuntu == ["FW-002", "SSH-001"], str(codes_ubuntu))
 codes_rhel = sorted(r["code"] for r in planner.rules_for_asset(mixed, "rhel"))
 check("RHEL 不包含 ufw 规则", codes_rhel == ["FW-001", "SSH-001"], str(codes_rhel))
+_na_split = getattr(planner, "split_rules_for_asset", None)
+_p15_app, _p15_na = [], []
+if _na_split:
+    _p15_app, _p15_na = _na_split(mixed, "debian")
+check("不适用的规则向 precheck/报告显式输出（条数与编号）",
+      _na_split is not None
+      and sorted(r["code"] for r in _p15_app) == ["FW-002", "SSH-001"]
+      and [r["code"] for r in _p15_na] == ["FW-001"] and len(_p15_na) == 1,
+      f"split={_na_split is not None} na={[r['code'] for r in _p15_na]}")
 
 
 print("== sysctl 回滚必须还原持久化文件 ==")
@@ -492,13 +501,37 @@ check("L2 与只读核查展开为全量 72 条，L1 为 32 条",
 check("兼容性未验证只推荐只读核查",
       bp_svc.recommend({"compat": "pending", "provider": "public_cloud", "environment": "production"}) == "bp-check-linux")
 from app.services import assets as assets_partial  # noqa: E402
-check("快速纳管：规则包覆盖的系统族初始即 verified，其他保持 pending",
-      assets_partial._initial_compat("debian") == "verified"
-      and assets_partial._initial_compat("rhel") == "verified"
-      and assets_partial._initial_compat("openeuler") == "verified"
-      and assets_partial._initial_compat("kylin") == "verified"
-      and assets_partial._initial_compat("suse") == "verified"
-      and assets_partial._initial_compat("other") == "pending")
+check("快速纳管：仅凭系统族不再判 verified，缺少版本/架构信息一律 pending",
+      all(assets_partial._initial_compat(f) == "pending"
+          for f in ("debian", "rhel", "openeuler", "kylin", "suse", "other")))
+_p02_cases = [
+    (("debian", "Ubuntu", "26.04", "x86_64"), "verified"),
+    (("debian", "Ubuntu", "22.04", "x86_64"), "verified"),
+    (("rhel", "CentOS Linux", "8", "x86_64"), "verified"),
+    (("rhel", "CentOS", "6.8", "x86_64"), "verified"),
+    (("rhel", "CTyunOS", "4", "x86_64"), "verified"),
+    (("openeuler", "openEuler", "22.03", "x86_64"), "verified"),
+    (("suse", "openSUSE Leap", "16.0", "x86_64"), "verified"),
+    (("debian", "Ubuntu", "24.04", "x86_64"), "pending"),
+    (("rhel", "Rocky Linux", "9.4", "x86_64"), "pending"),
+    (("rhel", "CentOS Linux", "8", "aarch64"), "pending"),
+    (("kylin", "Kylin Linux Advanced Server", "V10", "x86_64"), "pending"),
+    (("debian", "Ubuntu", "26.04", "aarch64"), "pending"),
+    (("rhel", "CentOS Stream", "8", "x86_64"), "pending"),
+    (("debian", "Debian GNU/Linux", "12.7", "x86_64"), "pending"),
+    (("openeuler", "openEuler", "24.03", "x86_64"), "pending"),
+    (("suse", "openSUSE Leap", "15.6", "x86_64"), "pending"),
+]
+_p02_bad = []
+for _args, _want in _p02_cases:
+    try:
+        _got = assets_partial._initial_compat(*_args)
+    except TypeError:
+        _got = "TypeError"
+    if _got != _want:
+        _p02_bad.append((_args, _want, _got))
+check("兼容性按「发行版+版本+架构」真机白名单判定，其余 pending",
+      not _p02_bad, str(_p02_bad[:3]))
 
 print("== 部署形态去厂商化 ==")
 from app.services import assets as assets_svc  # noqa: E402
@@ -1067,9 +1100,10 @@ check("Kylin 优先归为 kylin（不被 ID_LIKE 归到 rhel）", _k["os_family"
 _o = ssh.parse_os_info('NAME="openEuler"\nVERSION_ID="24.03"\nID="openEuler"\n')
 check("识别 openEuler", _o["os_family"] == "openeuler" and _o["os_name"] == "openEuler", _o)
 _ct = ssh.parse_os_info('NAME="CTyunOS"\nVERSION_ID="4"\nID="ctyunos"\nID_LIKE="rhel fedora"\nPRETTY_NAME="CTyunOS 4"\n')
-check("识别 CTyunOS（天翼云系统）为 rhel 族并视为兼容已验证",
+check("识别 CTyunOS（天翼云系统）为 rhel 族并按真机白名单判兼容已验证",
       (_ct["os_family"], _ct["os_name"], _ct["os_version"]) == ("rhel", "CTyunOS", "4")
-      and assets_svc._initial_compat(_ct["os_family"]) == "verified", _ct)
+      and assets_svc._initial_compat(_ct["os_family"], _ct["os_name"], _ct["os_version"], "x86_64") == "verified",
+      _ct)
 check("ID=ctyunos 单独出现也归为 rhel 族", ssh.os_family_of("ctyunos") == "rhel")
 _c6 = ssh.parse_os_info("CentOS release 6.10 (Final)\n")
 check("老系统 redhat-release 单行兜底解析",
@@ -2140,8 +2174,8 @@ try:
             "note": "已补全连接",
         }, _admin)
         _erow = _pdb.query_one("SELECT * FROM assets WHERE id=?", ("AST-EDIT-1",))
-        check("编辑主机重新连接成功后写回连接参数与探测信息（兼容性由系统判定）",
-              _rec["environment"] == "test" and _rec["compat"] == "verified"
+        check("编辑主机重新连接成功后写回连接参数与探测信息（Ubuntu 24.04 不在真机白名单→pending）",
+              _rec["environment"] == "test" and _rec["compat"] == "pending"
               and _rec["management_ip"] == "10.1.2.3" and _rec["ssh_port"] == 2222
               and _rec["owner"] is None and _rec["note"] == "已补全连接"
               and _rec["status"] == "online" and _rec["os_name"] == "Ubuntu"

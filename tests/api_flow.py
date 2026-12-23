@@ -282,6 +282,20 @@ def main() -> int:
         aid, run_id = asset["id"], run["id"]
         auto_codes = [i["code"] for i in run["plan"]["hosts"][0]["items"] if i["action"] in ("auto", "confirm")]
         check("体检生成计划与检查项", run.get("status") == "checked" and auto_codes, run.get("status"))
+        _pre_host = ((run.get("precheck") or {}).get("hosts") or [{}])[0] or {}
+        _na = _pre_host.get("not_applicable") or {}
+        _na_codes = _na.get("codes") or []
+        _item_codes = {i["code"] for i in run["plan"]["hosts"][0]["items"]}
+        _bp_codes = {r["code"] for r in (bps.get(run.get("blueprint_id")) or {}).get("rules") or []}
+        _expect_na = sorted(r["code"] for r in rule_list
+                            if r["code"] in _bp_codes
+                            and _pre_host.get("os_family") not in (r.get("applies_to") or []))
+        check("precheck 输出不适用规则条数与编号",
+              isinstance(_na.get("count"), int) and _na["count"] == len(_na_codes) > 0
+              and sorted(_na_codes) == _expect_na
+              and not (set(_na_codes) & _item_codes)
+              and _na["count"] + len(_item_codes) == len(_bp_codes),
+              (_na.get("count"), len(_expect_na), _pre_host.get("os_family"), run.get("blueprint_id")))
 
         st, res = admin.call("GET", f"/api/v1/assets/{aid}/state")
         check("状态查询返回最近运行", st == 200 and res["data"]["run"]["id"] == run_id)
@@ -307,6 +321,10 @@ def main() -> int:
               md_unfixed[:200])
         check("报告执行通道取自冻结计划（仿真）", "仿真（未连接真实主机）" in md_unfixed)
         check("报告带标准依据列", "标准依据" in md_unfixed)
+        check("报告列出不适用规则条数与编号",
+              f"不适用于该系统族的规则：{_na['count']} 条" in md_unfixed
+              and bool(_na_codes) and all(c in md_unfixed for c in _na_codes),
+              (_na, md_unfixed[:200]))
         st, rep1 = admin.call("GET", f"/api/v1/assets/{aid}/report?format=json&run_id={run_b['id']}")
         st, rep2 = admin.call("GET", f"/api/v1/assets/{aid}/report?format=json&run_id={run_b['id']}")
         r1, r2 = rep1.get("data") or {}, rep2.get("data") or {}

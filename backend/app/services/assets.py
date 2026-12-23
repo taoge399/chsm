@@ -29,14 +29,69 @@ LIFECYCLE_VALUES = {"supported", "eol"}
 PRIVILEGES = set(PRIVILEGE_LABEL)
 
 OS_FAMILIES = {"rhel", "debian", "openeuler", "kylin", "suse", "other"}
-# 规则包与 L1/L2 蓝图已覆盖这些系统族；快速纳管探测到这些系统族时视为兼容性已验证，
-# 可直接选择 L1/L2 基线体检（未覆盖的「其他」仍为 pending，仅允许只读核查）。
-VERIFIED_FAMILIES = {"rhel", "debian", "openeuler", "kylin", "suse"}
+
+# 真机验证白名单：(发行版 token, 版本, 架构)。来源限定为 docs/09-real-machine-validation.md
+# 中有真机记录的 7 套系统（均为 x86_64）：
+#   Ubuntu 26.04、Ubuntu 22.04、CentOS 8、CTyunOS 4 25.07、openEuler 22.03 LTS-SP3、
+#   openSUSE Leap 16.0、CentOS 6.8。
+# 如实标注：
+#   - docs/09 §8 只记录“CentOS Linux 8”，未注明小版本，因此按主版本 8 匹配（8、8.x）；
+#   - CTyunOS 25.07 真机 os-release 的 VERSION_ID 为 4，故同时接受版本 4 与 25.07；
+#   - openEuler 真机是 22.03 LTS-SP3，但平台只保存 VERSION_ID（22.03），按主版本 22.03 匹配。
+# 未列入白名单的发行版 / 版本 / 架构（含 Debian、Kylin、Rocky、AlmaLinux、Anolis、OpenCloudOS、
+# CentOS Stream、各 aarch64 等）一律 pending，只允许只读体检蓝图（bp-check-linux）。
+VERIFIED_WHITELIST = (
+    ("ubuntu", "26.04", "x86_64"),
+    ("ubuntu", "22.04", "x86_64"),
+    ("centos", "8", "x86_64"),
+    ("centos", "6.8", "x86_64"),
+    ("ctyunos", "4", "x86_64"),
+    ("ctyunos", "25.07", "x86_64"),
+    ("openeuler", "22.03", "x86_64"),
+    ("opensuse-leap", "16.0", "x86_64"),
+)
 
 
-def _initial_compat(os_family: str) -> str:
-    """快速纳管时的初始兼容性结论：规则包覆盖的系统族直接 verified，其余 pending。"""
-    return "verified" if os_family in VERIFIED_FAMILIES else "pending"
+def _distro_token(os_family: str, os_name: str) -> str:
+    """把资产上的系统族 + os_name 归一为白名单里的发行版 token；无法识别的返回空串。"""
+    name = (os_name or "").strip().lower()
+    if os_family == "debian" and "ubuntu" in name:
+        return "ubuntu"
+    if os_family == "rhel":
+        if "ctyunos" in name:
+            return "ctyunos"
+        # CentOS Stream 与 RHEL/CentOS Linux 版本语义不同，不纳入真机白名单
+        if "centos" in name and "stream" not in name:
+            return "centos"
+    if os_family == "openeuler" and "openeuler" in name:
+        return "openeuler"
+    if os_family == "suse" and "opensuse" in name and "leap" in name:
+        return "opensuse-leap"
+    return ""
+
+
+def _norm_arch(arch: str) -> str:
+    a = (arch or "").strip().lower()
+    return {"amd64": "x86_64", "x64": "x86_64", "arm64": "aarch64"}.get(a, a)
+
+
+def _version_matches(version: str, expected: str) -> bool:
+    v = (version or "").strip()
+    if not v or not expected:
+        return False
+    return v == expected or v.startswith(expected + ".")
+
+
+def _initial_compat(os_family: str, os_name: str = "", os_version: str = "", arch: str = "") -> str:
+    """快速纳管时的初始兼容性结论：仅在真机验证白名单内为 verified，其余一律 pending。"""
+    token = _distro_token(os_family, os_name)
+    arch_n = _norm_arch(arch)
+    if not token or not arch_n:
+        return "pending"
+    for distro, version, whitelist_arch in VERIFIED_WHITELIST:
+        if distro == token and whitelist_arch == arch_n and _version_matches(os_version, version):
+            return "verified"
+    return "pending"
 
 
 def _parse_ssh_port(value) -> int:
@@ -328,7 +383,7 @@ def probe_new_host(payload: dict, user: dict) -> dict:
         "privilege": info["privilege"],
         "privilege_label": PRIVILEGE_LABEL.get(info["privilege"], "不提权"),
         "sudo_mode": info["sudo_mode"],
-        "compat": _initial_compat(info["os_family"]),
+        "compat": _initial_compat(info["os_family"], info["os_name"], info["os_version"], info["arch"]),
         "fingerprint": info["fingerprint"],
     }
 
@@ -369,7 +424,7 @@ def quick_add_host(payload: dict, user: dict) -> dict:
         "ssh_password": password,
         "privilege": info["privilege"],
         "sudo_mode": info["sudo_mode"],
-        "compat": _initial_compat(info["os_family"]),
+        "compat": _initial_compat(info["os_family"], info["os_name"], info["os_version"], info["arch"]),
     }
     asset = create_asset(detected, user)
     from ..executors import ssh as ssh_exec
@@ -414,7 +469,7 @@ def probe_edit_host(asset_id: str, payload: dict, user: dict) -> dict:
         "privilege": info["privilege"],
         "privilege_label": PRIVILEGE_LABEL.get(info["privilege"], "不提权"),
         "sudo_mode": info["sudo_mode"],
-        "compat": _initial_compat(info["os_family"]),
+        "compat": _initial_compat(info["os_family"], info["os_name"], info["os_version"], info["arch"]),
         "fingerprint": info["fingerprint"],
     }
 
@@ -470,7 +525,7 @@ def reconnect_asset(asset_id: str, payload: dict, user: dict) -> dict:
     if info["fingerprint"] != fingerprint:
         raise ApiError(E_CONFLICT, f"主机指纹不一致（探测到 {info['fingerprint']}），已拒绝保存", 409,
                        hint="主机密钥可能在两次连接间发生变化，请重新探测并核对")
-    compat = _initial_compat(info["os_family"])
+    compat = _initial_compat(info["os_family"], info["os_name"], info["os_version"], info["arch"])
     data = {
         "management_ip": ip,
         "ssh_port": port,

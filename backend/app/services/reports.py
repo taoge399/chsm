@@ -134,18 +134,29 @@ def build(order_id: str, actor: str) -> dict:
         executed = sum(1 for i in host["items"] if _item_result(host, i, hr) == "已执行")
         manual = sum(1 for i in host["items"] if i["action"] == "manual")
         forbidden = sum(1 for i in host["items"] if i["action"] == "forbidden")
+        na = host.get("not_applicable") or {}
+        na_count = int(na.get("count") or len(na.get("codes") or []))
         rows.append([
             host["hostname"], host["management_ip"], host["os"], host["environment_label"],
             "已隔离" if host["status"] == "blocked" else "可执行",
-            executed, manual, forbidden, bad["name"] if bad else "—",
+            executed, manual, forbidden, bad["name"] if bad else "—", na_count,
         ])
-    add(_md_table(["主机", "管理 IP", "操作系统", "环境", "状态", "已执行变更项", "人工项", "禁止项", "未达标项"], rows))
+    add(_md_table(["主机", "管理 IP", "操作系统", "环境", "状态", "已执行变更项", "人工项", "禁止项",
+                   "未达标项", "不适用规则数"], rows))
     add("")
 
     add("## 三、变更明细")
     add("")
     for host in plan["hosts"]:
         add(f"### {host['hostname']}（{host['management_ip']}）")
+        add("")
+        na = host.get("not_applicable") or {}
+        na_codes = [str(c) for c in (na.get("codes") or []) if c]
+        na_count = int(na.get("count") or len(na_codes))
+        if na_count:
+            add(f"不适用于该系统族的规则：{na_count} 条（{', '.join(na_codes) or '编号缺失'}）。")
+        else:
+            add("不适用于该系统族的规则：0 条。")
         add("")
         if host["status"] == "blocked":
             add(f"该主机被隔离，未下发任何变更。原因：{host['reason']}")

@@ -147,8 +147,11 @@ docker compose logs -f chsm
    ```
 5. 建交付单前建议先跑"仅检查"蓝图（`bp-check-linux`），确认体检结果与主机实际情况对得上——
    如果对不上，说明读状态的命令在这个发行版上不适用，先修执行器再谈修复。
-6. **兼容性结论**：快速纳管时探测到的系统族若在规则包覆盖范围内（debian / rhel / openeuler / kylin / suse），
-   自动标记为 `verified`，可直接选择 L1 / L2 蓝图；未覆盖的系统（`other`）为 `pending`，只允许"仅检查"蓝图。
+6. **兼容性结论**：快速纳管时按「发行版 + 主版本 + 架构」真机验证白名单判定，白名单只包含
+   `docs/09` 有真机记录的 7 套 x86_64 系统（Ubuntu 26.04、Ubuntu 22.04、CentOS 8、CentOS 6.8、
+   CTyunOS 4 25.07、openEuler 22.03、openSUSE Leap 16.0）；命中才自动标记为 `verified`，
+   可直接选择 L1 / L2 蓝图，其余（含 Debian、Kylin、Rocky、AlmaLinux、Anolis、OpenCloudOS、
+   CentOS Stream、各 aarch64 及 `other`）一律 `pending`，只允许"仅检查"蓝图。
    如需调整，由系统管理员在「主机管理 → 编辑主机 → 系统兼容性」修改（会写审计）。
 
 ---

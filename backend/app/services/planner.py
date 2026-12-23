@@ -83,14 +83,33 @@ def _downgrade_unfixable(finding: dict, action: str, rem: dict,
     return action, ""
 
 
-def rules_for_asset(rules: list[dict], os_family: str) -> list[dict]:
-    """只保留适用于该系统族的规则。
+def split_rules_for_asset(rules: list[dict], os_family: str) -> tuple[list[dict], list[dict]]:
+    """按资产 os_family 把规则拆成（适用规则, 不适用规则）。
 
     蓝图会把所有规则编号都列出来（例如同时含 firewalld 的 FW-001 与 ufw 的 FW-002），
     扩展开后必须按资产 os_family 过滤：否则 Ubuntu 上会读到 rhel 专属的 firewalld，
     并被「一键修复」当成可执行项，最终因未安装 firewalld 而整机回滚。
+    不适用规则不再静默丢弃：返回给 precheck 与报告显式列出条数和编号，
+    避免系统族识别偏差变成无感知的覆盖缺口。
     """
-    return [r for r in rules if os_family in r.get("applies_to", [])]
+    applicable: list[dict] = []
+    not_applicable: list[dict] = []
+    for rule in rules:
+        if os_family in rule.get("applies_to", []):
+            applicable.append(rule)
+        else:
+            not_applicable.append(rule)
+    return applicable, not_applicable
+
+
+def rules_for_asset(rules: list[dict], os_family: str) -> list[dict]:
+    """只保留适用于该系统族的规则（不适用明细见 split_rules_for_asset）。"""
+    return split_rules_for_asset(rules, os_family)[0]
+
+
+def _not_applicable_payload(rules: list[dict]) -> dict:
+    """报告/precheck 使用的不适用规则明细：条数 + 规则编号（保持蓝图顺序）。"""
+    return {"count": len(rules), "codes": [r.get("code", "") for r in rules]}
 
 
 def precheck(order: dict, actor: str, progress=None) -> dict:
@@ -139,7 +158,8 @@ def precheck(order: dict, actor: str, progress=None) -> dict:
 
         # 只对适用于该系统族的规则做检查与判定：Firewalld 只属于 RHEL 系，
         # 在 Ubuntu 上既读不到也不该去启（否则一键修复会因未安装 firewalld 整机回滚）。
-        host_rules = rules_for_asset(rules, row["os_family"])
+        host_rules, na_rules = split_rules_for_asset(rules, row["os_family"])
+        not_applicable = _not_applicable_payload(na_rules)
         if not host_rules:
             # 一条适用规则都没有时不能当"全部通过"：那是规则包覆盖缺口，必须拦下来说清楚
             blockers.append(f"规则包 {pack_version} 中没有适用于 {row['os_family']} 系统族的规则")
@@ -192,6 +212,7 @@ def precheck(order: dict, actor: str, progress=None) -> dict:
                 "warnings": warnings,
                 "status": "blocked" if blockers else "ready",
                 "findings": findings,
+                "not_applicable": not_applicable,
                 "summary": summary,
             }
         )
@@ -277,7 +298,8 @@ def build_plan(order: dict, actor: str) -> dict:
         if host["status"] == "blocked":
             hosts.append({**{k: host[k] for k in ("asset_id", "hostname", "management_ip", "os",
                                                   "environment", "environment_label")},
-                          "status": "blocked", "reason": "；".join(host["blockers"]), "items": []})
+                          "status": "blocked", "reason": "；".join(host["blockers"]), "items": [],
+                          "not_applicable": host.get("not_applicable") or {"count": 0, "codes": []}})
             continue
         items = []
         for finding in host["findings"]:
@@ -352,6 +374,7 @@ def build_plan(order: dict, actor: str) -> dict:
                 "status": "change",
                 "reason": "",
                 "items": items,
+                "not_applicable": host.get("not_applicable") or {"count": 0, "codes": []},
             }
         )
 
