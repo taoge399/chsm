@@ -52,16 +52,22 @@ VERIFIED_WHITELIST = (
 )
 
 
-def _distro_token(os_family: str, os_name: str) -> str:
+def _distro_token(os_family: str, os_name: str, os_version: str = "") -> str:
     """把资产上的系统族 + os_name 归一为白名单里的发行版 token；无法识别的返回空串。"""
     name = (os_name or "").strip().lower()
+    ver = (os_version or "").strip()
     if os_family == "debian" and "ubuntu" in name:
         return "ubuntu"
     if os_family == "rhel":
         if "ctyunos" in name:
             return "ctyunos"
-        # CentOS Stream 与 RHEL/CentOS Linux 版本语义不同，不纳入真机白名单
-        if "centos" in name and "stream" not in name:
+        # CentOS Stream 与 RHEL/CentOS Linux 版本语义不同，不纳入真机白名单。
+        # 仅 os-release 明确为 NAME="CentOS Linux" 时才识别为 CentOS；
+        # 老系统无 os-release 时 redhat-release 回退解析为 "CentOS"（docs/09 的 6.8 真机），
+        # 仅按 6.8 放行，避免 os_name 不含 "Stream" 的 CentOS Stream 8 样本被误判为 verified。
+        if "centos linux" in name and "stream" not in name:
+            return "centos"
+        if name == "centos" and "stream" not in name and ver.startswith("6.8"):
             return "centos"
     if os_family == "openeuler" and "openeuler" in name:
         return "openeuler"
@@ -84,7 +90,7 @@ def _version_matches(version: str, expected: str) -> bool:
 
 def _initial_compat(os_family: str, os_name: str = "", os_version: str = "", arch: str = "") -> str:
     """快速纳管时的初始兼容性结论：仅在真机验证白名单内为 verified，其余一律 pending。"""
-    token = _distro_token(os_family, os_name)
+    token = _distro_token(os_family, os_name, os_version)
     arch_n = _norm_arch(arch)
     if not token or not arch_n:
         return "pending"

@@ -318,6 +318,54 @@ def parse_os_release(text: str) -> dict:
     }
 
 
+# 同步库实际覆盖的 series 白名单：Ubuntu OVAL 只同步 focal/jammy/noble/resolute
+# （20.04/22.04/24.04/26.04），Ubuntu 16.04/18.04 未收录，不能显示为「发行版修复版本库」，
+# 必须降级为「已同步库未收录」。其余发行版以同步库元数据 distros 清单为准。
+SUPPORTED_SERIES = {
+    "ubuntu": ("20.04", "22.04", "24.04", "26.04"),
+}
+
+# CentOS / CentOS Stream 在 host_target 中映射到 rhel 同步库；CentOS Stream 的包版本与
+# 模块流可能与 RHEL 官方修复版本存在差异，存在误报/漏报风险。这里只在展示/报告层标注风险，
+# 不改变 host_target 的映射行为（P1-4）。
+CENTOS_STREAM_RISK_NOTE = (
+    "CentOS Stream 当前套用 RHEL 同步数据，包版本与模块流可能与 RHEL 存在差异，"
+    "存在误报或漏报风险，请结合目标机 dnf updateinfo 与发行版公告复核"
+)
+
+
+def synced_release_supported(distro: str | None, rel: str, meta: dict | None = None) -> bool:
+    """判断 (同步库发行版键, 版本) 是否在已同步数据覆盖范围内。
+
+    - 有静态 series 白名单的发行版（当前仅 Ubuntu）先过白名单；
+    - 同步库元数据带 distros 清单时，还要求该版本实际出现在清单中。
+    """
+    if not distro or not rel:
+        return False
+    allowed = SUPPORTED_SERIES.get(distro)
+    if allowed is not None and rel not in allowed:
+        return False
+    if isinstance(meta, dict):
+        if isinstance(meta.get("meta"), dict):
+            meta = meta["meta"]
+        distros = meta.get("distros")
+        if isinstance(distros, dict):
+            if distro not in distros or rel not in (distros.get(distro) or []):
+                return False
+    return True
+
+
+def centos_stream_risk(os_release: dict | None, distro: str | None = None) -> str:
+    """主机若为 CentOS Stream 且映射到 RHEL 同步库，返回误报/漏报风险提示，否则返回空串。"""
+    osr = os_release or {}
+    oid = (osr.get("id") or "").strip().lower()
+    if distro == "rhel" and oid == "centos":
+        markers = " ".join(str(osr.get(k) or "") for k in ("pretty_name", "version", "version_id")).lower()
+        if "stream" in markers:
+            return CENTOS_STREAM_RISK_NOTE
+    return ""
+
+
 def host_target(os_id: str, version_id: str, version: str = "") -> tuple[str | None, str, str]:
     """把主机 /etc/os-release 的 ID / VERSION_ID 映射为 (同步库发行版键, 版本, 包体系)。
 

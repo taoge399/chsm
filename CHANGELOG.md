@@ -4,6 +4,26 @@
 
 版本遵循 SemVer，来源为签名 tag；格式参考 Keep a Changelog。
 
+## [基线适配 P1-1 / P1-4：同步库 series 白名单与 CentOS Stream 风险标注 2026-12-23]
+
+### Fixed
+- **P1-1 Ubuntu 16.04/18.04 误标为「发行版修复版本库」**：`vulnver` 新增同步库 series 白名单
+  `SUPPORTED_SERIES`（Ubuntu 20.04 / 22.04 / 24.04 / 26.04，与 `vulnsync.UBUNTU_SERIES` 一致）与
+  `synced_release_supported`（静态白名单 + 同步库元数据 `distros` 清单双重校验）；
+  `vulnscan._host_scope` 对不在白名单的版本明确降级为「已同步库未收录，仅检查端口」并列出 Ubuntu 已覆盖
+  series，不再显示「发行版修复版本库」；`evaluate_synced` 对白名单外版本不参与匹配。
+- **P0-2 白名单边界补漏**：`_distro_token` 仅将 `NAME="CentOS Linux"` 识别为 CentOS；无 `os-release` 的
+  `redhat-release` 回退样本（`CentOS`）仅按 6.8 放行，os_name 不含 `Stream` 的 CentOS Stream 8 样本不再被
+  误判为 `verified`（保持 `pending`，只允许只读体检蓝图）。
+
+### Changed
+- **P1-4 CentOS Stream 套用 RHEL 数据的风险标注（不改变映射）**：`vulnver.host_target` 映射保持不变，
+  新增 `CENTOS_STREAM_RISK_NOTE` / `centos_stream_risk`；扫描结果的比对基线（`scope`）与同步库命中项
+  `note` 标注误报/漏报风险，提示结合目标机 `dnf updateinfo` 复核；前端漏洞扫描说明、README 与架构文档同步标注。
+
+### 测试
+- 先补 5 条失败测试复现上述缺陷，再实现；最终单测 395/0（原 390）、端到端 149/0、`regression.py --full` 70/0。
+
 ## [应用漏洞库（NVD CPE 在线同步）2026-12-23]
 
 ### Added

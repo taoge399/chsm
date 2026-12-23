@@ -3067,7 +3067,7 @@ function paintVulnResult() {
     </div>
     ${hostCards || '<div class="card pad mt12"><div class="empty"><div class="empty-text">本次扫描没有主机结果</div></div></div>'}
     <div class="small muted" style="margin-top:10px">${ico('info')} ${v.db && v.db.mode === 'synced'
-      ? '命中项依据各发行版官方安全通告的修复版本比对（dpkg/rpm/apk 版本语义），不依赖上游版本区间；同步库未收录的 RPM 发行版（如 CTyunOS、麒麟）改读目标机仓库安全通告（dnf updateinfo）比对；模块流、ESM 等定制通道与仓库无安全通告元数据的发行版请结合人工复核。'
+      ? '命中项依据各发行版官方安全通告的修复版本比对（dpkg/rpm/apk 版本语义），不依赖上游版本区间；同步库未收录的发行版（如 Ubuntu 16.04/18.04、CTyunOS、麒麟）降级为“已同步库未收录，仅检查端口”或改读目标机仓库安全通告（dnf updateinfo）；CentOS Stream 当前套用 RHEL 数据，包版本与模块流可能存在差异，误报/漏报风险已在比对基线中标注；模块流、ESM 等定制通道请结合人工复核。'
       : '当前使用内置示例特征（版本区间匹配），发行版回移植补丁可能不体现为版本号变化，处置前请人工复核；建议先同步发行版漏洞库。'}</div>`;
 }
 

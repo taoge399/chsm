@@ -532,6 +532,12 @@ for _args, _want in _p02_cases:
         _p02_bad.append((_args, _want, _got))
 check("兼容性按「发行版+版本+架构」真机白名单判定，其余 pending",
       not _p02_bad, str(_p02_bad[:3]))
+check("CentOS Stream 8 样本（os_name 不含 Stream）不被 _distro_token 误判为 verified",
+      assets_partial._initial_compat("rhel", "CentOS", "8", "x86_64") == "pending"
+      and assets_partial._initial_compat("rhel", "CentOS 8", "8", "x86_64") == "pending"
+      and assets_partial._initial_compat("rhel", "CentOS", "6.8", "x86_64") == "verified",
+      (assets_partial._initial_compat("rhel", "CentOS", "8", "x86_64"),
+       assets_partial._initial_compat("rhel", "CentOS 8", "8", "x86_64")))
 
 print("== 部署形态去厂商化 ==")
 from app.services import assets as assets_svc  # noqa: E402
@@ -1655,6 +1661,42 @@ _sc_err = vulnscan._host_scope(dict(_facts_native, native_advisory_ok=False,
                                     native_advisories=[]), {"meta": {}})
 check("比对基线：仓库安全通告不可用时说明原因并保留未收录提示",
       "已同步库未收录" in _sc_err and "读取仓库安全通告失败" in _sc_err, _sc_err)
+_meta_synced = {"format": vulnsync.FORMAT,
+                "distros": {"ubuntu": ["20.04", "22.04", "24.04", "26.04"], "rhel": ["8"]}}
+
+
+def _u_facts(vid, ver=""):
+    return {"os_release": {"id": "ubuntu", "version_id": vid, "version": ver or vid},
+            "native_advisory_ok": False}
+
+
+_u16 = vulnscan._host_scope(_u_facts("16.04", "16.04.7 LTS"), _meta_synced)
+_u18 = vulnscan._host_scope(_u_facts("18.04", "18.04.6 LTS"), _meta_synced)
+_u20 = vulnscan._host_scope(_u_facts("20.04", "20.04.6 LTS"), _meta_synced)
+check("Ubuntu 16.04/18.04 明确降级为已同步库未收录，不显示发行版修复版本库",
+      "已同步库未收录" in _u16 and "发行版修复版本库" not in _u16
+      and "已同步库未收录" in _u18 and "发行版修复版本库" not in _u18
+      and "发行版修复版本库" in _u20 and "已同步库未收录" not in _u20,
+      (_u16, _u18, _u20))
+_u16_nometa = vulnscan._host_scope(_u_facts("16.04", "16.04.7 LTS"), {"format": vulnsync.FORMAT})
+check("无 distros 元数据时仍按同步 series 白名单降级 Ubuntu 16.04",
+      "已同步库未收录" in _u16_nometa and "发行版修复版本库" not in _u16_nometa, _u16_nometa)
+_syn_old = {"meta": _meta_synced,
+            "index": {("ubuntu", "16.04", "openssl"): [("9.9-1", "USN-X", "high", "old", "CVE-OLD", "")]}}
+_fs_u16 = vulnscan.evaluate_synced({**_u_facts("16.04", "16.04.7 LTS"),
+                                    "packages": {"openssl": "1.0-1"}, "pkg_source": {}, "pkg_system": "dpkg"},
+                                   _syn_old)
+check("Ubuntu 16.04 不在已同步 series 白名单时不做同步库匹配",
+      _fs_u16 == [], str(_fs_u16)[:120])
+_stream_facts = {"os_release": {"id": "centos", "version_id": "8", "version": "8",
+                                "pretty_name": "CentOS Stream 8"},
+                 "native_advisory_ok": False}
+_sc_stream = vulnscan._host_scope(_stream_facts, _meta_synced)
+check("CentOS Stream 套用 RHEL 数据的误报/漏报风险标注在比对基线中",
+      "CentOS Stream" in _sc_stream and "误报" in _sc_stream and "漏报" in _sc_stream
+      and "发行版修复版本库" in _sc_stream
+      and vulnver.host_target("centos", "8", "8") == ("rhel", "8", "rpm"),
+      _sc_stream)
 _appjs_n = (ROOT / "frontend/assets/app.js").read_text(encoding="utf-8")
 check("前端：仓库安全通告无命中提示与底部说明覆盖未收录 RPM 发行版",
       "未发现适用的仓库安全通告" in _appjs_n and "改读目标机仓库安全通告" in _appjs_n)

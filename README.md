@@ -113,15 +113,17 @@ python tools/vuln_sync.py --from-dir D:/cache   # 用本地已下载的原始文
 ```
 
 - 数据源：OSV.dev 的 Debian / Alpine / Rocky Linux / AlmaLinux / Red Hat / openEuler / openSUSE 生态，以及
-  Canonical Ubuntu CVE OVAL（focal / jammy / noble / resolute）。单源失败不影响其他源；全部失败不覆盖旧库。
+  Canonical Ubuntu CVE OVAL（focal / jammy / noble / resolute，即 20.04 / 22.04 / 24.04 / 26.04）。单源失败不影响其他源；全部失败不覆盖旧库。
+  Ubuntu 16.04 / 18.04 不在已同步 series 白名单内，扫描结果明确降级为「已同步库未收录，仅检查端口」，不会显示为「发行版修复版本库」。
 - 每个源下载、转换完成后立即删除原始文件，只保留 gzip 紧凑库（约 23.8 MB；空库首次加载约 3 秒）。
 - 依赖仅 Python 标准库（`urllib` / `gzip` / `bz2` / `xml.etree` / `sqlite3`）；同步过程写审计 `vuln.sync`。
 - 边界：同步库未收录的 RPM 发行版读取目标机 `dnf updateinfo` 仓库安全通告，目标机无 dnf / 仓库无 updateinfo 时仅做端口检查；内核 CVE、模块流（RHEL EUS/EUS 之外子通道）、Ubuntu ESM、代码仓库依赖包不在比对范围。
+- 风险标注（P1-4）：CentOS / CentOS Stream 仍映射到 RHEL 同步库，但 CentOS Stream 的包版本与模块流可能与 RHEL 官方修复版本存在差异，**存在误报/漏报风险**；扫描结果的比对基线与命中项说明会标注该提示，建议结合目标机 `dnf updateinfo` 与发行版公告复核。
 
 ## 测试与自检
 
 ```bash
-python tests/test_units.py        # 390 项纯函数单测（比较语义/配置改写/缺失状态/账户与哈希解析/rpm 提供关系/指纹去重/SysV 与 openSUSE 兼容/规则包校验/蓝图/回滚/版本比较（dpkg/rpm/apk）/同步库转换与比对/监听端口解析/脚本字段校验/NVD CPE 应用漏洞库解析与匹配）
+python tests/test_units.py        # 395 项纯函数单测（比较语义/配置改写/缺失状态/账户与哈希解析/rpm 提供关系/指纹去重/SysV 与 openSUSE 兼容/规则包校验/蓝图/回滚/版本比较（dpkg/rpm/apk）/同步库转换与比对/监听端口解析/脚本字段校验/NVD CPE 应用漏洞库解析与匹配）
 python tests/api_flow.py          # 149 项 HTTP 端到端回归（自起临时服务，跑完整主流程 + 安全与输入边界）
 python tests/regression.py        # 静态契约回归（路由/规则包/蓝图/构建复现/前端/迁移/文档数字，秒级）
 python tests/regression.py --full # 串跑上面两套动态回归并核对文档里写的断言数

@@ -180,7 +180,22 @@ def _host_scope(facts: dict, synced_meta: dict | None) -> str:
             msg += f"（{facts['native_advisory_error']}）"
         return msg
     label = vulnsync.DISTRO_LABEL.get(distro, distro)
-    return f"{label} {rel} · 发行版修复版本库（{pkg_sys}）"
+    base = f"{label} {rel}".strip()
+    risk = vulnver.centos_stream_risk(osr, distro)
+    if not vulnver.synced_release_supported(distro, rel, synced_meta):
+        msg = f"{base} · 已同步库未收录，仅检查端口"
+        supported = vulnver.SUPPORTED_SERIES.get(distro)
+        if supported:
+            msg += f"（当前同步库仅覆盖 {label} {' / '.join(supported)}）"
+        if facts.get("native_advisory_error"):
+            msg += f"（{facts.get('native_advisory_error')}）"
+        if risk:
+            msg += f"；风险提示：{risk}"
+        return msg
+    scope = f"{base} · 发行版修复版本库（{pkg_sys}）"
+    if risk:
+        scope += f"；风险提示：{risk}"
+    return scope
 
 
 def db_info() -> dict:
@@ -260,10 +275,13 @@ def evaluate_synced(facts: dict, synced: dict) -> list[dict]:
     distro, rel, default_sys = vulnver.host_target(osr.get("id"), osr.get("version_id"), osr.get("version") or "")
     if not distro or not rel:
         return []
+    if not vulnver.synced_release_supported(distro, rel, synced.get("meta") or {}):
+        return []
     pkg_sys = facts.get("pkg_system") or default_sys
     packages = facts.get("packages") or {}
     pkg_src = facts.get("pkg_source") or {}
     distro_label = vulnsync.DISTRO_LABEL.get(distro, distro)
+    risk_note = vulnver.centos_stream_risk(osr, distro)
     hits: dict[str, tuple] = {}
     for name, ver in packages.items():
         src = pkg_src.get(name) or []
@@ -309,7 +327,8 @@ def evaluate_synced(facts: dict, synced: dict) -> list[dict]:
             "advice": f"升级 {name} 到 {fixed} 或更高版本（使用发行版包管理器更新并重启相关服务）",
             "confidence": "高",
             "note": f"依据 {distro_label} {rel} 官方安全通告 {adv} 的修复版本比对；{pkg_sys} 版本语义；"
-                    "模块流 / ESM 等定制通道请结合复核。",
+                    "模块流 / ESM 等定制通道请结合复核。"
+                    + (f" 风险提示：{risk_note}。" if risk_note else ""),
             "ref": ref or "",
             "evidence": f"已安装 {name} {ver}，低于修复版本 {fixed}",
         })
