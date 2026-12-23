@@ -4,6 +4,19 @@
 
 版本遵循 SemVer，来源为签名 tag；格式参考 Keep a Changelog。
 
+## [修复 CTyunOS 扫描结果展示 2026-12-23]
+
+### Fixed
+- **漏洞结果页汇总句被 flex 拆成多列**：`.vuln-host-summary` 为 flex 容器而文本与 `<b>` 直接作为弹性项目，
+  整句被拆散排成多列看似乱码；现把正文包进 `.vuln-host-summary-text`（`flex:1; min-width:0`）保持单段换行。
+- **仓库通告描述中的 Python 列表字面量按乱码展示**：CTyunOS 的 `dnf updateinfo info` 部分 Description 为
+  `['...', '...']` 序列化文本（含字面 `\n` 与转发邮件头），此前直接截断 400 字符后显示。新增
+  `services/advisory_text.py` 统一清洗：完整/被截断的列表字面量均还原为可读文本，去掉邮件头、分隔线与
+  变更日志，先清洗后截断；解析新通告与读取历史扫描记录（`get_scan`）都走同一清洗，旧记录中的碎片标题
+  退回「安全通告 <通告号> 的修复项（详见发行版安全公告）」。
+- 单测新增 5 项（337 → 342），覆盖列表字面量/截断字面量/普通 `\n` 转义清洗、历史记录清洗与汇总条布局契约；
+  文档数字同步：`CONSTRAINTS.md`（实测 475 项 = 单测 342 + 端到端 133）、`README.md`、`docs/10-baseline-standards.md`。
+
 ## [未收录 RPM 发行版读取仓库安全通告（CTyunOS）2026-12-23]
 
 ### Added

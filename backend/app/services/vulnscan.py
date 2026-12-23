@@ -25,7 +25,7 @@ from ..core import config, db
 from ..core.auth import require
 from ..core.errors import ApiError, E_INTERNAL, E_NOT_FOUND, E_PARAM
 from ..executors.base import get_executor
-from . import assets as assets_svc
+from . import advisory_text, assets as assets_svc
 from . import policy, vulnsync, vulnver
 
 SEV_RANK = {"critical": 4, "high": 3, "medium": 2, "low": 1}
@@ -332,8 +332,8 @@ def evaluate_native(facts: dict, distro_label: str = "") -> list[dict]:
         sev = adv.get("severity") or "medium"
         if sev not in SEV_RANK:
             sev = "medium"
-        adv_title = (adv.get("title") or "").strip()
-        desc = (adv.get("description") or "").strip()
+        adv_title = advisory_text.clean_advisory_text(adv.get("title") or "", limit=120)
+        desc = advisory_text.clean_advisory_text(adv.get("description") or "", limit=400)
         short = desc if len(desc) <= 150 else desc[:147].rstrip() + "…"
         title = short or adv_title or adv_id
         ids = [c for c in (adv.get("cves") or []) if c] or ([adv_id] if adv_id else [])
@@ -575,11 +575,36 @@ def list_scans(limit: int = 20) -> list[dict]:
     return out
 
 
+def _sanitize_scan_payload(payload: dict) -> dict:
+    """读取历史扫描结果时清洗仓库通告文本（旧版本直接截断过列表字面量，展示会像乱码）。"""
+    if not isinstance(payload, dict):
+        return payload
+    for host in payload.get("hosts") or []:
+        if not isinstance(host, dict):
+            continue
+        for f in host.get("findings") or []:
+            if not isinstance(f, dict) or not f.get("advisory"):
+                continue
+            if f.get("title"):
+                clean_title = advisory_text.clean_advisory_text(f["title"], limit=150)
+                # 旧记录只存了截断后的转发邮件头时，清洗后可能为空或只剩标题碎片：退回通告级说明
+                f["title"] = (clean_title if len(clean_title) >= 20
+                              else f"安全通告 {f.get('advisory') or ''} 的修复项（详见发行版安全公告）".strip())
+            note = f.get("note") or ""
+            if note:
+                head, sep, tail = note.partition("rpm 版本语义。")
+                if sep:
+                    f["note"] = (head + sep + " " + advisory_text.clean_advisory_text(tail, limit=200)).strip()
+                else:
+                    f["note"] = advisory_text.clean_advisory_text(note, limit=400)
+    return payload
+
+
 def get_scan(scan_id: str) -> dict:
     row = db.query_one("SELECT * FROM vuln_scans WHERE id=?", (scan_id,))
     if not row:
         raise ApiError(E_NOT_FOUND, "扫描记录不存在", 404)
-    return db.dec(row["payload"], {}) or {}
+    return _sanitize_scan_payload(db.dec(row["payload"], {}) or {})
 
 
 def start_sync(user: dict) -> dict:

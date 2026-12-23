@@ -28,7 +28,7 @@ import time
 
 from ..core import config, db, vault
 from ..rules import engine
-from ..services import vulnver
+from ..services import advisory_text, vulnver
 from .base import ActionResult, Executor, Probe, ScriptResult, StateRead, truncate_output
 
 BACKUP_DIR = "/var/backups/chsm"
@@ -1031,7 +1031,8 @@ def parse_dnf_advisory_info(output: str) -> dict[str, dict]:
             if c not in cves:
                 cves.append(c)
         cur["cves"] = cves
-        cur["description"] = _collapse_ws(" ".join(desc_parts))[:400]
+        # 先清洗再截断：仓库描述可能是被序列化的列表字面量，先截断会留下半截引号/括号
+        cur["description"] = advisory_text.clean_advisory_text(" ".join(desc_parts), limit=400)
         cur["severity"] = _DNF_SEV_MAP.get((cur.get("severity") or "").strip().lower(), "medium")
         if not cur.get("title"):
             cur["title"] = cur["description"][:80]
@@ -1067,7 +1068,7 @@ def parse_dnf_advisory_info(output: str) -> dict[str, dict]:
                 cur["severity"] = val
                 last_field = "Severity"
             elif key == "Title":
-                cur["title"] = val or cur.get("title") or ""
+                cur["title"] = advisory_text.clean_advisory_text(val, limit=120) or cur.get("title") or ""
                 last_field = "Title"
             else:
                 last_field = key

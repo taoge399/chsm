@@ -107,7 +107,7 @@ python tools/vuln_sync.py --from-dir D:/cache   # 用本地已下载的原始文
 ## 测试与自检
 
 ```bash
-python tests/test_units.py        # 337 项纯函数单测（比较语义/配置改写/缺失状态/账户与哈希解析/rpm 提供关系/指纹去重/SysV 与 openSUSE 兼容/规则包校验/蓝图/回滚/版本比较（dpkg/rpm/apk）/同步库转换与比对/监听端口解析/脚本字段校验）
+python tests/test_units.py        # 342 项纯函数单测（比较语义/配置改写/缺失状态/账户与哈希解析/rpm 提供关系/指纹去重/SysV 与 openSUSE 兼容/规则包校验/蓝图/回滚/版本比较（dpkg/rpm/apk）/同步库转换与比对/监听端口解析/脚本字段校验）
 python tests/api_flow.py          # 133 项 HTTP 端到端回归（自起临时服务，跑完整主流程 + 安全与输入边界）
 python tests/regression.py        # 静态契约回归（路由/规则包/蓝图/构建复现/前端/迁移/文档数字，秒级）
 python tests/regression.py --full # 串跑上面两套动态回归并核对文档里写的断言数

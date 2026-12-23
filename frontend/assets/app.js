@@ -2994,7 +2994,7 @@ function paintVulnResult() {
       const sevBits = vulnSevBits(counts);
       const topPkgs = groups.filter((g) => !g.exposure && g.top !== 'low').slice(0, 4).map((g) => `${g.pkg}（${sevLabel(g.top)} ${g.items.length}）`);
       bodyHtml = `<div class="vuln-host-summary">
-        ${ico('info')} 本机共 <b>${findings.length}</b> 项疑似漏洞，按软件包归并为 <b>${groups.length}</b> 组：${esc(sevBits)}。${topPkgs.length ? `优先处理：<b>${esc(topPkgs.join('、'))}</b>。` : ''}每组已给出建议升级版本与参考命令，点开可查看具体 CVE。
+        ${ico('info')}<div class="vuln-host-summary-text">本机共 <b>${findings.length}</b> 项疑似漏洞，按软件包归并为 <b>${groups.length}</b> 组：${esc(sevBits)}。${topPkgs.length ? `优先处理：<b>${esc(topPkgs.join('、'))}</b>。` : ''}每组已给出建议升级版本与参考命令，点开可查看具体 CVE。</div>
       </div>
       <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">
         <button class="btn sm ghost" onclick="toggleAllVulnPkgs('vres-${hIdx}', true)">全部展开</button>

@@ -1624,6 +1624,56 @@ check("比对基线：仓库安全通告不可用时说明原因并保留未收�
 _appjs_n = (ROOT / "frontend/assets/app.js").read_text(encoding="utf-8")
 check("前端：仓库安全通告无命中提示与底部说明覆盖未收录 RPM 发行版",
       "未发现适用的仓库安全通告" in _appjs_n and "改读目标机仓库安全通告" in _appjs_n)
+# 通告描述清洗：CTyunOS 仓库元数据偶见 Python 列表字面量（含字面 \n 与转发邮件头）
+from app.services import advisory_text  # noqa: E402
+_list_desc = (
+    "['-------- Forwarded Message --------', 'Date: Tue, 26 May 2026 14:29:50 +0200', "
+    "'Release Announcements\\n--------------------\\n\\nThis is a security release in order to "
+    "address the following defects:\\n\\no CVE-2026-3012:   auto-enrolment GPO installing CA "
+    "certificate over http', 'Changes\\n-------\\n\\no  Douglas Bagnall']"
+)
+_dnf_info2 = (
+    "===============================================================================\n"
+    "  samba security update\n"
+    "===============================================================================\n"
+    "  Update ID: CTyunOS-SA-2026-30615\n"
+    "       CVEs: CVE-2026-3012\n"
+    "       CVEs: CVE-2026-3238\n"
+    "Description: " + _list_desc + "\n"
+    "   Severity: Critical\n"
+)
+_info2 = ssh.parse_dnf_advisory_info(_dnf_info2)["CTyunOS-SA-2026-30615"]
+check("通告描述清洗：列表字面量还原为可读文本并去掉邮件头/变更日志",
+      _info2["description"].startswith("This is a security release")
+      and "auto-enrolment GPO" in _info2["description"]
+      and "Forwarded Message" not in _info2["description"]
+      and "\\n" not in _info2["description"] and "['" not in _info2["description"]
+      and "Douglas" not in _info2["description"], _info2["description"][:200])
+_trunc_desc = "['-------- Forwarded Message --------', 'Date: Tue, 26 May 2026 14:29:50 +0200', 'Hi, I would like to disclose CVE-2026-36849, a denial of service vulnerability in libtiff. An issue in libtiff v4.7.1 all"
+_clean_trunc = advisory_text.clean_advisory_text(_trunc_desc, limit=150)
+check("通告描述清洗：历史记录中被截断的列表字面量也能提取可读文本",
+      _clean_trunc.startswith("Hi, I would like to disclose CVE-2026-36849")
+      and "['" not in _clean_trunc and "Forwarded Message" not in _clean_trunc, _clean_trunc[:120])
+check("通告描述清洗：普通文本中的字面 \\n 转义被还原为空格，超长截断带省略号",
+      advisory_text.clean_advisory_text("line1\\nline2\\tline3", limit=12) == "line1 line2…",
+      advisory_text.clean_advisory_text("line1\\nline2\\tline3", limit=12))
+_old_scan = {"hosts": [{"findings": [
+    {"advisory": "CTyunOS-SA-2026-30615", "title": _trunc_desc[:150],
+     "note": "依据 CTyunOS 官方安全通告 CTyunOS-SA-2026-30615（dnf updateinfo）；rpm 版本语义。 " + _trunc_desc[:200]},
+    {"advisory": "CTyunOS-SA-2026-30615", "title": "['-------- Forwarded Message --------', 'Date: Tue, 26 May 2026 14:29:50 +0200', 'Release Annou…",
+     "note": ""},
+    {"advisory": "", "title": "常规条目不受影响", "note": ""},
+]}]}
+_san = vulnscan._sanitize_scan_payload(_old_scan)["hosts"][0]["findings"]
+check("历史扫描结果读取清洗：旧列表字面量标题被还原，碎片标题退回通告说明，非仓库条目不动",
+      _san[0]["title"].startswith("Hi, I would like") and "['" not in _san[0]["title"]
+      and "['" not in _san[0]["note"]
+      and "CTyunOS-SA-2026-30615" in _san[1]["title"] and "['" not in _san[1]["title"]
+      and _san[2]["title"] == "常规条目不受影响", str(_san)[:300])
+_appcss_n = (ROOT / "frontend/assets/style.css").read_text(encoding="utf-8")
+check("前端：漏洞汇总条文本包在独立块内，避免 flex 把整句拆成多列",
+      '<div class="vuln-host-summary-text">本机共' in _appjs_n
+      and ".vuln-host-summary-text" in _appcss_n)
 
 _buf = pathlib.Path(tempfile.mkdtemp(prefix="chsm-vulnunit-"))
 _zip = _buf / "rocky.zip"
