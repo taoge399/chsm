@@ -131,6 +131,11 @@ check("公共白名单内的路由都已注册",
       all(any(m == pm and p.match(path) for m, p, _ in ROUTES) for pm, path in http_mod.PUBLIC))
 check("全部路由 handler 可调用", all(callable(fn) for _, _, fn in ROUTES))
 check("未注册路径不匹配任何路由", http_mod.match("GET", "/api/v1/definitely-not-a-route")[0] is None)
+app_routes = {(m, p.pattern) for m, p, _ in ROUTES if "/appscan/" in p.pattern}
+check("应用漏洞扫描 4 条路由已注册（meta / scan / scans / scans/{id}）",
+      app_routes == {("GET", r"^/api/v1/appscan/meta$"), ("POST", r"^/api/v1/appscan/scan$"),
+                     ("GET", r"^/api/v1/appscan/scans$"), ("GET", r"^/api/v1/appscan/scans/(?P<scan_id>[^/]+)$")},
+      sorted(app_routes))
 
 # ---------------------------------------------------------------- 3. 规则包 / 引擎 / 蓝图契约
 
@@ -201,6 +206,34 @@ check("只读核查蓝图为 check_only 且覆盖全量", bps["bp-check-linux"].
 ov_bad = [f"{k}:{c}" for k, b in bps.items() for c in (b.get("overrides") or {}) if c not in all_codes]
 check("蓝图 overrides 只覆盖存在的规则", not ov_bad, ov_bad[:5])
 
+print("== 应用漏洞规则包契约 ==")
+from app.services import appvuln as _appvuln  # noqa: E402
+
+app_pack_raw = json.loads(read("rules/appvuln/app-vuln.json"))
+app_rules = app_pack_raw.get("rules") or []
+app_ids = [r.get("id") for r in app_rules]
+app_risky = app_pack_raw.get("risky_ports") or []
+app_unauth = app_pack_raw.get("unauth_rules") or []
+app_rule_errs = []
+for r in app_rules:
+    if not r.get("id") or not r.get("product") or r.get("severity") not in ("critical", "high", "medium", "low"):
+        app_rule_errs.append(f"{r.get('id')}:fields")
+    if not str(r.get("ref", "")).startswith("https://nvd.nist.gov/vuln/detail/CVE-"):
+        app_rule_errs.append(f"{r.get('id')}:ref")
+    if _appvuln.parse_product_version(r.get("lt") or r.get("gte")) is None:
+        app_rule_errs.append(f"{r.get('id')}:range")
+    if r.get("gte") and _appvuln.parse_product_version(r["gte"]) is None:
+        app_rule_errs.append(f"{r.get('id')}:gte")
+check("应用漏洞规则包字段完整、编号唯一、版本边界可解析",
+      len(app_rules) == 6 and len(set(app_ids)) == len(app_ids) and not app_rule_errs, app_rule_errs)
+check("应用漏洞高危端口与未授权规则编号唯一",
+      len(app_risky) == 29 and len({int(p["port"]) for p in app_risky}) == len(app_risky)
+      and len(app_unauth) == 4 and len({u["id"] for u in app_unauth}) == len(app_unauth)
+      and {u["service"] for u in app_unauth} == {"redis", "memcached", "docker", "elasticsearch"})
+check("规则包加载器可读取且产品清单一致",
+      _appvuln.pack_info()["rule_count"] == 6
+      and set(_appvuln.pack_info()["products"]) == {"openssh", "apache", "nginx"})
+
 # ---------------------------------------------------------------- 4. 构建脚本可复现
 
 print("== 规则包构建脚本可复现 ==")
@@ -251,6 +284,8 @@ latest_v = max(versions)
 check("迁移版本号从 1 连续递增且无重复", versions == list(range(1, latest_v + 1)), versions)
 check("v12 迁移为 assets 增加 status_detail 列",
       any("status_detail" in stmt for v, stmts in db.MIGRATIONS if v == 12 for stmt in stmts))
+check("v13 迁移创建应用漏洞扫描记录表 app_scans",
+      any("CREATE TABLE IF NOT EXISTS app_scans" in stmt for v, stmts in db.MIGRATIONS if v == 13 for stmt in stmts))
 
 probe_code = (
     "import json, sys\n"
@@ -276,7 +311,7 @@ with tempfile.TemporaryDirectory(prefix="chsm-migrate-") as var_dir:
     check("重复初始化幂等（第二次不重复执行迁移）", bool(mig) and mig["r2"]["applied"] == [], mig.get("r2"))
     check("迁移后 assets 表含 status_detail 列", bool(mig) and "status_detail" in mig.get("cols", []))
     need_tables = {"users", "sessions", "assets", "orders", "tasks", "task_steps", "audit_logs",
-                   "scripts", "script_runs", "rule_packs", "rule_pack_rules", "vuln_scans"}
+                   "scripts", "script_runs", "rule_packs", "rule_pack_rules", "vuln_scans", "app_scans"}
     check("迁移后核心业务表齐备", need_tables <= set(mig.get("tables", [])),
           sorted(need_tables - set(mig.get("tables", []))))
 

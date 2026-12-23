@@ -4,6 +4,30 @@
 
 版本遵循 SemVer，来源为签名 tag；格式参考 Keep a Changelog。
 
+## [应用漏洞扫描（公网暴露面主动探测）2026-12-23]
+
+### Added
+- **漏洞扫描页新增「应用漏洞」页签**，与系统漏洞（读取主机已装包版本）互补：从网络侧主动连接目标地址，
+  发现开放端口、服务指纹与已知版本漏洞，结果按端口归组展示证据、处置建议与参考通告，探测历史独立保存。
+- **纯 Python 标准库探测引擎**（`services/netprobe.py`）：不依赖 nmap 二进制或 `python-nmap`（后者只是
+  nmap 的命令行封装，仍需安装 nmap）。TCP connect（非阻塞 + select，区分 open / closed / filtered）
+  默认扫描 141 个常用端口；服务识别覆盖 SSH / FTP / SMTP / IMAP / POP3 / MySQL / MariaDB / Redis /
+  Memcached / Docker API / Elasticsearch / Jenkins 及 HTTP(S) 通用指纹；TLS 握手记录协议版本、加密套件，
+  内置最小 X.509 DER 解析（主题、签发者、有效期、自签名、SAN），可选深度探测 TLS 1.0/1.1 是否仍可用；
+  HTTP 解析状态、标题、Server/X-Powered-By、缺失安全响应头；Redis `INFO server`、Memcached `version`
+  等只读命令判断未授权访问。不登录、不爆破、不执行漏洞利用、不修改目标主机。
+- **目标地址策略**：默认探测资产登记的业务（私网）IP，未登记时回退管理 IP，界面可显式切换为管理 IP；
+  请求可带自定义 `ports`（最多 512 个）与 `deep`；`POST /api/v1/appscan/scan`、`GET /api/v1/appscan/meta`、
+  `GET /api/v1/appscan/scans`、`GET /api/v1/appscan/scans/{id}`，审计动作 `appscan.scan`。
+- **应用漏洞规则包** `rules/appvuln/app-vuln.json`（`services/appvuln.py` 加载匹配）：6 条公开版本边界明确的
+  CVE（OpenSSH regreSSHion / ssh-agent / Terrapin，Apache 2.4.49 路径穿越与修复不完整，nginx resolver 越界写）、
+  29 条高危端口暴露规则、4 类未授权访问规则（Redis / Memcached / Docker API / Elasticsearch），以及 TLS 旧协议、
+  证书过期/即将到期/自签名、HTTP 安全响应头缺失等配置弱项；命中项统一标注置信度与「疑似」边界。
+- **数据库迁移 v13** 新增 `app_scans` 记录表；每条风险项带端口、服务、产品版本、证据与处置建议。
+- **测试**：单测新增 30 项（342 → 372），端到端新增 13 项（133 → 146），静态契约新增 5 项（56 → 61），
+  合计 518 项可运行断言；覆盖 HTTP/横幅/证书 DER 解析、版本区间匹配、风险项判定、本地真实套接字探测、
+  端口/目标模式/深度参数校验、迁移与 API 闭环。
+
 ## [修复 CTyunOS 扫描结果展示 2026-12-23]
 
 ### Fixed

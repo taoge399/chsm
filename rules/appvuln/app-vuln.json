@@ -1,0 +1,324 @@
+{
+  "version": "2026.12.1",
+  "updated_at": "2026-12-23",
+  "notes": "应用漏洞扫描规则包：面向经网络可达的对外服务端口，基于服务指纹（产品 + 版本）匹配公开版本边界明确的已知漏洞，并给出高危端口暴露、未授权访问与 TLS/HTTP 配置弱项判定。版本来自服务横幅或响应头，可能被修改、隐藏或回移植补丁，命中项属于「疑似」，需结合厂商公告与人工复核；不执行登录后验证与漏洞利用验证。",
+  "rules": [
+    {
+      "id": "CVE-2024-6387",
+      "product": "openssh",
+      "product_label": "OpenSSH",
+      "title": "OpenSSH sshd 未认证远程代码执行（regreSSHion）",
+      "severity": "critical",
+      "gte": "8.5p1",
+      "lt": "9.8p1",
+      "fixed": "OpenSSH 9.8p1（或发行版回移植该修复的安全更新）",
+      "confidence": "中",
+      "advice": "升级 openssh-server 到发行版最新安全版本并重启 sshd；无法立即升级时用防火墙限制 22 端口来源，或临时降低 LoginGraceTime / MaxStartups。",
+      "note": "上游公告：受影响版本 8.5p1 至 9.7p1，9.8p1 修复；依赖 glibc 的 Linux 环境，部分发行版已回移植补丁但横幅版本不变。",
+      "ref": "https://nvd.nist.gov/vuln/detail/CVE-2024-6387"
+    },
+    {
+      "id": "CVE-2023-38408",
+      "product": "openssh",
+      "product_label": "OpenSSH",
+      "title": "OpenSSH ssh-agent PKCS#11 远程代码执行",
+      "severity": "high",
+      "lt": "9.3p2",
+      "fixed": "OpenSSH 9.3p2（或发行版回移植该修复的安全更新）",
+      "confidence": "中",
+      "advice": "升级 openssh 客户端相关软件包到发行版最新版本；不可信环境避免使用 ssh-agent 转发（ForwardAgent no）。",
+      "note": "上游公告：9.3p2 修复；利用需要目标 ssh-agent 被转发且加载 PKCS#11 模块，横幅版本可能未包含发行版回移植补丁。",
+      "ref": "https://nvd.nist.gov/vuln/detail/CVE-2023-38408"
+    },
+    {
+      "id": "CVE-2023-48795",
+      "product": "openssh",
+      "product_label": "OpenSSH",
+      "title": "OpenSSH SSH 协议前缀截断（Terrapin）",
+      "severity": "medium",
+      "lt": "9.6p1",
+      "fixed": "OpenSSH 9.6p1（或发行版回移植 strict KEX 的更新）",
+      "confidence": "中",
+      "advice": "升级 OpenSSH 到发行版最新版本，或在 sshd_config 禁用受影响的 ChaCha20-Poly1305 / CBC-EtM 算法。",
+      "note": "上游公告：9.6p1 增加 strict KEX 扩展修复；中间人条件下才可利用，发行版可能已单独回移植。",
+      "ref": "https://nvd.nist.gov/vuln/detail/CVE-2023-48795"
+    },
+    {
+      "id": "CVE-2021-41773",
+      "product": "apache",
+      "product_label": "Apache HTTP Server",
+      "title": "Apache HTTP Server 2.4.49 路径穿越与远程代码执行",
+      "severity": "critical",
+      "gte": "2.4.49",
+      "lt": "2.4.50",
+      "fixed": "Apache HTTP Server 2.4.50 及以上（建议直接升级到 2.4.51+ 以覆盖 CVE-2021-42013）",
+      "confidence": "高",
+      "advice": "立即升级 Apache HTTP Server 到 2.4.51 或更高版本，并检查访问日志中是否存在编码路径穿越请求。",
+      "note": "仅影响 2.4.49；上游公告与 NVD 记录明确。",
+      "ref": "https://nvd.nist.gov/vuln/detail/CVE-2021-41773"
+    },
+    {
+      "id": "CVE-2021-42013",
+      "product": "apache",
+      "product_label": "Apache HTTP Server",
+      "title": "Apache HTTP Server 2.4.49/2.4.50 路径穿越与远程代码执行（CVE-2021-41773 修复不完整）",
+      "severity": "critical",
+      "gte": "2.4.49",
+      "lt": "2.4.51",
+      "fixed": "Apache HTTP Server 2.4.51 及以上",
+      "confidence": "高",
+      "advice": "立即升级 Apache HTTP Server 到 2.4.51 或更高版本，并检查访问日志。",
+      "note": "影响 2.4.49 与 2.4.50，2.4.51 修复；上游公告与 NVD 记录明确。",
+      "ref": "https://nvd.nist.gov/vuln/detail/CVE-2021-42013"
+    },
+    {
+      "id": "CVE-2021-23017",
+      "product": "nginx",
+      "product_label": "nginx",
+      "title": "nginx DNS 解析器响应处理越界写（1 字节覆盖）",
+      "severity": "high",
+      "gte": "0.6.18",
+      "lt": "1.20.1",
+      "fixed": "nginx 1.20.1 / 1.21.0 及以上",
+      "confidence": "高",
+      "advice": "升级 nginx 到 1.20.1、1.21.0 或更高版本；若使用了 resolver 指令且可被外部 DNS 响应影响，优先处置。",
+      "note": "上游公告：受影响 0.6.18 至 1.20.0，1.20.1 与 1.21.0 修复；需配置 resolver 才可利用。",
+      "ref": "https://nvd.nist.gov/vuln/detail/CVE-2021-23017"
+    }
+  ],
+  "risky_ports": [
+    {
+      "port": 23,
+      "service": "Telnet",
+      "severity": "high",
+      "title": "Telnet 明文远程登录服务（23/tcp）对外暴露",
+      "advice": "关闭 Telnet 明文远程登录，改用 SSH 管理，并通过防火墙限制管理面来源。"
+    },
+    {
+      "port": 21,
+      "service": "FTP",
+      "severity": "medium",
+      "title": "FTP 明文文件传输服务（21/tcp）对外暴露",
+      "advice": "改用 SFTP/FTPS；如必须保留 FTP，限制来源地址并禁用匿名登录。"
+    },
+    {
+      "port": 445,
+      "service": "SMB",
+      "severity": "high",
+      "title": "SMB 文件共享服务（445/tcp）对外暴露",
+      "advice": "SMB 不应暴露到非受信网络，用安全组/防火墙限制内网来源或关闭服务。"
+    },
+    {
+      "port": 3389,
+      "service": "RDP",
+      "severity": "high",
+      "title": "RDP 远程桌面（3389/tcp）对外暴露",
+      "advice": "RDP 不要直接暴露，通过 VPN/跳板机访问并启用网络级认证（NLA）与多因素认证。"
+    },
+    {
+      "port": 5900,
+      "service": "VNC",
+      "severity": "high",
+      "title": "VNC 远程桌面（5900/tcp）对外暴露",
+      "advice": "VNC 仅通过跳板机/SSH 隧道访问，启用强口令并限制来源。"
+    },
+    {
+      "port": 2375,
+      "service": "Docker API（明文 TCP）",
+      "severity": "critical",
+      "title": "Docker daemon 明文 Remote API（2375/tcp）对外暴露",
+      "advice": "Docker daemon 明文 TCP 暴露等同于宿主机 root 权限外泄；改为仅监听 unix socket，或启用 TLS 双向认证并限制来源。"
+    },
+    {
+      "port": 2376,
+      "service": "Docker API（TLS）",
+      "severity": "high",
+      "title": "Docker Remote API（2376/tcp）对外暴露",
+      "advice": "Docker API 不应暴露到非受信网络；限制来源地址并确保证书与客户端认证配置正确。"
+    },
+    {
+      "port": 2379,
+      "service": "etcd 客户端 API",
+      "severity": "high",
+      "title": "etcd 客户端 API（2379/tcp）对外暴露",
+      "advice": "etcd 仅监听本机/集群内网，启用双向 TLS 认证并用防火墙限制来源。"
+    },
+    {
+      "port": 2380,
+      "service": "etcd 对等通信",
+      "severity": "high",
+      "title": "etcd peer 端口（2380/tcp）对外暴露",
+      "advice": "etcd peer 通信应仅在集群节点内网可达，禁止对公网开放。"
+    },
+    {
+      "port": 6379,
+      "service": "Redis",
+      "severity": "high",
+      "title": "Redis（6379/tcp）对外暴露",
+      "advice": "把 bind 限制为内网/本机，启用 requirepass 或 ACL，并用防火墙限制来源。"
+    },
+    {
+      "port": 11211,
+      "service": "Memcached",
+      "severity": "high",
+      "title": "Memcached（11211/tcp）对外暴露",
+      "advice": "不要对外暴露 Memcached；限制 bind 地址并启用 SASL 或防火墙白名单。"
+    },
+    {
+      "port": 27017,
+      "service": "MongoDB",
+      "severity": "high",
+      "title": "MongoDB（27017/tcp）对外暴露",
+      "advice": "启用认证（authorization: enabled），bindIp 仅限本机或内网，并用防火墙限制访问。"
+    },
+    {
+      "port": 9200,
+      "service": "Elasticsearch HTTP",
+      "severity": "high",
+      "title": "Elasticsearch HTTP 接口（9200/tcp）对外暴露",
+      "advice": "启用安全认证（xpack.security 或网关鉴权），禁止对公网开放 9200。"
+    },
+    {
+      "port": 9300,
+      "service": "Elasticsearch 传输端口",
+      "severity": "high",
+      "title": "Elasticsearch 传输端口（9300/tcp）对外暴露",
+      "advice": "传输端口应仅在集群内网可达，禁止对公网开放。"
+    },
+    {
+      "port": 3306,
+      "service": "MySQL",
+      "severity": "high",
+      "title": "MySQL 数据库（3306/tcp）对外暴露",
+      "advice": "数据库监听地址应限制为内网/本机，避免直接对公网开放，并禁用弱口令与远程 root 登录。"
+    },
+    {
+      "port": 5432,
+      "service": "PostgreSQL",
+      "severity": "high",
+      "title": "PostgreSQL 数据库（5432/tcp）对外暴露",
+      "advice": "监听地址限制为内网/本机，核对 pg_hba.conf 访问控制并禁止对公网开放。"
+    },
+    {
+      "port": 1433,
+      "service": "MSSQL",
+      "severity": "high",
+      "title": "MSSQL 数据库（1433/tcp）对外暴露",
+      "advice": "数据库应仅在内网可达，用防火墙/安全组限制来源并启用强口令认证。"
+    },
+    {
+      "port": 1521,
+      "service": "Oracle TNS",
+      "severity": "high",
+      "title": "Oracle TNS 监听（1521/tcp）对外暴露",
+      "advice": "Oracle 监听器不应暴露到非受信网络；限制来源地址并核对 listener.ora。"
+    },
+    {
+      "port": 2181,
+      "service": "ZooKeeper",
+      "severity": "high",
+      "title": "ZooKeeper（2181/tcp）对外暴露",
+      "advice": "ZooKeeper 仅限内网访问，开启 ACL 与防火墙白名单。"
+    },
+    {
+      "port": 5672,
+      "service": "RabbitMQ/AMQP",
+      "severity": "high",
+      "title": "AMQP 消息队列（5672/tcp）对外暴露",
+      "advice": "消息队列仅限业务内网可达，修改默认口令并启用 TLS。"
+    },
+    {
+      "port": 15672,
+      "service": "RabbitMQ 管理界面",
+      "severity": "high",
+      "title": "RabbitMQ 管理界面（15672/tcp）对外暴露",
+      "advice": "管理界面不应对公网开放，限制来源并修改默认管理员口令。"
+    },
+    {
+      "port": 2049,
+      "service": "NFS",
+      "severity": "high",
+      "title": "NFS 文件服务（2049/tcp）对外暴露",
+      "advice": "NFS 仅限受信内网访问，核对 /etc/exports 的导出范围与权限。"
+    },
+    {
+      "port": 111,
+      "service": "rpcbind",
+      "severity": "medium",
+      "title": "rpcbind/rpc.statd（111/tcp）对外暴露",
+      "advice": "若无需 NFS 等 RPC 服务，关闭 rpcbind；否则用防火墙限制来源。"
+    },
+    {
+      "port": 389,
+      "service": "LDAP",
+      "severity": "medium",
+      "title": "LDAP（389/tcp）对外暴露",
+      "advice": "LDAP 明文端口应仅在内网可达，对外应使用 LDAPS/StartTLS 并限制来源。"
+    },
+    {
+      "port": 873,
+      "service": "rsync",
+      "severity": "medium",
+      "title": "rsync 服务（873/tcp）对外暴露",
+      "advice": "rsync 不应对公网开放；限制来源、启用认证并禁用匿名模块。"
+    },
+    {
+      "port": 7001,
+      "service": "WebLogic",
+      "severity": "high",
+      "title": "WebLogic 管理/应用端口（7001/tcp）对外暴露",
+      "advice": "中间件管理端口不应暴露到公网，限制来源并升级到厂商受支持版本。"
+    },
+    {
+      "port": 8009,
+      "service": "AJP",
+      "severity": "high",
+      "title": "AJP 连接器（8009/tcp）对外暴露",
+      "advice": "AJP 不应对外暴露，关闭 AJP 连接器或仅监听 127.0.0.1 并配置 secret。"
+    },
+    {
+      "port": 1099,
+      "service": "Java RMI",
+      "severity": "high",
+      "title": "Java RMI 注册表（1099/tcp）对外暴露",
+      "advice": "RMI 端口不应暴露到公网，限制来源并升级相关 Java 中间件。"
+    },
+    {
+      "port": 10250,
+      "service": "kubelet API",
+      "severity": "high",
+      "title": "kubelet API（10250/tcp）对外暴露",
+      "advice": "kubelet 应仅监听节点内网并启用认证授权（Webhook），禁止对公网开放。"
+    }
+  ],
+  "unauth_rules": [
+    {
+      "service": "redis",
+      "id": "APP-UNAUTH-REDIS",
+      "severity": "critical",
+      "title": "Redis 未授权访问（可匿名读取服务信息）",
+      "advice": "立即启用 requirepass 或 ACL，bind 限制为内网/本机，并通过安全组/防火墙禁止公网访问 6379；排查是否已被写入公钥或计划任务。"
+    },
+    {
+      "service": "memcached",
+      "id": "APP-UNAUTH-MEMCACHED",
+      "severity": "high",
+      "title": "Memcached 未授权访问（可匿名执行 version/stats）",
+      "advice": "限制 bind 地址并启用 SASL 认证或防火墙白名单，禁止对公网开放 11211。"
+    },
+    {
+      "service": "docker",
+      "id": "APP-UNAUTH-DOCKER",
+      "severity": "critical",
+      "title": "Docker Remote API 未认证可访问",
+      "advice": "立即停止对公网暴露 Docker API；改为仅监听 unix socket，或启用 TLS 双向认证并限制来源。"
+    },
+    {
+      "service": "elasticsearch",
+      "id": "APP-UNAUTH-ELASTICSEARCH",
+      "severity": "high",
+      "title": "Elasticsearch 未认证可访问（可读取集群与版本信息）",
+      "advice": "启用 xpack.security 或前置鉴权网关，禁止对公网开放 9200，并检查索引数据是否可被匿名读取。"
+    }
+  ]
+}

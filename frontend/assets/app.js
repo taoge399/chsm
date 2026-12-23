@@ -10,6 +10,8 @@ const S = {
   scripts: [], scriptRuns: [], scriptRun: null, scriptPoll: null, scriptPollGen: 0, scriptPollKick: null,
   scriptHostSel: [], scriptRunScriptId: null,
   vuln: null, vulnDb: null, vulnSel: [], vulnInit: false, vulnHistory: [], vulnBusy: false, vulnSyncPoll: null,
+  vulnTab: 'sys', appMeta: null, appSel: [], appInit: false, appHistory: [], appBusy: false, appResult: null,
+  appTarget: 'business',
   report: null, hostQ: '', hostEnv: 'all', confirmCb: null,
   cloudCfg: null, cloudInstances: null, cloudBusy: false, cloudHostCheck: {},
 };
@@ -194,6 +196,7 @@ const ACTIONS = {
   'script.run_finished': ['脚本执行结束', 'terminal', 'green'],
   'script.run_stopped': ['急停脚本任务', 'stop', 'amber'],
   'vuln.scan': ['漏洞扫描', 'bug', 'amber'],
+  'appscan.scan': ['应用漏洞扫描', 'bug', 'amber'],
   'order.plan_built': ['生成修复计划', 'fileText', 'slate'],
   'order.precheck': ['执行预检', 'search', 'slate'],
   'task.created': ['创建修复任务', 'tool', 'blue'],
@@ -1575,7 +1578,7 @@ function hostPickHtml(sel, fnName) {
       <span class="pick-box">${ico('check')}</span>
       <div class="pick-main">
         <div class="host-name">${esc(a.hostname)}</div>
-        <div class="pick-sub">${esc(a.management_ip)} · ${esc(a.environment_label || a.environment || '')} · ${esc(os)}</div>
+        <div class="pick-sub">${esc(a.management_ip)}${a.business_ip && a.business_ip !== a.management_ip ? ' / 业务 ' + esc(a.business_ip) : ''} · ${esc(a.environment_label || a.environment || '')} · ${esc(os)}</div>
       </div>
       <span class="badge ${st.cls}"><span class="dot"></span>${esc(st.label)}</span>
     </div>`;
@@ -2637,7 +2640,23 @@ function sevTag(sev, label) {
   return `<span class="sev ${esc(s)}">${esc(label || sevLabel(s) || s)}</span>`;
 }
 
+function vulnTabsHtml() {
+  const t = S.vulnTab || 'sys';
+  return `<div class="vuln-tabs" role="tablist">
+    <button type="button" role="tab" class="vuln-tab ${t === 'sys' ? 'on' : ''}" aria-selected="${t === 'sys'}" onclick="switchVulnTab('sys')">${ico('shield')}<span><b>系统漏洞</b><small>主机已装软件包 · 离线版本比对</small></span></button>
+    <button type="button" role="tab" class="vuln-tab ${t === 'app' ? 'on' : ''}" aria-selected="${t === 'app'}" onclick="switchVulnTab('app')">${ico('bug')}<span><b>应用漏洞</b><small>公网暴露面 · 端口与服务主动探测</small></span></button>
+  </div>`;
+}
+
+function switchVulnTab(tab) {
+  S.vulnTab = tab === 'app' ? 'app' : 'sys';
+  S.vuln = null;
+  S.appResult = null;
+  renderVuln();
+}
+
 async function renderVuln() {
+  if ((S.vulnTab || 'sys') === 'app') return renderVulnApp();
   const app = document.getElementById('app');
   app.innerHTML = shell(skeletonPage('漏洞扫描', '基于离线漏洞特征库，对主机已装软件包版本与对外监听端口做只读扫描'));
   try {
@@ -2668,8 +2687,9 @@ async function renderVuln() {
   const builtinTags = (db.cves || []).slice(0, 6).map((c) => `<span class="tag" title="${esc(c.title || '')}">${esc(c.id || '')}</span>`).join('');
   const canSync = can('system.admin');
   const html = `
-    ${pageHead('漏洞扫描', '对主机已装软件包版本做发行版修复版本比对，并检查对外监听的高危端口（只读采集）', `
+    ${pageHead('漏洞扫描', '系统漏洞：主机已装软件包版本离线比对；应用漏洞：从网络侧主动探测对外暴露的端口、服务与已知版本漏洞', `
       <button class="btn" title="刷新" onclick="reloadVuln()">${ico('refresh')}刷新</button>`)}
+    ${vulnTabsHtml()}
     <div class="card pad">
       <div class="row-between" style="align-items:flex-start;gap:12px">
         <div>
@@ -2717,6 +2737,8 @@ async function renderVuln() {
 function reloadVuln() {
   S.vulnDb = null;
   S.vulnHistory = [];
+  S.appMeta = null;
+  S.appHistory = [];
   renderVuln();
 }
 
@@ -3046,6 +3068,351 @@ function paintVulnResult() {
     <div class="small muted" style="margin-top:10px">${ico('info')} ${v.db && v.db.mode === 'synced'
       ? '命中项依据各发行版官方安全通告的修复版本比对（dpkg/rpm/apk 版本语义），不依赖上游版本区间；同步库未收录的 RPM 发行版（如 CTyunOS、麒麟）改读目标机仓库安全通告（dnf updateinfo）比对；模块流、ESM 等定制通道与仓库无安全通告元数据的发行版请结合人工复核。'
       : '当前使用内置示例特征（版本区间匹配），发行版回移植补丁可能不体现为版本号变化，处置前请人工复核；建议先同步发行版漏洞库。'}</div>`;
+}
+
+/* ---------------- 应用漏洞（公网暴露面主动探测） ---------------- */
+
+function appKindLabel(kind) {
+  if (kind === 'appcve') return '版本漏洞';
+  if (kind === 'exposure') return '暴露/未授权';
+  if (kind === 'config') return '配置弱项';
+  return '风险';
+}
+
+function appGroupByPort(findings) {
+  const map = new Map();
+  for (const f of (findings || [])) {
+    const key = `${f.port}/${f.proto || 'tcp'}`;
+    let g = map.get(key);
+    if (!g) { g = { port: f.port, proto: f.proto || 'tcp', items: [], counts: {}, top: 'low', service: f.service_label, product: f.product_label || f.product, version: f.version || '' }; map.set(key, g); }
+    g.items.push(f);
+    const sev = f.severity || 'medium';
+    g.counts[sev] = (g.counts[sev] || 0) + 1;
+    if (vulnSevRank(sev) > vulnSevRank(g.top)) g.top = sev;
+  }
+  const out = Array.from(map.values());
+  out.sort((a, b) => (vulnSevRank(b.top) - vulnSevRank(a.top)) || (b.items.length - a.items.length));
+  out.forEach((g, i) => { g.idx = i; });
+  return out;
+}
+
+function appFindingRow(f) {
+  const title = String(f.title || '').trim();
+  const meta = [];
+  if (f.evidence) meta.push(esc(f.evidence));
+  if (f.confidence) meta.push('置信度：' + esc(f.confidence));
+  return `<div class="cve-row">
+    <div class="cve-row-top">${sevTag(f.severity, f.severity_label)}<span class="mono small">${esc(f.id || '')}</span><span class="tag">${esc(appKindLabel(f.kind))}</span>${f.ref ? `<a class="small" href="${esc(f.ref)}" target="_blank" rel="noopener noreferrer">查看通告</a>` : ''}</div>
+    ${title ? `<div class="cve-title" title="${esc(title)}">${esc(title)}</div>` : ''}
+    ${meta.length ? `<div class="small muted" style="margin-top:3px">${meta.join(' · ')}</div>` : ''}
+    ${f.fixed ? `<div class="small muted" style="margin-top:3px">处置：${esc(f.fixed)}</div>` : ''}
+    ${f.note ? `<div class="small muted" style="margin-top:3px">说明：${esc(f.note)}</div>` : ''}
+  </div>`;
+}
+
+function appPortTable(openPorts, findings) {
+  if (!openPorts || !openPorts.length) return '';
+  const rows = openPorts.map((p) => {
+    const label = (p.product_label || p.product || '') + (p.version ? ' ' + p.version : '');
+    const tls = p.tls || null;
+    let tlsTxt = '—';
+    if (tls) {
+      const bits = [tls.version || 'TLS'];
+      const cert = tls.cert || {};
+      if (cert.expired) bits.push('证书已过期');
+      else if (typeof cert.days_left === 'number') bits.push(`证书剩余 ${cert.days_left} 天`);
+      const lg = tls.legacy || {};
+      if (lg.tls1_0 || lg.tls1_1) bits.push('旧协议可用');
+      tlsTxt = esc(bits.join(' · '));
+    }
+    const http = p.http || null;
+    const httpTxt = http ? esc(`HTTP ${http.status || ''}${http.title ? ' · ' + http.title : ''}`) : '—';
+    const pf = (findings || []).filter((f) => f.port === p.port);
+    const counts = {};
+    for (const f of pf) counts[f.severity] = (counts[f.severity] || 0) + 1;
+    const risk = pf.length
+      ? ['critical', 'high', 'medium', 'low'].filter((k) => counts[k]).map((k) => `<span class="sev ${esc(k)}">${esc(sevLabel(k))} ${counts[k]}</span>`).join(' ')
+      : '<span class="small muted">—</span>';
+    return `<tr>
+      <td class="mono nowrap"><b>${esc(p.port)}</b>/${esc(p.proto || 'tcp')}</td>
+      <td class="nowrap">${esc(p.service_label || p.service || '—')}</td>
+      <td>${label ? `<span class="mono">${esc(label.trim())}</span>` : '<span class="small muted">未识别版本</span>'}${p.banner ? `<div class="small muted mono" style="word-break:break-all">${esc(String(p.banner).slice(0, 120))}</div>` : ''}</td>
+      <td class="small">${tlsTxt}</td>
+      <td class="small">${httpTxt}</td>
+      <td style="white-space:nowrap">${risk}</td>
+    </tr>`;
+  }).join('');
+  return `<div class="tbl-wrap" style="margin-top:10px"><table class="tbl app-port-tbl">
+    <thead><tr><th>端口</th><th>服务</th><th>产品与版本 / 指纹</th><th>TLS / 证书</th><th>HTTP 信息</th><th>风险</th></tr></thead>
+    <tbody>${rows}</tbody></table></div>`;
+}
+
+function appHostCard(h, hIdx) {
+  const baseHead = `<div class="vuln-host-head">
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <b class="host-name">${esc(h.hostname || h.asset_id)}</b>
+        ${h.environment ? badge(envBadgeCls(h.environment), h.environment_label || h.environment) : ''}
+        <span class="small muted mono">${esc(h.target_ip || '')}${h.target_source ? ' · ' + esc(h.target_source) : ''}${h.os_label ? ' · ' + esc(h.os_label) : ''}</span>
+      </div>
+      <div class="row" style="gap:5px;flex-wrap:wrap">
+        ${!h.reachable
+          ? '<span class="sev medium">无响应</span>'
+          : ['critical', 'high', 'medium', 'low'].filter((k) => (h.counts || {})[k]).map((k) => `<span class="sev ${k}">${sevLabel(k)} ${h.counts[k]}</span>`).join('') + ((h.findings || []).length ? '' : '<span class="sev info">无命中</span>')}
+      </div>
+    </div>`;
+  if (!h.ok) {
+    return `<div class="card vuln-host failed mt12">${baseHead}
+      <div class="banner err mt12">${ico('alert')}<div>${esc(h.error || '探测失败')}</div></div>
+    </div>`;
+  }
+  const openPorts = h.open_ports || [];
+  const findings = h.findings || [];
+  const probe = h.probe || {};
+  const states = probe.states || {};
+  const openCount = openPorts.length;
+  const svcCount = new Set(openPorts.map((p) => p.service || p.port)).size;
+  const metaLine = `目标 ${esc(h.target_ip || '—')}（${esc(h.target_source || '—')}） · 扫描 ${esc(probe.ports_scanned ?? 0)} 个端口 · 开放 ${openCount} 个 · 用时 ${esc(probe.duration_ms ?? 0)} ms`;
+  let body = '';
+  if (!h.reachable) {
+    body = `<div class="banner warn mt12">${ico('alert')}<div>目标无响应：扫描了 <b>${esc(probe.ports_scanned ?? 0)}</b> 个端口，开放 0 个，超时 ${esc(states.filtered ?? 0)} 个。可能是目标不可达、被安全组/防火墙过滤，或目标地址不在当前网络可达范围内；可切换「管理 IP」再探测，或核对资产登记的业务 IP。</div></div>`;
+  } else if (!findings.length) {
+    body = `<div class="banner ok mt12">${ico('checkCircle')}<div>${openCount ? `开放 <b>${openCount}</b> 个端口（扫描 ${esc(probe.ports_scanned ?? 0)} 个），识别 <b>${svcCount}</b> 个服务，未匹配到已知版本漏洞或高危暴露项。` : `扫描 ${esc(probe.ports_scanned ?? 0)} 个端口，未发现开放端口。`}版本横幅可能被隐藏或被发行版回移植补丁，请结合人工复核。</div></div>`;
+  } else {
+    const groups = appGroupByPort(findings);
+    const sevBits = vulnSevBits(h.counts || {});
+    const top = groups.slice(0, 3).map((g) => `端口 ${g.port}（${sevLabel(g.top)} ${g.items.length}）`);
+    body = `<div class="vuln-host-summary">
+        ${ico('info')}<div class="vuln-host-summary-text">目标 <b>${esc(h.target_ip || '')}</b>（${esc(h.target_source || '')}）共发现 <b>${findings.length}</b> 项疑似风险，涉及 <b>${groups.length}</b> 个端口：${esc(sevBits)}。${top.length ? `优先处理：<b>${esc(top.join('、'))}</b>。` : ''}点开端口可查看具体证据、处置建议与参考通告。</div>
+      </div>
+      <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">
+        <button class="btn sm ghost" onclick="toggleAllVulnPkgs('ares-${hIdx}', true)">全部展开</button>
+        <button class="btn sm ghost" onclick="toggleAllVulnPkgs('ares-${hIdx}', false)">全部收起</button>
+      </div>
+      <div class="vuln-pkg-list" id="ares-${hIdx}">${groups.map((g) => {
+        const gid = `apg-${hIdx}-${g.idx}`;
+        const svcName = [g.product, g.version].filter(Boolean).join(' ') || g.service || '服务';
+        const st = openPorts.find((p) => p.port === g.port) || {};
+        return `<div class="vuln-pkg" data-sev="${esc(g.top)}">
+          <button type="button" class="vuln-pkg-head" aria-expanded="false" onclick="toggleVulnPkg('${gid}', this)">
+            ${sevTag(g.top, sevLabel(g.top))}
+            <span class="vuln-pkg-name">端口 ${esc(g.port)}/${esc(g.proto)} · ${esc(g.service || g.service_label || '服务')}</span>
+            <span class="tag">${esc(svcName)}</span>
+            <span class="tag">${g.items.length} 项风险</span>
+            <span class="grow"></span>
+            <span class="vuln-pkg-toggle">${ico('chevronRight')}</span>
+          </button>
+          <div class="vuln-pkg-sub small muted">${esc(st.evidence || '')}${vulnSevBits(g.counts) ? ' · ' + esc(vulnSevBits(g.counts)) : ''}</div>
+          <div class="vuln-pkg-body" id="${gid}" hidden>${g.items.map(appFindingRow).join('')}</div>
+        </div>`;
+      }).join('')}</div>`;
+  }
+  return `<div class="card vuln-host mt12">
+    ${baseHead}
+    <div class="small muted" style="margin-top:6px">${metaLine}</div>
+    ${body}
+    ${openCount ? `<div class="small muted" style="margin-top:10px;font-weight:600">开放端口与指纹（${openCount}）</div>${appPortTable(openPorts, findings)}` : ''}
+  </div>`;
+}
+
+function paintAppPicks() {
+  const grid = document.getElementById('appPickGrid');
+  if (grid) grid.innerHTML = hostPickHtml(S.appSel, 'toggleAppPick');
+  const cnt = document.getElementById('appSelCount');
+  if (cnt) cnt.textContent = `已选 ${S.appSel.length} / ${S.assets.length}`;
+  const btn = document.getElementById('btnAppScan');
+  if (btn) {
+    btn.disabled = S.appBusy || !S.appSel.length || !can('order.write');
+    btn.innerHTML = S.appBusy ? `${ico('refresh')}探测中…` : `${ico('search')}开始探测${S.appSel.length > 1 ? '（' + S.appSel.length + ' 台）' : ''}`;
+  }
+}
+
+function toggleAppPick(id) {
+  const idx = S.appSel.indexOf(id);
+  if (idx >= 0) S.appSel.splice(idx, 1);
+  else {
+    if (S.appSel.length >= 50) { toast('一次最多探测 50 台主机', true); return; }
+    S.appSel.push(id);
+  }
+  paintAppPicks();
+}
+
+function appPickAll() {
+  S.appSel = S.assets.slice(0, 50).map((a) => a.id);
+  if (S.assets.length > 50) toast('一次最多探测 50 台，已选中前 50 台', true);
+  paintAppPicks();
+}
+
+function appPickNone() {
+  S.appSel = [];
+  paintAppPicks();
+}
+
+function setAppTarget(mode) {
+  S.appTarget = mode === 'management' ? 'management' : 'business';
+  paintAppPicks();
+}
+
+async function doAppScan() {
+  if (S.appBusy) return;
+  if (!S.appSel.length) { toast('请先选择要探测的主机', true); return; }
+  S.appBusy = true;
+  paintAppPicks();
+  try {
+    const res = await api('POST', '/api/v1/appscan/scan', { asset_ids: S.appSel.slice(), target_mode: S.appTarget || 'business' });
+    S.appResult = res;
+    const sm = res.summary || {};
+    const sev = sm.by_severity || {};
+    const sevTxt = ['critical', 'high', 'medium', 'low'].filter((k) => sev[k]).map((k) => `${sevLabel(k)} ${sev[k]}`).join(' / ');
+    toast(`探测完成：${sm.hosts ?? 0} 台，开放 ${sm.ports_open ?? 0} 个端口，发现 ${sm.findings ?? 0} 项风险${sevTxt ? '（' + sevTxt + '）' : ''}`, false);
+    try { S.appHistory = await api('GET', '/api/v1/appscan/scans?limit=20'); } catch (_) { /* ignore */ }
+    if (S.page === 'vuln' && S.vulnTab === 'app') { paintAppResult(); paintAppHistory(); }
+  } catch (e) { showErr(e); }
+  S.appBusy = false;
+  if (S.page === 'vuln' && S.vulnTab === 'app') paintAppPicks();
+}
+
+async function openAppScan(id) {
+  try {
+    S.appResult = await api('GET', `/api/v1/appscan/scans/${id}`);
+    if (S.page === 'vuln' && S.vulnTab === 'app') {
+      paintAppResult();
+      paintAppHistory();
+      const box = document.getElementById('appResult');
+      if (box) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  } catch (e) { showErr(e); }
+}
+
+function paintAppHistory() {
+  const el = document.getElementById('appHistory');
+  if (!el) return;
+  const items = S.appHistory || [];
+  if (!items.length) {
+    el.innerHTML = `<div class="empty" style="padding:26px 12px"><div class="empty-text">还没有应用漏洞探测记录，选择主机后点击「开始探测」。</div></div>`;
+    return;
+  }
+  const curId = S.appResult && S.appResult.id;
+  el.innerHTML = items.map((it) => {
+    const sm = it.summary || {};
+    const sev = sm.by_severity || {};
+    const active = it.id === curId;
+    const noResp = !!sm.hosts_no_response && !(sm.findings || 0) && !(sm.ports_open || 0);
+    return `<div class="run-host" style="${active ? 'border-color:var(--brand);background:var(--brand-soft);' : ''}cursor:pointer" onclick="openAppScan('${esc(it.id)}')">
+      <div class="run-host-head">
+        <span class="mono" style="font-weight:600">${esc(it.id)}</span>
+        ${(sm.findings || 0) > 0 ? badge('warn', `发现 ${sm.findings} 项`) : (noResp ? badge('warn', '目标无响应') : badge('ok', '未发现风险'))}
+        <span class="small muted">${esc(fmtTime(it.created_at, true))} · ${esc(it.created_by || '')} · 规则 ${esc(it.rule_version || '—')}${it.target_mode_label ? ' · ' + esc(it.target_mode_label) : ''}</span>
+        <span class="grow"></span>
+        <span class="small muted">${sm.hosts ?? 0} 台 · 开放 ${sm.ports_open ?? 0} 端口${sm.hosts_failed ? ' · 失败 ' + sm.hosts_failed : ''}${sm.hosts_no_response ? ' · 无响应 ' + sm.hosts_no_response : ''}${active ? ' · 当前查看' : ''}</span>
+      </div>
+      <div class="small muted" style="margin-top:5px">严重 ${sev.critical || 0} · 高危 ${sev.high || 0} · 中危 ${sev.medium || 0} · 低危 ${sev.low || 0}</div>
+    </div>`;
+  }).join('');
+}
+
+function paintAppResult() {
+  const el = document.getElementById('appResult');
+  if (!el) return;
+  const v = S.appResult;
+  if (!v) {
+    el.innerHTML = `<div class="card pad"><div class="empty" style="padding:38px 20px">
+      <div class="empty-ico">${ico('bug')}</div><div class="empty-title">还没有探测结果</div>
+      <div class="empty-text">选择主机后点击「开始探测」：从网络侧探测目标地址的开放端口、服务指纹、TLS/HTTP 配置与已知版本漏洞；只读探测，不登录、不修改主机。也可点击下方历史记录回看。</div>
+    </div></div>`;
+    return;
+  }
+  const sm = v.summary || {};
+  const by = sm.by_severity || {};
+  const hosts = v.hosts || [];
+  const cards = hosts.map((h, i) => appHostCard(h, i)).join('');
+  el.innerHTML = `
+    <div class="card pad">
+      <div class="row-between" style="gap:10px;flex-wrap:wrap">
+        <div>
+          <h3 class="card-title">${ico('bug')}探测结果 <span class="tag blue">${esc(v.id || '')}</span><span class="tag">${esc(v.profile && v.profile.name || '标准探测')}</span></h3>
+          <p class="card-desc">探测于 ${esc(fmtTime(v.created_at, true))} · 操作人 ${esc(v.created_by || '—')} · 目标地址 ${esc(v.target_mode_label || '业务私网 IP')} · 引擎 ${esc(v.engine || '—')} · 规则 ${esc(v.rule_version || '—')} · 端口 ${esc(v.profile && v.profile.ports || 0)} 个</p>
+        </div>
+        <div class="chip-grid" style="margin-top:0">
+          <div class="stat-chip"><b>${sm.hosts ?? 0}</b>主机</div>
+          <div class="stat-chip"><b>${sm.ports_open ?? 0}</b>开放端口</div>
+          <div class="stat-chip ${sm.hosts_failed ? 'err' : ''}"><b>${sm.hosts_failed ?? 0}</b>失败</div>
+          <div class="stat-chip ${sm.hosts_no_response ? 'warn' : ''}"><b>${sm.hosts_no_response ?? 0}</b>无响应</div>
+          <div class="stat-chip err"><b>${sm.findings ?? 0}</b>风险项</div>
+        </div>
+      </div>
+      <div class="chip-grid" style="margin-top:10px">
+        <div class="stat-chip err"><b>${by.critical || 0}</b>严重</div>
+        <div class="stat-chip err"><b>${by.high || 0}</b>高危</div>
+        <div class="stat-chip warn"><b>${by.medium || 0}</b>中危</div>
+        <div class="stat-chip"><b>${by.low || 0}</b>低危</div>
+      </div>
+    </div>
+    ${cards || '<div class="card pad mt12"><div class="empty"><div class="empty-text">本次探测没有主机结果</div></div></div>'}
+    <div class="small muted" style="margin-top:10px">${ico('info')} 版本指纹来自服务横幅/响应头（可能被隐藏、伪造或回移植补丁），命中项属于疑似风险，需结合厂商公告复核；仅做只读探测（TCP connect、只读 HTTP GET、Redis INFO / Memcached version），不登录、不爆破、不执行漏洞利用，不修改目标主机。</div>`;
+}
+
+async function renderVulnApp() {
+  const app = document.getElementById('app');
+  app.innerHTML = shell(skeletonPage('漏洞扫描', '从网络侧主动探测对外暴露的端口、服务指纹与应用漏洞（只读）'));
+  try {
+    await loadAssets();
+    S.appMeta = await api('GET', '/api/v1/appscan/meta');
+  } catch (e) {
+    showErr(e);
+    app.innerHTML = shell(pageHead('漏洞扫描', '') + vulnTabsHtml() + `<div class="card pad mt12"><div class="banner err">${ico('alert')}<div>加载失败：${esc(e.message)}${e.hint ? '（' + esc(e.hint) + '）' : ''}</div></div></div>`);
+    return;
+  }
+  try { S.appHistory = await api('GET', '/api/v1/appscan/scans?limit=20'); } catch (_) { S.appHistory = S.appHistory || []; }
+  const valid = new Set(S.assets.map((a) => a.id));
+  if (!S.appInit) { S.appSel = S.assets.map((a) => a.id); S.appInit = true; }
+  S.appSel = S.appSel.filter((id) => valid.has(id));
+  const meta = S.appMeta || {};
+  const mk = meta.engine || {};
+  const mode = S.appTarget || 'business';
+  const html = `
+    ${pageHead('漏洞扫描', '应用漏洞：从网络侧主动探测对外暴露的端口、服务指纹与已知版本漏洞；只读，不登录、不利用', `
+      <button class="btn" title="刷新" onclick="reloadVuln()">${ico('refresh')}刷新</button>`)}
+    ${vulnTabsHtml()}
+    <div class="card pad mt12">
+      <div class="row-between" style="align-items:flex-start;gap:12px">
+        <div>
+          <h3 class="card-title">${ico('bug')}应用漏洞规则库 <span class="tag blue">${esc(meta.version || '—')}</span><span class="tag">${esc(meta.rule_count ?? 0)} 条版本规则</span></h3>
+          <p class="card-desc">探测引擎 ${esc(mk.name || 'python-stdlib-probe')}/${esc(mk.version || '1.0')} · 默认 ${esc(meta.default_ports ?? 0)} 个常用端口 · 高危端口规则 ${esc(meta.risky_port_count ?? 0)} 条 · 未授权/配置检查 ${esc(meta.unauth_count ?? 0)} 类</p>
+        </div>
+        <div class="row" style="gap:5px;flex-wrap:wrap;justify-content:flex-end">${(meta.products || []).map((p) => `<span class="tag">${esc(p)}</span>`).join('')}</div>
+      </div>
+      <div class="banner info" style="margin-top:10px">${ico('info')}<div>纯 Python 标准库探测引擎（TCP connect + 服务横幅 + TLS/HTTP 指纹），<b>无需安装 nmap 或 python-nmap</b>；版本来自服务横幅/响应头，可能被隐藏、伪造或回移植补丁，命中项属于「疑似」。不执行登录后验证与漏洞利用验证。</div></div>
+    </div>
+    ${S.assets.length ? `
+    <div class="card pad mt16">
+      <div class="row-between" style="margin-bottom:10px;gap:10px;flex-wrap:wrap">
+        <div><h3 class="card-title">${ico('server')}选择探测主机 <span class="tag" id="appSelCount"></span></h3>
+          <p class="card-desc">默认探测主机登记的业务（私网）IP，未登记时回退管理 IP；不登录主机、不修改主机</p></div>
+        <div class="row" style="flex-wrap:wrap">
+          <button class="btn sm ghost" onclick="appPickAll()">全选</button>
+          <button class="btn sm ghost" onclick="appPickNone()">清空</button>
+          <select id="appTargetMode" title="探测目标地址" onchange="setAppTarget(this.value)" style="width:auto">
+            <option value="business" ${mode === 'business' ? 'selected' : ''}>业务私网 IP（默认）</option>
+            <option value="management" ${mode === 'management' ? 'selected' : ''}>管理 IP</option>
+          </select>
+          <button class="btn ok" id="btnAppScan" onclick="doAppScan()">${ico('search')}开始探测</button>
+        </div>
+      </div>
+      <div class="pick-grid" id="appPickGrid"></div>
+    </div>` : `
+    <div class="card pad mt16"><div class="empty" style="padding:40px 20px">
+      <div class="empty-ico">${ico('server')}</div><div class="empty-title">还没有纳管主机</div>
+      <div class="empty-text">先到「主机管理」新增主机后再做应用漏洞扫描。</div>
+      <button class="btn primary" onclick="go('hosts')">${ico('plus')}去添加主机</button></div></div>`}
+    <div id="appResult" class="mt16"></div>
+    <div class="card pad mt16">
+      <h3 class="card-title">${ico('clock')}探测历史</h3>
+      <div id="appHistory" class="mt12"></div>
+    </div>`;
+  app.innerHTML = shell(html);
+  paintAppPicks();
+  paintAppResult();
+  paintAppHistory();
 }
 
 /* ---------------- 脚本部署 ---------------- */

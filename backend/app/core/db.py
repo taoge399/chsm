@@ -480,6 +480,16 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
             "ALTER TABLE assets ADD COLUMN status_detail TEXT NOT NULL DEFAULT ''",
         ],
     ),
+    (
+        13,
+        [
+            # 应用漏洞扫描（公网暴露面主动探测）历史记录：payload 存完整探测结果与风险项，
+            # 与系统漏洞扫描（vuln_scans，读取主机已安装包版本）分开存储，互不影响。
+            "CREATE TABLE IF NOT EXISTS app_scans ("
+            "id TEXT PRIMARY KEY, created_by TEXT NOT NULL, created_at TEXT NOT NULL, payload TEXT NOT NULL)",
+            "CREATE INDEX IF NOT EXISTS idx_app_scans_created ON app_scans(created_at DESC)",
+        ],
+    ),
 ]
 
 

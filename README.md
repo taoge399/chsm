@@ -46,6 +46,14 @@ python run.py                     # http://127.0.0.1:8788
    置信度、组件版本、修复版本、比对基线与参考链接；支持多选主机、历史扫描回看。同步未进行前回退到内置示例
    特征库（`rules/vulnerability/vuln-db.json`，6 条 CVE + 12 条端口规则），仅作演示兜底。**内核版本与模块流 /
    ESM 等定制通道未覆盖**，结果仍需结合业务复核。
+   同一页面另有**「应用漏洞」页签**（公网暴露面主动探测）：与系统漏洞互补，不读取主机内软件包，而是从网络侧
+   主动连接目标地址。默认探测资产登记的业务（私网）IP，未登记时回退管理 IP，也可显式切换为管理 IP；
+   内置纯 Python 标准库探测引擎（`services/netprobe.py`：TCP connect + 服务横幅 + TLS/HTTP 指纹，**不依赖 nmap
+   或 python-nmap**），默认扫描 141 个常用端口，识别 SSH / HTTP(S) / MySQL / Redis / Memcached / Docker /
+   Elasticsearch 等服务与版本、TLS 证书与 HTTP 标题；按 `rules/appvuln/app-vuln.json`（6 条公开版本边界明确的
+   CVE + 29 条高危端口 + 4 类未授权访问 + 证书/旧协议/安全响应头配置检查）生成风险项，并按端口归组展示证据与
+   处置建议。只读探测：不登录、不爆破、不执行漏洞利用、不修改主机；版本横幅可能被隐藏/伪造或发行版已回移植补丁，
+   命中项属于「疑似」，需人工复核。
 5. 脚本部署：执行自定义脚本部署应用（如 AnyLink、fail2ban），内置 2 个示例模板（AnyLink 为骨架模板，
    不含真实下载地址，需自行补全；fail2ban 模板安装后自动设为开机自启并重启生效，默认策略为 1 分钟内
    登录失败 10 次封禁该 IP 1 小时，末尾打印启用验证、封禁/解封命令、日志查看方法与示例输出）。脚本支持「内容存库」或「路径引用」（平台服务器绝对路径，执行时重新读取，
@@ -62,6 +70,8 @@ python run.py                     # http://127.0.0.1:8788
 `GET /api/v1/script-runs`、`GET /api/v1/script-runs/{id}`、`POST /api/v1/script-runs/{id}/stop`、
 `GET /api/v1/vuln/db`、`POST /api/v1/vuln/sync`（管理员，后台同步）、`POST /api/v1/vuln/scan`、
 `GET /api/v1/vuln/scans`、`GET /api/v1/vuln/scans/{id}`；
+应用漏洞扫描：`GET /api/v1/appscan/meta`、`POST /api/v1/appscan/scan`（可带 `target_mode`、`ports`、`deep`）、
+`GET /api/v1/appscan/scans`、`GET /api/v1/appscan/scans/{id}`；
 天翼云只读关联：`GET|POST /api/v1/cloud/ctyun`、`POST /api/v1/cloud/ctyun/test`、`GET /api/v1/cloud/ctyun/instances`、
 `POST /api/v1/cloud/ctyun/sync-hosts`、`POST /api/v1/cloud/ctyun/scan`、`POST /api/v1/assets/{id}/cloud/bind|unbind`。
 
@@ -107,8 +117,8 @@ python tools/vuln_sync.py --from-dir D:/cache   # 用本地已下载的原始文
 ## 测试与自检
 
 ```bash
-python tests/test_units.py        # 342 项纯函数单测（比较语义/配置改写/缺失状态/账户与哈希解析/rpm 提供关系/指纹去重/SysV 与 openSUSE 兼容/规则包校验/蓝图/回滚/版本比较（dpkg/rpm/apk）/同步库转换与比对/监听端口解析/脚本字段校验）
-python tests/api_flow.py          # 133 项 HTTP 端到端回归（自起临时服务，跑完整主流程 + 安全与输入边界）
+python tests/test_units.py        # 372 项纯函数单测（比较语义/配置改写/缺失状态/账户与哈希解析/rpm 提供关系/指纹去重/SysV 与 openSUSE 兼容/规则包校验/蓝图/回滚/版本比较（dpkg/rpm/apk）/同步库转换与比对/监听端口解析/脚本字段校验）
+python tests/api_flow.py          # 146 项 HTTP 端到端回归（自起临时服务，跑完整主流程 + 安全与输入边界）
 python tests/regression.py        # 静态契约回归（路由/规则包/蓝图/构建复现/前端/迁移/文档数字，秒级）
 python tests/regression.py --full # 串跑上面两套动态回归并核对文档里写的断言数
 python scripts/chsmctl.py doctor  # 现场自检，每项带处理建议
@@ -180,12 +190,12 @@ backend/app/
   core/          config / db（SQLite+迁移）/ auth / audit / errors / http（路由与安全头）
   rules/         规则引擎：检查器与修复动作白名单、规则包校验、比较语义
   executors/     Executor 接口 + SimulateExecutor + SSHExecutor
-  services/      assets / blueprints / planner / execution / orders / reports / policy / system / vulnscan / vulnsync / vulnver
+  services/      assets / blueprints / planner / execution / orders / reports / policy / system / vulnscan / vulnsync / vulnver / appscan / appvuln / netprobe
   api/routes.py  全部 REST 路由（只做鉴权与参数校验）
   cli.py         后端运维命令（doctor / rules / user）
 frontend/        免构建原生 JS 单页（7 导航：安全总览 / 主机管理 / 体检与修复 / 漏洞扫描 / 脚本部署 / 安全报告 / 系统设置）
 tools/           vuln_sync.py（命令行同步漏洞库）
-rules/           packs/（版本化规则包，当前 rp-2026.12.4）+ blueprints/（蓝图，只引用规则编号 + overrides）
+rules/           packs/（版本化规则包，当前 rp-2026.12.4）+ blueprints/（蓝图，只引用规则编号 + overrides）+ appvuln/（应用漏洞规则包）+ vulnerability/（内置兜底特征库）
 deployment/      Dockerfile / docker-compose / nginx
 scripts/         chsmctl.py（现场运维 CLI）、build_baseline_pack.py（基线规则包生成器）
 tests/           test_units.py（纯函数）、api_flow.py（端到端）、regression.py（静态契约回归）

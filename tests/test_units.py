@@ -2224,6 +2224,234 @@ finally:
     _pc.VAR_DIR, _pc.DB_PATH = _saved_st
     shutil.rmtree(_tmp_st, ignore_errors=True)
 
+print("== 应用漏洞扫描：纯标准库探测与规则匹配 ==")
+import base64  # noqa: E402
+import datetime as _dt  # noqa: E402
+import http.server  # noqa: E402
+import socket as _socket  # noqa: E402
+import threading as _threading  # noqa: E402
+
+from app.services import appvuln, netprobe  # noqa: E402
+from app.services import appscan as appscan_svc  # noqa: E402
+from app.services import assets as _assets_app  # noqa: E402
+from app.core import config as _acfg, db as _adb  # noqa: E402
+
+# 1) HTTP 响应解析与产品指纹
+_raw_http = ("HTTP/1.1 200 OK\r\nServer: nginx/1.20.0\r\nContent-Type: text/html; charset=utf-8\r\n"
+             "X-Powered-By: PHP/8.1.2\r\nLocation: /home\r\n\r\n"
+             "<html><head><title>Hello &amp; 世界</title></head></html>").encode("utf-8")
+_p = netprobe.parse_http_response(_raw_http)
+check("HTTP 响应解析：状态/响应头/正文", bool(_p) and _p["status"] == 200
+      and _p["headers"].get("server") == "nginx/1.20.0" and b"<title>" in _p["body"])
+check("非 HTTP 响应返回 None", netprobe.parse_http_response(b"SSH-2.0-OpenSSH_8.8\r\n") is None
+      and netprobe.parse_http_response(b"") is None)
+check("HTML 标题提取并解码实体、去标签",
+      netprobe.http_title("<html><title> Hello &amp; <b>世界</b> </title></html>") == "Hello & 世界")
+_d = netprobe._http_details(_p, tls=True)
+check("HTTP 指纹：nginx 版本、标题与缺失安全头",
+      _d["product"] == "nginx" and _d["version"] == "1.20.0" and _d["title"] == "Hello & 世界"
+      and "Content-Security-Policy" in _d["headers_missing"]
+      and "Strict-Transport-Security" in _d["headers_missing"], str(_d))
+_p_plain = netprobe.parse_http_response(_raw_http)
+_d_plain = netprobe._http_details(_p_plain, tls=False)
+check("非 HTTPS 不把 HSTS 计入缺失头",
+      "Strict-Transport-Security" not in _d_plain["headers_missing"], str(_d_plain["headers_missing"]))
+check("Server 头产品解析：nginx / Apache / Coyote / IIS",
+      netprobe._server_product("nginx/1.20.0")[:2] == ("nginx", "1.20.0")
+      and netprobe._server_product("Apache/2.4.50 (CentOS)")[:2] == ("apache", "2.4.50")
+      and netprobe._server_product("Apache-Coyote/1.1")[:2] == ("tomcat", "")
+      and netprobe._server_product("Microsoft-IIS/10.0")[:2] == ("iis", "10.0"))
+
+# 2) 服务横幅识别
+_ssh = netprobe._classify_banner(22, b"SSH-2.0-OpenSSH_8.8p1 Ubuntu-3ubuntu0.1\r\n")
+check("SSH 横幅识别 OpenSSH 版本", _ssh and _ssh["product"] == "openssh" and _ssh["version"] == "8.8p1", str(_ssh))
+_mysql_banner = b"\x4a\x00\x00\x00\x0a" + b"8.0.32-24\x00" + b"\x00" * 20
+_mysql = netprobe._classify_banner(3306, _mysql_banner)
+check("MySQL 握手包识别版本", _mysql and _mysql["product"] == "mysql" and _mysql["version"] == "8.0.32", str(_mysql))
+_ftp = netprobe._classify_banner(21, b"220 (vsFTPd 3.0.3)\r\n")
+check("FTP 横幅识别 vsftpd 版本", _ftp and _ftp["service"] == "ftp" and _ftp["version"] == "3.0.3", str(_ftp))
+
+# 3) X.509 DER 证书解析（固定自签名证书：CN=test.example, SAN=DNS:test.example, IP:127.0.0.1）
+_CERT_B64 = ("MIIDVjCCAj6gAwIBAgIULhWraqgZimS9jSedsacnfBXA04UwDQYJKoZIhvcNAQELBQAwKzEVMBMGA1UEAwwMdGVzdC5leGFtcGxl"
+             "MRIwEAYDVQQKDAlDSFNNIFRlc3QwHhcNMjYxMjIzMDcwMzI0WhcNMjcwMTIyMDcwMzI0WjArMRUwEwYDVQQDDAx0ZXN0LmV4YW"
+             "1wbGUxEjAQBgNVBAoMCUNIU00gVGVzdDCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBANqb7uB3oAytr+rD0Yv7ijU2"
+             "LRKCaU+Q6Vq3C8gxmRCt2RMB5MhtZpcxhcmKKkTTeUF37azFxZ4hj1D/OBmv0SNVA5EMtAJ15opnShCRGWI5j1XnUIj2TPjbvZ"
+             "hOF2n7KVAq/t3S2ySvctz+DGVphQOqd2Er1OOEfqkw3hhD8ldRz0qrRcnvPyrmXkkyG0czegeRYsJ7QxHB0841QXtl6NpmnDAEb"
+             "YdnwGbHOEjk32Zhse/E6crtoUmQl8E4aAXNnG1d913SX7CI3flLoAB5QTJtOINn5uPei0HgvNIrb+kHxP25WNgel6mMApH3BMrm"
+             "P6CdZaKhp5VFtYtOWV5aXi8CAwEAAaNyMHAwHQYDVR0OBBYEFOXAAnQSOV26vIz7vpFdOKAJ7oEfMB8GA1UdIwQYMBaAFOXAAnQS"
+             "OV26vIz7vpFdOKAJ7oEfMA8GA1UdEwEB/wQFMAMBAf8wHQYDVR0RBBYwFIIMdGVzdC5leGFtcGxlhwR/AAABMA0GCSqGSIb3DQE"
+             "BCwUAA4IBAQBbodTILVQTeddC+lYxGm1za76R9bkUDVndJG8hV2OPnZiaiEaQtu6E7/kCApm3uAfZ+5f1bbWyysV37tdYlBsT0Nt"
+             "Te5zj6tW+kgGdrFycks50z3jD4dI/TTHM5W+IpLZ4UC1+5koQHrnOD3f26/2pFs2m2b0Pf341x+N29B60UjlzgEmmAeFqJYAUqOr1"
+             "I1PY/X3Af7lyaIASXzHCYwTgfW7PEFmrGHxKlGFd8J9oV9KheqQ+PiCLApMMajTIPFa5nt2HbK1CnNCiQSUj1ruDoACZkBFcb1g/L"
+             "PYYHNrBS772PHVRFdEzT2atfLFBE8i/5E/f4675rBiFri3Aun8h")
+_cert_der = base64.b64decode(_CERT_B64)
+_now_ts = _dt.datetime(2026, 12, 24, tzinfo=_dt.timezone.utc).timestamp()
+_cert = netprobe.parse_der_certificate(_cert_der, now=_now_ts)
+check("X.509 证书解析：主题/签发者/有效期/自签名",
+      _cert.get("subject") == "CN=test.example, O=CHSM Test" and _cert.get("issuer") == _cert.get("subject")
+      and _cert.get("self_signed") is True and _cert.get("not_after", "").startswith("2027-01-22")
+      and _cert.get("expired") is False and 20 <= (_cert.get("days_left") or 0) <= 30, str(_cert))
+check("X.509 证书解析：subjectAltName 含 DNS 与 IP",
+      _cert.get("san") == ["test.example", "127.0.0.1"], str(_cert.get("san")))
+_cert_expired = netprobe.parse_der_certificate(_cert_der, now=_dt.datetime(2027, 2, 1, tzinfo=_dt.timezone.utc).timestamp())
+check("X.509 证书过期判定", _cert_expired.get("expired") is True and (_cert_expired.get("days_left") or 0) < 0, str(_cert_expired))
+
+# 4) 应用漏洞规则包与版本区间
+_app_pack = appvuln.load_pack()
+check("应用漏洞规则包结构完整（6 条版本规则 / 29 条高危端口 / 4 类未授权）",
+      len(_app_pack["rules"]) == 6 and len(_app_pack["risky_ports"]) == 29 and len(_app_pack["unauth_rules"]) == 4
+      and all(r.get("id") and r.get("ref", "").startswith("https://nvd.nist.gov/") for r in _app_pack["rules"]))
+check("版本区间匹配：OpenSSH 8.8p1 命中 regreSSHion，9.8p1 不再命中",
+      bool(appvuln.match_rules({"product": "openssh", "version": "8.8p1"}, _app_pack))
+      and "CVE-2024-6387" in [r["id"] for r in appvuln.match_rules({"product": "openssh", "version": "8.8p1"}, _app_pack)]
+      and appvuln.match_rules({"product": "openssh", "version": "9.8p1"}, _app_pack) == [])
+check("版本区间匹配：nginx 1.20.0 命中 CVE-2021-23017，1.20.1 不命中",
+      [r["id"] for r in appvuln.match_rules({"product": "nginx", "version": "1.20.0"}, _app_pack)] == ["CVE-2021-23017"]
+      and appvuln.match_rules({"product": "nginx", "version": "1.20.1"}, _app_pack) == [])
+check("版本区间匹配：Apache 2.4.49 命中两条、2.4.50 只命中 42013",
+      {r["id"] for r in appvuln.match_rules({"product": "apache", "version": "2.4.49"}, _app_pack)}
+      == {"CVE-2021-41773", "CVE-2021-42013"}
+      and [r["id"] for r in appvuln.match_rules({"product": "apache", "version": "2.4.50"}, _app_pack)] == ["CVE-2021-42013"])
+
+_fake_probe = {"target": "203.0.113.10", "open_ports": [
+    {"port": 22, "proto": "tcp", "service": "ssh", "service_label": "SSH", "product": "openssh", "version": "8.8p1",
+     "product_label": "OpenSSH", "banner": "SSH-2.0-OpenSSH_8.8p1", "evidence": "SSH 横幅：SSH-2.0-OpenSSH_8.8p1",
+     "tls": None, "http": None, "unauth": False},
+    {"port": 6379, "proto": "tcp", "service": "redis", "service_label": "Redis", "product": "redis", "version": "7.0.11",
+     "product_label": "", "banner": "", "evidence": "INFO server 返回 redis_version=7.0.11（未认证）",
+     "tls": None, "http": None, "unauth": True},
+    {"port": 443, "proto": "tcp", "service": "https", "service_label": "HTTPS", "product": "nginx", "version": "1.20.0",
+     "product_label": "nginx", "banner": "", "evidence": "HTTP 200", "unauth": False,
+     "tls": {"version": "TLSv1.2", "cipher": "X", "legacy": {"tls1_0": True, "tls1_1": False},
+             "cert": {"subject": "CN=a", "issuer": "CN=a", "not_after": "2026-12-01T00:00:00Z",
+                      "expired": True, "days_left": -5, "self_signed": True}},
+     "http": {"status": 200, "title": "t", "server": "nginx/1.20.0", "powered_by": "", "content_type": "text/html",
+              "headers_missing": ["X-Frame-Options"]}},
+]}
+_fs = appvuln.evaluate_probe(_fake_probe, _app_pack)
+_ids = {f["id"] for f in _fs}
+check("风险项覆盖：版本漏洞/高危端口/未授权/证书过期/旧协议/响应头",
+      {"CVE-2024-6387", "CVE-2023-38408", "CVE-2023-48795", "CVE-2021-23017", "APP-EXPOSE-6379", "APP-UNAUTH-REDIS",
+       "APPCFG-CERT-EXPIRED-443", "APPCFG-CERT-SELF-443", "APPCFG-TLS-LEGACY-443",
+       "APPCFG-HTTP-HEADERS-443"} <= _ids, sorted(_ids))
+check("风险项按严重级排序且计数一致",
+      [f["severity"] for f in _fs] == sorted([f["severity"] for f in _fs], key=lambda s: -appvuln.SEV_RANK[s])
+      and appvuln.count_severity(_fs)["critical"] == 2 and appvuln.count_severity(_fs)["high"] >= 3,
+      appvuln.count_severity(_fs))
+
+# 5) 本地真实套接字探测（临时 HTTP 服务）：端口状态、服务指纹、证据与风险项
+class _AppHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b"<html><head><title>Demo Portal</title></head><body>ok</body></html>"
+        self.send_response_only(200)
+        self.send_header("Server", "nginx/1.20.0")
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        return
+
+
+_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _AppHandler)
+_srv_port = _srv.server_address[1]
+_threading.Thread(target=_srv.serve_forever, daemon=True).start()
+_probe_live = None
+try:
+    _probe_live = netprobe.probe_host("127.0.0.1", ports=[_srv_port], connect_timeout=0.8, service_timeout=1.2)
+    _sock_tmp = _socket.socket()
+    _sock_tmp.bind(("127.0.0.1", 0))
+    _closed_port = _sock_tmp.getsockname()[1]
+    _sock_tmp.close()
+    _state_open = netprobe.port_state("127.0.0.1", _srv_port, 0.8)
+    _state_closed = netprobe.port_state("127.0.0.1", _closed_port, 0.8)
+finally:
+    _srv.shutdown()
+    _srv.server_close()
+_live_port = (_probe_live or {}).get("open_ports") or [{}]
+_live = _live_port[0]
+check("真实探测：open/closed 端口状态区分（关闭端口不误报为 open）",
+      _state_open == "open" and _state_closed in ("closed", "filtered"),
+      (_state_open, _state_closed))
+check("连接错误码归类：拒绝为 closed，超时/不可达为 filtered",
+      netprobe._classify_connect_error(10061) == "closed" and netprobe._classify_connect_error(111) == "closed"
+      and netprobe._classify_connect_error(10060) == "filtered" and netprobe._classify_connect_error(110) == "filtered")
+check("真实探测：HTTP 服务指纹、标题与证据",
+      _probe_live["reachable"] is True and len(_live_port) == 1 and _live["service"] == "http"
+      and _live["product"] == "nginx" and _live["version"] == "1.20.0"
+      and (_live.get("http") or {}).get("title") == "Demo Portal" and "HTTP 200" in (_live.get("evidence") or ""),
+      str(_live)[:300])
+_live_findings = appvuln.evaluate_probe(_probe_live or {"open_ports": []}, _app_pack)
+check("真实探测：命中 nginx 版本漏洞与安全响应头弱项",
+      {f["id"] for f in _live_findings} == {"CVE-2021-23017", f"APPCFG-HTTP-HEADERS-{_srv_port}"},
+      [f["id"] for f in _live_findings])
+
+# 6) 服务层参数校验、目标地址选择与临时库闭环
+check("端口参数校验：去重排序、非法输入 422",
+      appscan_svc._clean_ports([443, 22, 443]) == [22, 443]
+      and appscan_svc._clean_ports(None) == list(netprobe.DEFAULT_PORTS))
+_bad_ports = []
+for _bad in ("80", [0], [65536], [True], ["80"], [], [1] * 513):
+    try:
+        appscan_svc._clean_ports(_bad)
+    except ApiError as _exc:
+        _bad_ports.append(_exc.status)
+check("端口参数非法时统一返回 422", _bad_ports == [422] * 7, _bad_ports)
+check("目标地址选择：默认业务私网 IP，未登记回退管理 IP，可显式选管理 IP",
+      appscan_svc._target_for({"business_ip": "192.168.0.8", "management_ip": "106.227.91.150"}, "business")
+      == ("192.168.0.8", "业务私网 IP")
+      and appscan_svc._target_for({"business_ip": "", "management_ip": "192.168.171.136"}, "business")
+      == ("192.168.171.136", "管理 IP（未登记业务 IP）")
+      and appscan_svc._target_for({"business_ip": "192.168.0.8", "management_ip": "106.227.91.150"}, "management")
+      == ("106.227.91.150", "管理 IP"))
+check("目标 IP 合法性校验", appscan_svc._valid_ip("192.168.0.8") and appscan_svc._valid_ip("::1")
+      and not appscan_svc._valid_ip("not-an-ip") and not appscan_svc._valid_ip(""))
+
+_saved_app_cfg = (_acfg.VAR_DIR, _acfg.DB_PATH)
+_tmp_app = pathlib.Path(tempfile.mkdtemp(prefix="chsm-appscan-"))
+_srv2 = None
+try:
+    _acfg.VAR_DIR, _acfg.DB_PATH = _tmp_app, _tmp_app / "chsm.db"
+    _adb.close()
+    _adb.init_db()
+    check("迁移 v13 创建应用漏洞扫描记录表 app_scans", _adb.schema_version() >= 13
+          and bool(_adb.query_one("SELECT name FROM sqlite_master WHERE type='table' AND name='app_scans'")))
+    _app_user = {"username": "admin", "display": "管理员", "role": "admin",
+                 "permissions": ["asset.read", "asset.write", "order.write", "system.admin"]}
+    _app_asset = _assets_app.create_asset({
+        "hostname": "app-local", "management_ip": "127.0.0.1", "business_ip": "127.0.0.1",
+        "os_name": "Ubuntu", "os_version": "22.04", "environment": "test", "os_family": "debian"}, _app_user)
+    _srv2 = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _AppHandler)
+    _srv2_port = _srv2.server_address[1]
+    _threading.Thread(target=_srv2.serve_forever, daemon=True).start()
+    _scan_out = appscan_svc.scan([_app_asset["id"], "AST-NOPE"], _app_user, target_mode="business",
+                                 ports=[_srv2_port, 1])
+    _h_ok = next(h for h in _scan_out["hosts"] if h["asset_id"] == _app_asset["id"])
+    _h_bad = next(h for h in _scan_out["hosts"] if h["asset_id"] == "AST-NOPE")
+    check("应用扫描闭环：单台失败隔离、目标地址与开放端口/风险项输出",
+          _h_ok["ok"] is True and _h_ok["target_ip"] == "127.0.0.1" and _h_ok["target_source"] == "业务私网 IP"
+          and len(_h_ok["open_ports"]) == 1 and any(f["id"] == "CVE-2021-23017" for f in _h_ok["findings"])
+          and _h_bad["ok"] is False and _scan_out["summary"]["hosts"] == 2
+          and _scan_out["summary"]["hosts_failed"] == 1 and _scan_out["id"].startswith("ASCAN-"),
+          (_h_ok.get("ok"), _scan_out["summary"]))
+    check("应用扫描闭环：历史列表与按编号取回一致",
+          appscan_svc.list_scans(5)[0]["id"] == _scan_out["id"]
+          and appscan_svc.get_scan(_scan_out["id"])["summary"] == _scan_out["summary"])
+    try:
+        appscan_svc.scan([_app_asset["id"]], _app_user, target_mode="bad")
+        _tm_ok = False
+    except ApiError as _exc:
+        _tm_ok = _exc.status == 422
+    check("非法的目标地址模式返回 422", _tm_ok)
+finally:
+    if _srv2 is not None:
+        _srv2.shutdown()
+        _srv2.server_close()
+    _adb.close()
+    _acfg.VAR_DIR, _acfg.DB_PATH = _saved_app_cfg
+    shutil.rmtree(_tmp_app, ignore_errors=True)
+
 print("== Python 3.11 语法兼容 ==")
 import ast  # noqa: E402
 

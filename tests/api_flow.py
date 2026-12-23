@@ -669,6 +669,89 @@ def main() -> int:
         st, res = Client(base).call("POST", "/api/v1/auth/login", {"username": 123, "password": "x"})
         check("登录非字符串账号返回 401", st == 401, st)
 
+        # ---------------------------------------------------------- 应用漏洞扫描（公网暴露面主动探测）
+        import http.server as _httpsrv
+        import threading as _threading
+
+        class _AppScanHandler(_httpsrv.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b"<html><head><title>Demo Portal</title></head><body>ok</body></html>"
+                self.send_response_only(200)
+                self.send_header("Server", "nginx/1.20.0")
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                return
+
+        _app_srv = _httpsrv.ThreadingHTTPServer(("127.0.0.1", 0), _AppScanHandler)
+        _app_port = _app_srv.server_address[1]
+        _threading.Thread(target=_app_srv.serve_forever, daemon=True).start()
+        try:
+            st, res = admin.call("GET", "/api/v1/appscan/meta")
+            _am = res.get("data") or {}
+            check("应用漏洞规则元数据可读（纯标准库引擎，不依赖 nmap）",
+                  st == 200 and (_am.get("engine") or {}).get("name") == "python-stdlib-probe"
+                  and _am.get("rule_count") == 6 and _am.get("risky_port_count") == 29
+                  and _am.get("default_ports", 0) >= 100, (st, _am.get("engine"), _am.get("rule_count")))
+            st_unauth = anon2.call("GET", "/api/v1/appscan/meta")[0]
+            st_post_unauth = anon2.call("POST", "/api/v1/appscan/scan", {"asset_ids": [aid]})[0]
+            check("未登录不可访问应用漏洞接口 401", st_unauth == 401 and st_post_unauth == 401,
+                  (st_unauth, st_post_unauth))
+            st, res = admin.call("POST", "/api/v1/assets", {
+                "hostname": "app-scan-local", "management_ip": "127.0.0.1", "business_ip": "127.0.0.1",
+                "os_name": "Ubuntu", "os_version": "22.04", "environment": "test", "os_family": "debian"})
+            _app_asset = res.get("data") or {}
+            check("应用扫描测试主机创建成功", st == 200 and bool(_app_asset.get("id")), (st, res.get("message")))
+            st, res = admin.call("POST", "/api/v1/appscan/scan",
+                                 {"asset_ids": [_app_asset["id"]], "ports": [_app_port]})
+            _ascan = res.get("data") or {}
+            _ah = (_ascan.get("hosts") or [{}])[0]
+            _af = {f["id"] for f in _ah.get("findings") or []}
+            check("应用漏洞扫描闭环：默认探测业务私网 IP，识别 HTTP 指纹与版本漏洞",
+                  st == 200 and _ascan.get("id", "").startswith("ASCAN-")
+                  and _ah.get("ok") is True and _ah.get("target_ip") == "127.0.0.1"
+                  and _ah.get("target_source") == "业务私网 IP"
+                  and len(_ah.get("open_ports") or []) == 1
+                  and (_ah.get("open_ports") or [{}])[0].get("service") == "http"
+                  and (_ah.get("open_ports") or [{}])[0].get("product") == "nginx"
+                  and {"CVE-2021-23017", f"APPCFG-HTTP-HEADERS-{_app_port}"} <= _af,
+                  (st, _ah.get("target_ip"), sorted(_af)))
+            check("应用漏洞扫描风险项带证据与处置建议",
+                  all(f.get("advice") and f.get("evidence") and f.get("severity") in ("critical", "high", "medium", "low")
+                      for f in _ah.get("findings") or [])
+                  and (_ascan.get("summary") or {}).get("ports_open") == 1
+                  and (_ascan.get("summary") or {}).get("findings", 0) >= 2, _ascan.get("summary"))
+            st, res = admin.call("GET", f"/api/v1/appscan/scans/{_ascan.get('id')}")
+            check("应用扫描结果可按编号取回", st == 200 and (res.get("data") or {}).get("id") == _ascan.get("id"))
+            st, res = admin.call("GET", "/api/v1/appscan/scans?limit=5")
+            check("应用扫描历史列表包含本次记录",
+                  st == 200 and any(it.get("id") == _ascan.get("id") for it in res.get("data") or []))
+            st, res = admin.call("POST", "/api/v1/appscan/scan",
+                                 {"asset_ids": [_app_asset["id"]], "target_mode": "management", "ports": [_app_port]})
+            _h2 = ((res.get("data") or {}).get("hosts") or [{}])[0]
+            check("可显式选择管理 IP 作为探测目标", st == 200 and _h2.get("target_ip") == "127.0.0.1"
+                  and _h2.get("target_source") == "管理 IP", (st, _h2.get("target_source")))
+            st, res = admin.call("POST", "/api/v1/appscan/scan", {"asset_ids": "notalist"})
+            check("应用扫描非法 asset_ids 返回 422", st == 422, (st, res.get("message")))
+            st, res = admin.call("POST", "/api/v1/appscan/scan",
+                                 {"asset_ids": [_app_asset["id"]], "target_mode": "bad"})
+            check("应用扫描非法 target_mode 返回 422", st == 422, (st, res.get("message")))
+            st, res = admin.call("POST", "/api/v1/appscan/scan",
+                                 {"asset_ids": [_app_asset["id"]], "ports": ["80"]})
+            check("应用扫描非法 ports 返回 422", st == 422, (st, res.get("message")))
+            st, res = admin.call("POST", "/api/v1/appscan/scan", {"asset_ids": [_app_asset["id"]], "deep": "yes"})
+            check("应用扫描非法 deep 返回 422", st == 422, (st, res.get("message")))
+            st, res = admin.call("GET", "/api/v1/assets")
+            _local_row = next((a for a in res.get("data") or [] if a.get("id") == _app_asset.get("id")), {})
+            check("应用探测只读：不修改主机状态", st == 200 and _local_row.get("status") == "unknown",
+                  _local_row.get("status"))
+        finally:
+            _app_srv.shutdown()
+            _app_srv.server_close()
+
         # 口令修改：成功后旧会话全部失效
         chg = Client(base)
         chg.login("admin")

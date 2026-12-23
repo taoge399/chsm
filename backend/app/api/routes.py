@@ -10,6 +10,7 @@ from ..core.errors import ApiError, E_CONFLICT, E_PARAM
 from ..core.http import route
 from ..rules import engine
 from ..services import assets as assets_svc
+from ..services import appscan as appscan_svc
 from ..services import blueprints as bp_svc
 from ..services import check_progress
 from ..services import ctyun as ctyun_svc
@@ -604,3 +605,33 @@ def vuln_scans(ctx):
 def vuln_scan_detail(ctx, scan_id: str):
     auth.require(ctx["user"], "asset.read", "查看漏洞扫描结果")
     return {"code": 0, "message": "success", "data": vuln_svc.get_scan(scan_id), "request_id": ctx["rid"]}
+
+
+# ---------------------------------------------------------------- 应用漏洞扫描（公网暴露面）
+
+
+@route("GET", r"/api/v1/appscan/meta")
+def appscan_meta(ctx):
+    auth.require(ctx["user"], "asset.read", "查看应用漏洞规则")
+    return {"code": 0, "message": "success", "data": appscan_svc.meta(), "request_id": ctx["rid"]}
+
+
+@route("POST", r"/api/v1/appscan/scan")
+def appscan_scan(ctx):
+    body = ctx["body"] or {}
+    data = appscan_svc.scan(body.get("asset_ids"), ctx["user"], target_mode=body.get("target_mode"),
+                            ports=body.get("ports"), deep=body.get("deep"))
+    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
+
+
+@route("GET", r"/api/v1/appscan/scans")
+def appscan_scans(ctx):
+    auth.require(ctx["user"], "asset.read", "查看应用漏洞扫描记录")
+    limit = _int_arg(ctx["query"].get("limit"), "limit", 20, 1, 100)
+    return {"code": 0, "message": "success", "data": appscan_svc.list_scans(limit), "request_id": ctx["rid"]}
+
+
+@route("GET", r"/api/v1/appscan/scans/(?P<scan_id>[^/]+)")
+def appscan_scan_detail(ctx, scan_id: str):
+    auth.require(ctx["user"], "asset.read", "查看应用漏洞扫描结果")
+    return {"code": 0, "message": "success", "data": appscan_svc.get_scan(scan_id), "request_id": ctx["rid"]}
