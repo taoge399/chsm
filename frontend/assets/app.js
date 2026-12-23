@@ -2846,6 +2846,117 @@ function paintVulnHistory() {
   }).join('');
 }
 
+const VULN_SEV_RANK = { critical: 4, high: 3, medium: 2, low: 1 };
+function vulnSevRank(s) { return VULN_SEV_RANK[s] || 0; }
+
+function vulnVerCmp(a, b) {
+  const pa = String(a || '').split(/(\d+|[A-Za-z]+)/).filter(Boolean);
+  const pb = String(b || '').split(/(\d+|[A-Za-z]+)/).filter(Boolean);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const xa = pa[i], xb = pb[i];
+    if (xa === undefined) return -1;
+    if (xb === undefined) return 1;
+    const da = /^\d+$/.test(xa), db = /^\d+$/.test(xb);
+    if (da && db) { const d = Number(xa) - Number(xb); if (d) return d; }
+    else if (xa !== xb) return xa < xb ? -1 : 1;
+  }
+  return 0;
+}
+
+function vulnPkgCommand(pkg, pkgSys) {
+  const p = String(pkg || '').replace(/[^A-Za-z0-9_.+-]/g, '');
+  if (!p) return '';
+  if (pkgSys === 'rpm') return `sudo dnf upgrade -y ${p}`;
+  if (pkgSys === 'apk') return `sudo apk upgrade ${p}`;
+  return `sudo apt-get install --only-upgrade -y ${p}`;
+}
+
+function vulnGroupFindings(findings) {
+  const map = new Map();
+  for (const f of (findings || [])) {
+    const exp = f.kind === 'exposure';
+    const key = exp ? ('exp:' + (f.id || f.component || '')) : ('pkg:' + (f.package || f.component || '未知组件'));
+    let g = map.get(key);
+    if (!g) {
+      g = { exposure: exp, pkg: f.package || '', component: f.component || '', versions: [], fixed: [], items: [], counts: {}, top: 'low' };
+      map.set(key, g);
+    }
+    g.items.push(f);
+    const sev = f.severity || 'medium';
+    g.counts[sev] = (g.counts[sev] || 0) + 1;
+    if (vulnSevRank(sev) > vulnSevRank(g.top)) g.top = sev;
+    if (f.version && !g.versions.includes(f.version)) g.versions.push(f.version);
+    if (f.fixed && !g.fixed.includes(f.fixed)) g.fixed.push(f.fixed);
+  }
+  const out = Array.from(map.values());
+  out.sort((a, b) => (vulnSevRank(b.top) - vulnSevRank(a.top)) || (b.items.length - a.items.length));
+  out.forEach((g, i) => { g.idx = i; });
+  return out;
+}
+
+function vulnSevBits(counts) {
+  return ['critical', 'high', 'medium', 'low'].filter((k) => counts && counts[k]).map((k) => `${sevLabel(k) || k} ${counts[k]}`).join(' · ');
+}
+
+function vulnCveRow(f) {
+  const sev = f.severity || 'medium';
+  const title = String(f.title || '').trim();
+  return `<div class="cve-row">
+    <div class="cve-row-top">${sevTag(sev, f.severity_label)}<span class="mono small">${esc(f.id || '')}</span>${f.ref ? `<a class="small" href="${esc(f.ref)}" target="_blank" rel="noopener noreferrer">查看通告</a>` : ''}</div>
+    <div class="small muted" style="margin-top:3px">${esc(f.evidence || '')}${f.confidence ? ` · 置信度：${esc(f.confidence)}` : ''}</div>
+    ${title ? `<div class="cve-title" title="${esc(title)}">${esc(title)}</div>` : ''}
+    ${f.advice ? `<div class="small muted" style="margin-top:3px">处置：${esc(f.advice)}</div>` : ''}
+  </div>`;
+}
+
+function vulnGroupHtml(g, hostIdx, pkgSys) {
+  const gid = `vpkg-${hostIdx}-${g.idx}`;
+  const recFixed = g.fixed.slice().sort(vulnVerCmp).pop() || '';
+  const sevBits = vulnSevBits(g.counts);
+  const f0 = g.items[0] || {};
+  const name = g.exposure ? (f0.title || f0.id || '高危端口暴露') : (g.pkg || g.component || '未知组件');
+  const cmd = g.exposure ? '' : vulnPkgCommand(g.pkg, pkgSys);
+  const action = g.exposure
+    ? '关闭对外暴露或改为仅监听内网/本机，并通过防火墙限制访问来源'
+    : `升级 ${name} 至 ${recFixed || '官方修复版本'} 或更高版本（使用发行版包管理器更新并重启相关服务）`;
+  const meta = g.exposure
+    ? `监听位置：${esc(g.component || '—')}`
+    : `已安装 <span class="mono">${esc(g.versions.join(' / ') || '—')}</span>${recFixed ? ` → 建议升级至 <b class="mono">${esc(recFixed)}</b>` : ''}`;
+  return `<div class="vuln-pkg" data-sev="${esc(g.top)}">
+    <button type="button" class="vuln-pkg-head" aria-expanded="false" onclick="toggleVulnPkg('${gid}', this)">
+      ${sevTag(g.top, sevLabel(g.top))}
+      <span class="vuln-pkg-name">${esc(name)}</span>
+      ${g.exposure ? '' : `<span class="tag">${g.items.length} 个漏洞</span>`}
+      <span class="grow"></span>
+      ${g.exposure ? '' : `<span class="small muted">建议升级至 <b class="mono" style="color:var(--ink)">${esc(recFixed || '—')}</b></span>`}
+      <span class="vuln-pkg-toggle">${ico('chevronRight')}</span>
+    </button>
+    <div class="vuln-pkg-sub small muted">${meta}${sevBits ? ' · ' + esc(sevBits) : ''}${cmd ? ` · 参考命令 <span class="mono">${esc(cmd)}</span>` : ''}</div>
+    <div class="vuln-pkg-body" id="${gid}" hidden>
+      <div class="small muted" style="margin-bottom:6px">处置建议：${esc(action)}</div>
+      ${g.items.map(vulnCveRow).join('')}
+    </div>
+  </div>`;
+}
+
+function toggleVulnPkg(gid, btn) {
+  const el = document.getElementById(gid);
+  if (!el) return;
+  const open = el.hidden;
+  el.hidden = !open;
+  if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  const box = btn && btn.closest ? btn.closest('.vuln-pkg') : null;
+  if (box) box.classList.toggle('open', open);
+}
+
+function toggleAllVulnPkgs(rootId, open) {
+  const root = document.getElementById(rootId);
+  if (!root) return;
+  root.querySelectorAll('.vuln-pkg-body').forEach((el) => { el.hidden = !open; });
+  root.querySelectorAll('.vuln-pkg-head').forEach((b) => b.setAttribute('aria-expanded', open ? 'true' : 'false'));
+  root.querySelectorAll('.vuln-pkg').forEach((el) => el.classList.toggle('open', open));
+}
+
 function paintVulnResult() {
   const el = document.getElementById('vulnResult');
   if (!el) return;
@@ -2860,7 +2971,7 @@ function paintVulnResult() {
   const sm = v.summary || {};
   const by = sm.by_severity || {};
   const hosts = v.hosts || [];
-  const hostCards = hosts.map((h) => {
+  const hostCards = hosts.map((h, hIdx) => {
     if (!h.ok) {
       return `<div class="card vuln-host failed mt12">
         <div class="vuln-host-head">
@@ -2873,28 +2984,22 @@ function paintVulnResult() {
     const counts = h.counts || {};
     const facts = h.facts || {};
     const findings = h.findings || [];
-    const listHtml = findings.length ? findings.map((f) => {
-      const sev = f.severity || 'medium';
-      const refHtml = f.ref ? ` · <a href="${esc(f.ref)}" target="_blank" rel="noopener noreferrer">参考链接</a>` : '';
-      const confTitle = f.kind === 'exposure' ? '依据主机监听端口判定'
-        : (f.confidence === '高' ? '依据发行版官方安全通告的修复版本比对' : '基于版本区间 / 监听端口的离线匹配，发行版回移植补丁可能导致误报');
-      return `<div class="finding ${esc(sev)}">
-        <div class="finding-top">
-          ${sevTag(sev, f.severity_label)}
-          <span class="tag">${f.kind === 'exposure' ? '暴露端口' : 'CVE'}</span>
-          <span class="mono small muted">${esc(f.id || '')}</span>
-          <span class="finding-title">${esc(f.title || '')}</span>
-          <span class="tag amber" title="${confTitle}">置信度：${esc(f.confidence || '中')}</span>
-        </div>
-        <div class="finding-meta">
-          <span>组件：<span class="mono">${esc(f.component || '—')}</span></span>
-          ${f.fixed ? `<span>修复版本：<span class="mono">${esc(f.fixed)}</span></span>` : ''}
-          <span>依据：${esc(f.evidence || '')}</span>
-        </div>
-        ${f.advice ? `<div class="finding-advice">处置建议：${esc(f.advice)}</div>` : ''}
-        ${(f.note || f.ref) ? `<div class="finding-note">${esc(f.note || '')}${refHtml}</div>` : ''}
-      </div>`;
-    }).join('') : `<div class="banner ok mt12">${ico('checkCircle')}<div>在当前漏洞库比对范围内未发现命中项（${esc(facts.package_count ?? 0)} 个软件包，${esc(facts.listening_total ?? 0)} 个监听端口）。${h.scope ? '比对基线：' + esc(h.scope) : ''}</div></div>`;
+    let bodyHtml;
+    if (!findings.length) {
+      bodyHtml = `<div class="banner ok mt12">${ico('checkCircle')}<div>在当前漏洞库比对范围内未发现命中项（${esc(facts.package_count ?? 0)} 个软件包，${esc(facts.listening_total ?? 0)} 个监听端口）。${h.scope ? '比对基线：' + esc(h.scope) : ''}</div></div>`;
+    } else {
+      const groups = vulnGroupFindings(findings);
+      const sevBits = vulnSevBits(counts);
+      const topPkgs = groups.filter((g) => !g.exposure && g.top !== 'low').slice(0, 4).map((g) => `${g.pkg}（${sevLabel(g.top)} ${g.items.length}）`);
+      bodyHtml = `<div class="vuln-host-summary">
+        ${ico('info')} 本机共 <b>${findings.length}</b> 项疑似漏洞，按软件包归并为 <b>${groups.length}</b> 组：${esc(sevBits)}。${topPkgs.length ? `优先处理：<b>${esc(topPkgs.join('、'))}</b>。` : ''}每组已给出建议升级版本与参考命令，点开可查看具体 CVE。
+      </div>
+      <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">
+        <button class="btn sm ghost" onclick="toggleAllVulnPkgs('vres-${hIdx}', true)">全部展开</button>
+        <button class="btn sm ghost" onclick="toggleAllVulnPkgs('vres-${hIdx}', false)">全部收起</button>
+      </div>
+      <div class="vuln-pkg-list" id="vres-${hIdx}">${groups.map((g) => vulnGroupHtml(g, hIdx, facts.pkg_system || '')).join('')}</div>`;
+    }
     return `<div class="card vuln-host mt12">
       <div class="vuln-host-head">
         <div class="row" style="gap:8px;flex-wrap:wrap">
@@ -2911,7 +3016,7 @@ function paintVulnResult() {
         </div>
       </div>
       <div class="small muted" style="margin-top:6px">内核 ${esc(facts.kernel || '—')} · 软件包 ${esc(facts.package_count ?? 0)} 个 · 监听端口 ${esc(facts.listening_total ?? 0)} 个（对外 ${(facts.listening_exposed || []).length} 个）${h.scope ? ' · 比对基线：' + esc(h.scope) : ''}</div>
-      ${listHtml}
+      ${bodyHtml}
     </div>`;
   }).join('');
   el.innerHTML = `

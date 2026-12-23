@@ -18,6 +18,7 @@ import gzip
 import json
 import pathlib
 import re
+import threading
 
 from ..core import config, db
 from ..core.auth import require
@@ -33,6 +34,8 @@ MAX_HOSTS = 50
 _DB_FILE = config.RULES_DIR / "vulnerability" / "vuln-db.json"
 _CACHE: dict = {"mtime": None, "data": None}
 _SYNC_CACHE: dict = {"key": None, "data": None}
+_META_CACHE: dict = {"key": None, "meta": None}
+_SYNC_LOCK = threading.Lock()
 _SYNC_FILE = "vuln-db.jsonl.gz"
 
 _VERSION_RE = re.compile(r"^(\d+(?:\.\d+)*)(?:p(\d+))?")
@@ -80,6 +83,34 @@ def synced_db_path() -> pathlib.Path:
     return config.VAR_DIR / "vuln" / _SYNC_FILE
 
 
+def _read_synced_meta(path: pathlib.Path, st) -> dict:
+    """只读取同步库 gzip 首行元数据（毫秒级），不构建全量比对索引。"""
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    if _META_CACHE["key"] == key:
+        return _META_CACHE["meta"]
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            meta = json.loads(fh.readline())
+    except (OSError, ValueError, EOFError) as exc:
+        raise ApiError(E_INTERNAL, f"同步漏洞库读取失败：{exc}", 500,
+                       hint="可在漏洞扫描页重新同步，或删除该文件退回内置特征库")
+    if not isinstance(meta, dict) or meta.get("format") != vulnsync.FORMAT:
+        raise ApiError(E_INTERNAL, "同步漏洞库格式不匹配", 500,
+                       hint="请在漏洞扫描页重新同步漏洞库")
+    _META_CACHE.update({"key": key, "meta": meta})
+    return meta
+
+
+def load_synced_meta() -> dict:
+    """读取同步库元数据（供页面展示，不触发 24MB 级索引构建）。"""
+    path = synced_db_path()
+    try:
+        st = path.stat()
+    except OSError:
+        return {"meta": None, "path": None, "size": 0}
+    return {"meta": _read_synced_meta(path, st), "path": str(path), "size": st.st_size}
+
+
 def load_synced_db() -> dict:
     """读取同步库并建立 (发行版, 版本, 包名) → 通告行 的内存索引；不存在时返回空库。"""
     path = synced_db_path()
@@ -90,32 +121,45 @@ def load_synced_db() -> dict:
     key = (str(path), st.st_mtime_ns, st.st_size)
     if _SYNC_CACHE["key"] == key:
         return _SYNC_CACHE["data"]
-    index: dict = {}
-    meta: dict = {}
+    with _SYNC_LOCK:
+        if _SYNC_CACHE["key"] == key:
+            return _SYNC_CACHE["data"]
+        index: dict = {}
+        meta: dict = {}
+        try:
+            with gzip.open(path, "rt", encoding="utf-8") as fh:
+                meta = json.loads(fh.readline())
+                if not isinstance(meta, dict) or meta.get("format") != vulnsync.FORMAT:
+                    raise ValueError("格式标识不匹配")
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        r = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(r, list) or len(r) < 9:
+                        continue
+                    distro, rel, pkg, fixed, adv, sev_code, title, cves, ref = r[:9]
+                    sev = vulnsync.SEV_FROM_CODE.get(sev_code, "medium")
+                    index.setdefault((distro, rel, pkg), []).append((fixed, adv, sev, title, cves, ref))
+        except (OSError, ValueError, EOFError) as exc:
+            raise ApiError(E_INTERNAL, f"同步漏洞库读取失败：{exc}", 500,
+                           hint="可在漏洞扫描页重新同步，或删除该文件退回内置特征库")
+        data = {"meta": meta, "index": index, "path": str(path)}
+        _META_CACHE.update({"key": key, "meta": meta})
+        _SYNC_CACHE.update({"key": key, "data": data})
+        return data
+
+
+def warm_synced_db() -> None:
+    """后台预热同步库索引（启动后调用），避免首次扫描/加载时现读 24MB 级文件。"""
     try:
-        with gzip.open(path, "rt", encoding="utf-8") as fh:
-            meta = json.loads(fh.readline())
-            if not isinstance(meta, dict) or meta.get("format") != vulnsync.FORMAT:
-                raise ValueError("格式标识不匹配")
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    r = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(r, list) or len(r) < 9:
-                    continue
-                distro, rel, pkg, fixed, adv, sev_code, title, cves, ref = r[:9]
-                sev = vulnsync.SEV_FROM_CODE.get(sev_code, "medium")
-                index.setdefault((distro, rel, pkg), []).append((fixed, adv, sev, title, cves, ref))
-    except (OSError, ValueError, EOFError) as exc:
-        raise ApiError(E_INTERNAL, f"同步漏洞库读取失败：{exc}", 500,
-                       hint="可在漏洞扫描页重新同步，或删除该文件退回内置特征库")
-    data = {"meta": meta, "index": index, "path": str(path)}
-    _SYNC_CACHE.update({"key": key, "data": data})
-    return data
+        if synced_db_path().is_file():
+            load_synced_db()
+    except Exception:  # noqa: BLE001 - 预热失败不影响服务启动，后续按需仍会重试并报错
+        pass
 
 
 def _host_scope(facts: dict, synced_meta: dict | None) -> str:
@@ -131,15 +175,10 @@ def _host_scope(facts: dict, synced_meta: dict | None) -> str:
 
 def db_info() -> dict:
     data = load_vuln_db()
-    synced = load_synced_db()
+    synced = load_synced_meta()
     smeta = synced.get("meta")
     state = vulnsync.sync_state()
-    size_bytes = 0
-    if synced.get("path"):
-        try:
-            size_bytes = pathlib.Path(synced["path"]).stat().st_size
-        except OSError:
-            size_bytes = 0
+    size_bytes = synced.get("size") or 0
     return {
         "mode": "synced" if smeta else "builtin",
         "version": (smeta or {}).get("db_version") or data.get("version") or "unknown",

@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 
 from . import version
 from .api import routes as _routes  # noqa: F401  注册路由
@@ -23,6 +24,7 @@ from .services import blueprints as bp_svc
 from .services import execution as exec_svc
 from .services import scripts as scripts_svc
 from .services import system
+from .services import vulnscan as vuln_svc
 
 
 def bootstrap() -> dict:
@@ -69,6 +71,8 @@ def main() -> None:
         for item in check["checks"]:
             if item["ok"] is False:
                 print(f"  ✗ {item['label']}：{item['detail']}")
+    # 后台预热发行版漏洞库索引：页面打开/首次扫描不必现读 24MB 级 gzip 索引
+    threading.Thread(target=vuln_svc.warm_synced_db, name="vuln-db-warm", daemon=True).start()
     http.serve(config.HOST, config.PORT)
 
 

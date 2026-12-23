@@ -1582,6 +1582,19 @@ try:
     _fs3 = vulnscan.evaluate_facts(dict(_facts, os_release={"id": "kylin", "version_id": "V10", "version": ""}),
                                    _vdb_demo, _syn)
     check("同步库：未收录发行版不匹配", _fs3 == [], str(_fs3)[:200])
+    _orig_lsd = vulnscan.load_synced_db
+    vulnscan.load_synced_db = lambda: (_ for _ in ()).throw(AssertionError("db_info 不应构建全量索引"))
+    try:
+        _meta_info = vulnscan.db_info()
+    finally:
+        vulnscan.load_synced_db = _orig_lsd
+    check("漏洞库信息接口只读元数据，不构建全量比对索引（避免首次打开页面卡顿）",
+          _meta_info["mode"] == "synced" and _meta_info["synced"]["records"] == 1
+          and _meta_info["synced"]["size_bytes"] > 0, str(_meta_info)[:200])
+    _appjs_v = (ROOT / "frontend/assets/app.js").read_text(encoding="utf-8")
+    check("漏洞结果按软件包归并展示：含建议升级版本、参考命令与展开明细",
+          "function vulnGroupFindings" in _appjs_v and "按软件包归并为" in _appjs_v
+          and "建议升级至" in _appjs_v and "toggleAllVulnPkgs" in _appjs_v)
 finally:
     _cfg.VAR_DIR = _saved_var
     vulnscan._SYNC_CACHE.update({"key": None, "data": None})
