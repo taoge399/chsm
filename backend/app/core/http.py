@@ -187,6 +187,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, fail(ApiError(E_PARAM, "Content-Length 非法", 400), rid))
             return
         if length > MAX_BODY:
+            # 请求体未读取就拒绝：必须关连接，否则剩余字节会被当成下一个请求解析
+            self.close_connection = True
             self._send_json(413, fail(ApiError(E_PARAM, "请求体过大", 413), rid))
             return
         if length:

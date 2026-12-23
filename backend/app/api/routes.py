@@ -222,7 +222,11 @@ def assets(ctx):
 @route("POST", r"/api/v1/assets/import")
 def asset_import(ctx):
     auth.require(ctx["user"], "asset.write", "批量导入")
-    text = ctx["body"].get("csv") or ""
+    text = ctx["body"].get("csv")
+    if text is None:
+        text = ""
+    if not isinstance(text, str):
+        raise ApiError(E_PARAM, "csv 必须是字符串", 422, hint="请上传 CSV 文件或粘贴表格内容")
     if not text.strip():
         raise ApiError(E_PARAM, "没有可导入的内容", 422, hint="请上传 CSV 文件或粘贴表格内容")
     result = assets_svc.import_assets(text, ctx["user"])
@@ -366,6 +370,8 @@ def asset_check_progress(ctx, asset_id: str):
 @route("POST", r"/api/v1/assets/(?P<asset_id>[^/]+)/check")
 def asset_check(ctx, asset_id: str):
     bp_id = (ctx["body"] or {}).get("blueprint_id")
+    if bp_id is not None and not isinstance(bp_id, str):
+        raise ApiError(E_PARAM, "blueprint_id 必须是字符串", 422)
     data = orders_svc.check(asset_id, ctx["user"], bp_id)
     return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
 
@@ -374,6 +380,8 @@ def asset_check(ctx, asset_id: str):
 def asset_fix(ctx, asset_id: str):
     body = ctx["body"] or {}
     run_id = body.get("run_id")
+    if run_id is not None and not isinstance(run_id, str):
+        raise ApiError(E_PARAM, "run_id 必须是字符串", 422)
     if run_id:
         run = orders_svc.get(run_id)
         if asset_id not in run.get("asset_ids", []):
@@ -405,6 +413,8 @@ def asset_verify_progress(ctx, asset_id: str):
 @route("POST", r"/api/v1/assets/(?P<asset_id>[^/]+)/verify")
 def asset_verify(ctx, asset_id: str):
     run_id = (ctx["body"] or {}).get("run_id")
+    if run_id is not None and not isinstance(run_id, str):
+        raise ApiError(E_PARAM, "run_id 必须是字符串", 422)
     if run_id:
         run = orders_svc.get(run_id)
         if asset_id not in run.get("asset_ids", []):
@@ -562,38 +572,6 @@ def script_run_stop(ctx, run_id: str):
 
 
 # ---------------------------------------------------------------- 漏洞扫描
-
-
-@route("GET", r"/api/v1/vuln/db")
-def vuln_db(ctx):
-    auth.require(ctx["user"], "asset.read", "查看漏洞特征库")
-    return {"code": 0, "message": "success", "data": vuln_svc.db_info(), "request_id": ctx["rid"]}
-
-
-@route("POST", r"/api/v1/vuln/sync")
-def vuln_sync(ctx):
-    data = vuln_svc.start_sync(ctx["user"])
-    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
-
-
-@route("POST", r"/api/v1/vuln/scan")
-def vuln_scan(ctx):
-    body = ctx["body"] or {}
-    data = vuln_svc.scan(body.get("asset_ids"), ctx["user"])
-    return {"code": 0, "message": "success", "data": data, "request_id": ctx["rid"]}
-
-
-@route("GET", r"/api/v1/vuln/scans")
-def vuln_scans(ctx):
-    auth.require(ctx["user"], "asset.read", "查看漏洞扫描记录")
-    limit = _int_arg(ctx["query"].get("limit"), "limit", 20, 1, 100)
-    return {"code": 0, "message": "success", "data": vuln_svc.list_scans(limit), "request_id": ctx["rid"]}
-
-
-@route("GET", r"/api/v1/vuln/scans/(?P<scan_id>[^/]+)")
-def vuln_scan_detail(ctx, scan_id: str):
-    auth.require(ctx["user"], "asset.read", "查看漏洞扫描结果")
-    return {"code": 0, "message": "success", "data": vuln_svc.get_scan(scan_id), "request_id": ctx["rid"]}
 
 
 @route("GET", r"/api/v1/vuln/db")

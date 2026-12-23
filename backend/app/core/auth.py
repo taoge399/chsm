@@ -83,6 +83,9 @@ def hash_password(password: str, *, rounds: int = PBKDF2_ROUNDS) -> str:
 
 
 def verify_password(password: str, stored: str) -> bool:
+    # 类型不对一律按口令错误处理：避免非字符串输入把登录/改密接口打成 500
+    if not isinstance(password, str) or not isinstance(stored, str):
+        return False
     try:
         algo, rounds, salt, digest = stored.split("$")
     except ValueError:
@@ -148,7 +151,10 @@ def _token_hash(token: str) -> str:
 
 
 def login(username: str, password: str, ip: str | None = None, ua: str | None = None) -> dict:
-    username = (username or "").strip()
+    # 非字符串的账号/口令按空值走正常失败流程（返回统一 401），不做隐式 str() 强转
+    username = username.strip() if isinstance(username, str) else ""
+    if not isinstance(password, str):
+        password = ""
     if _ip_blocked(ip):
         raise ApiError(E_LOGIN, "登录失败次数过多，请稍后再试", 429,
                        hint="同一来源地址短时间内失败过多已被临时限制")
@@ -264,6 +270,8 @@ def bootstrap_users() -> dict:
 
 
 def change_password(user: dict, old_password: str, new_password: str) -> None:
+    if not isinstance(old_password, str) or not isinstance(new_password, str):
+        raise ApiError(E_PARAM, "原口令与新口令必须是字符串", 422)
     row = db.query_one("SELECT * FROM users WHERE id=?", (user["id"],))
     if not row or not verify_password(old_password, row["password_hash"]):
         raise ApiError(E_LOGIN, "原口令不正确", 401)

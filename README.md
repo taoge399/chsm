@@ -105,8 +105,10 @@ python tools/vuln_sync.py --from-dir D:/cache   # 用本地已下载的原始文
 ## 测试与自检
 
 ```bash
-python tests/test_units.py        # 260 项纯函数单测（比较语义/配置改写/缺失状态/账户与哈希解析/rpm 提供关系/指纹去重/SysV 与 openSUSE 兼容/规则包校验/蓝图/回滚/版本比较（dpkg/rpm/apk）/同步库转换与比对/监听端口解析/脚本字段校验）
-python tests/api_flow.py          # 102 项 HTTP 端到端回归（自起临时服务，跑完整主流程）
+python tests/test_units.py        # 324 项纯函数单测（比较语义/配置改写/缺失状态/账户与哈希解析/rpm 提供关系/指纹去重/SysV 与 openSUSE 兼容/规则包校验/蓝图/回滚/版本比较（dpkg/rpm/apk）/同步库转换与比对/监听端口解析/脚本字段校验）
+python tests/api_flow.py          # 133 项 HTTP 端到端回归（自起临时服务，跑完整主流程 + 安全与输入边界）
+python tests/regression.py        # 静态契约回归（路由/规则包/蓝图/构建复现/前端/迁移/文档数字，秒级）
+python tests/regression.py --full # 串跑上面两套动态回归并核对文档里写的断言数
 python scripts/chsmctl.py doctor  # 现场自检，每项带处理建议
 python scripts/chsmctl.py backup  # 一致性备份包
 python scripts/build_baseline_pack.py  # 重新生成基线规则包 rp-2026.12.4 与 3 套蓝图
@@ -114,7 +116,12 @@ python scripts/build_baseline_pack.py  # 重新生成基线规则包 rp-2026.12.
 
 端到端回归覆盖：单管理员登录与 401/404、体检、单项修复、计划消费后再次修复被拒、复验、
 一键修复后 `still_bad==0`、三种格式报告与报告幂等、标准依据展示、蓝图推荐与部署形态归并、幂等键
-隔离、管理员重载规则与自检、操作日志、旧接口（orders/approvals）返回 404。
+隔离、管理员重载规则与自检、操作日志、旧接口（orders/approvals）返回 404；以及安全与边界回归：
+未登录 401、安全响应头、Cookie CSRF 校验与 Bearer 免 CSRF、静态路径穿越、非法/超大请求体、
+畸形字段类型不产生 500、改密后旧会话全部失效、注销后令牌失效、连续失败 5 次账号锁定 423。
+静态回归 `tests/regression.py` 覆盖跨文件契约：路由注册唯一、规则包与引擎白名单一致、每条规则状态键唯一、
+蓝图引用与全量展开、构建脚本可逐字节复现规则包与蓝图、前端 onclick 函数与资源版本一致、迁移链连续且幂等、
+文档记录的规则/断言数与实测一致。
 
 ## 零第三方依赖
 
@@ -179,7 +186,7 @@ tools/           vuln_sync.py（命令行同步漏洞库）
 rules/           packs/（版本化规则包，当前 rp-2026.12.4）+ blueprints/（蓝图，只引用规则编号 + overrides）
 deployment/      Dockerfile / docker-compose / nginx
 scripts/         chsmctl.py（现场运维 CLI）、build_baseline_pack.py（基线规则包生成器）
-tests/           test_units.py（纯函数）、api_flow.py（端到端）
+tests/           test_units.py（纯函数）、api_flow.py（端到端）、regression.py（静态契约回归）
 agent/           主机 Agent（V1.1，未实现，目录留空）
 ```
 

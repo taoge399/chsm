@@ -185,6 +185,15 @@ def create_asset(payload: dict, user: dict, *, trusted: bool = False) -> dict:
     for field in ("hostname", "management_ip", "os_name", "os_version", "environment"):
         if not payload.get(field):
             raise ApiError(E_PARAM, f"缺少必填字段：{field}", 422)
+    for field in ("hostname", "management_ip", "os_name", "os_version", "environment", "os_family",
+                  "arch", "access_type", "credential_ref", "business_ip", "business", "owner", "note",
+                  "privilege", "sudo_mode", "compat", "sim_profile", "provider", "lifecycle"):
+        value = payload.get(field)
+        if value is not None and not isinstance(value, str):
+            raise ApiError(E_PARAM, f"{field} 必须是字符串", 422)
+    tags = payload.get("tags")
+    if tags is not None and (not isinstance(tags, list) or not all(isinstance(t, str) for t in tags)):
+        raise ApiError(E_PARAM, "tags 必须是字符串数组", 422)
     env = payload["environment"]
     if env not in policy.ENV_POLICY:
         raise ApiError(E_PARAM, f"未知环境类型：{env}", 422, hint="可选：production / staging / test / delivery")
@@ -259,8 +268,14 @@ def _credential_payload(payload: dict, exclude_asset_id: str | None = None) -> t
     """
     from ..core import config
 
-    ip = str(payload.get("management_ip") or "").strip()
-    username = str(payload.get("username") or payload.get("credential_ref") or "").strip()
+    raw_ip = payload.get("management_ip")
+    raw_user = payload.get("username") if payload.get("username") is not None else payload.get("credential_ref")
+    if raw_ip is not None and not isinstance(raw_ip, str):
+        raise ApiError(E_PARAM, "管理 IP 必须是字符串", 422)
+    if raw_user is not None and not isinstance(raw_user, str):
+        raise ApiError(E_PARAM, "SSH 用户名必须是字符串", 422)
+    ip = (raw_ip or "").strip()
+    username = (raw_user or "").strip()
     password = payload.get("password") if payload.get("password") is not None else payload.get("ssh_password")
     if not ip:
         raise ApiError(E_PARAM, "请填写管理 IP", 422)
@@ -499,6 +514,14 @@ def update_asset(asset_id: str, payload: dict, user: dict) -> dict:
     allowed = {"hostname", "business", "owner", "credential_ref", "ssh_port", "tags", "note",
                "business_ip", "compat", "lifecycle", "privilege"}
     data = {k: v for k, v in payload.items() if k in allowed}
+    for field in ("hostname", "business", "owner", "credential_ref", "business_ip", "note",
+                  "compat", "lifecycle", "privilege"):
+        if field in data and data[field] is not None and not isinstance(data[field], str):
+            raise ApiError(E_PARAM, f"{field} 必须是字符串", 422)
+    if "tags" in data and data["tags"] is not None:
+        tags = data["tags"]
+        if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
+            raise ApiError(E_PARAM, "tags 必须是字符串数组", 422)
     if "compat" in data and data["compat"] != asset["compat"]:
         # 兼容性标记会直接解锁"允许在该发行版上下发变更"，等于放行执行权限，
         # 必须由系统管理员改，并留审计；一线运维只能看不能改。

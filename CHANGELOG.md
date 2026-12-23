@@ -4,6 +4,33 @@
 
 版本遵循 SemVer，来源为签名 tag；格式参考 Keep a Changelog。
 
+## [定稿回归与输入健壮性修补 2026-12-23]
+
+### Added
+- **静态契约回归 `tests/regression.py`（56 项）**：秒级检查跨文件契约——全部 Python 源文件可编译、无 TODO/未实现桩、
+  无硬编码密钥特征、路由注册唯一且位于 `/api/v1/`、规则包通过引擎校验（72 条、编码与状态键唯一、18 种检查器、
+  动作与检查器匹配、每条规则映射标准且首项为 CHSM-HSB）、蓝图 3 套可展开且 L1 32 条 / L2 与只读核查覆盖全量 72 条、
+  构建脚本在临时目录逐字节复现规则包与蓝图、前端 `onclick` 函数均有定义且资源版本一致、数据库迁移链连续且空库迁移幂等
+  （v12 `status_detail`）、文档中的规则数/检查器数/断言数与实测一致。`--full` 模式再串跑单测与端到端回归并核对
+  `CONSTRAINTS.md` 与 `docs/10` 写明的断言数（324 / 133 / 457）及 doctor 自检项数（9）。
+- **端到端安全与边界回归（+30 项，103 → 133）**：未登录访问业务接口 401、安全响应头（CSP / nosniff / SAMEORIGIN /
+  no-store）、Cookie 写请求缺 CSRF 或错误 CSRF 403 与 Bearer 免 CSRF、静态路径穿越被挡与前端路由回退、
+  非法 JSON / 非对象 / 超过 2MB 请求体分别 400 / 400 / 413、畸形字段类型不产生 500、改密后全部旧会话失效、
+  注销后令牌失效、连续 5 次登录失败账号锁定 423。
+
+### Fixed
+- 删除 `backend/app/api/routes.py` 中重复注册的第二份漏洞扫描路由（`vuln/db`、`vuln/sync`、`vuln/scan`、
+  `vuln/scans`、`vuln/scans/{id}`），路由表 66 → 61 条且无重名处理函数。
+- 畸形输入不再 500：`/assets/import` 的 `csv` 非字符串、`/assets/{id}/check` 的 `blueprint_id` 非字符串、
+  `/assets/{id}/fix` 与 `/verify` 的 `run_id` 非字符串、新增/修改主机的文本字段与 `tags` 类型错误、
+  登录与改密的非字符串口令，统一返回 422 / 401；`auth.verify_password` 对非字符串输入返回 `False`。
+- HTTP 层请求体超过 2MB 返回 413 时主动关闭连接，避免未读请求体被当作下一个请求解析。
+
+### Changed
+- 文档数字同步：`CONSTRAINTS.md`（三套回归 + doctor，实测 457 项 = 单测 324 + 端到端 133，静态契约 56 项，现场自检 9 项）、
+  `README.md`（测试命令增加 `regression.py`，目录说明同步）、`docs/10-baseline-standards.md`
+  （18 种检查器，单测 324 项、端到端 133 项）。
+
 ## [天翼云云主机关联与云安全组只读基线检查 2026-12-22]
 
 ### Added

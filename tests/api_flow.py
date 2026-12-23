@@ -43,24 +43,31 @@ class Client:
         self.cj = http.cookiejar.CookieJar()
         self.op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.cj))
         self.csrf = ""
+        self.last_headers = {}
 
-    def call(self, method, path, body=None, headers=None, raw=False):
-        data = json.dumps(body if body is not None else {}).encode() if method != "GET" else None
+    def call(self, method, path, body=None, headers=None, raw=False, raw_body=None):
+        if raw_body is not None:
+            data = raw_body
+        else:
+            data = json.dumps(body if body is not None else {}).encode() if method != "GET" else None
         req = urllib.request.Request(self.base + path, data=data, method=method)
         req.add_header("Content-Type", "application/json")
         if method != "GET" and self.csrf:
             req.add_header("X-CSRF-Token", self.csrf)
         for k, v in (headers or {}).items():
             req.add_header(k, v)
+        self.last_headers = {}
         try:
             with self.op.open(req, timeout=20) as resp:
                 body_bytes = resp.read()
                 ctype = resp.headers.get("Content-Type", "")
                 status = resp.status
+                self.last_headers = {k.lower(): v for k, v in resp.headers.items()}
         except urllib.error.HTTPError as exc:
             body_bytes = exc.read()
             ctype = exc.headers.get("Content-Type", "")
             status = exc.code
+            self.last_headers = {k.lower(): v for k, v in exc.headers.items()}
         if raw:
             return status, body_bytes, ctype
         try:
@@ -573,6 +580,131 @@ def main() -> int:
         check("旧 orders 接口已移除 404", st == 404, st)
         st, res = admin.call("GET", "/api/v1/approvals")
         check("旧 approvals 接口已移除 404", st == 404, st)
+
+        # ---------------------------------------------------------- 安全与边界回归（定稿门禁）
+        anon2 = Client(base)
+        st_assets = anon2.call("GET", "/api/v1/assets")[0]
+        st_rules = anon2.call("GET", "/api/v1/rules")[0]
+        st_audit = anon2.call("GET", "/api/v1/system/audit")[0]
+        st_vulndb = anon2.call("GET", "/api/v1/vuln/db")[0]
+        st_post = anon2.call("POST", "/api/v1/vuln/scan", {"asset_ids": [created_asset.get("id") or "x"]})[0]
+        check("未登录访问业务接口均 401", {st_assets, st_rules, st_audit, st_vulndb, st_post} == {401},
+              (st_assets, st_rules, st_audit, st_vulndb, st_post))
+
+        st, _ = admin.call("GET", "/api/v1/assets")
+        hdr = admin.last_headers
+        check("安全响应头齐备", st == 200 and hdr.get("x-content-type-options") == "nosniff"
+              and hdr.get("x-frame-options") == "SAMEORIGIN"
+              and "default-src 'self'" in (hdr.get("content-security-policy") or "")
+              and hdr.get("cache-control") == "no-store", sorted(hdr))
+
+        # CSRF：Cookie 会话的写请求必须带有效令牌；Bearer 令牌免 CSRF
+        saved_csrf = admin.csrf
+        admin.csrf = ""
+        st, _ = admin.call("POST", "/api/v1/system/reload-rules", {})
+        check("Cookie 写请求缺 CSRF 令牌被拒 403", st == 403, st)
+        admin.csrf = "not-the-token"
+        st, _ = admin.call("POST", "/api/v1/system/reload-rules", {})
+        check("Cookie 写请求错误 CSRF 令牌被拒 403", st == 403, st)
+        admin.csrf = saved_csrf
+        signin = Client(base)
+        st, res = signin.call("POST", "/api/v1/auth/login", {"username": "admin", "password": PASSWORD})
+        token = res["data"]["token"] if (st == 200 and res.get("code") == 0) else ""
+        bearer = Client(base)
+        st, res = bearer.call("GET", "/api/v1/auth/me", headers={"Authorization": "Bearer " + token})
+        check("Bearer 令牌可访问接口", st == 200 and res.get("code") == 0, st)
+        st, res = bearer.call("POST", "/api/v1/system/reload-rules", {},
+                              headers={"Authorization": "Bearer " + token})
+        check("Bearer 写请求无需 CSRF", st == 200 and res.get("code") == 0, (st, res.get("message")))
+
+        # 静态资源、目录穿越与前端路由回退
+        import re as _re
+        _html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+        _m = _re.search(r"/assets/app\.js\?v=([\w.-]+)", _html)
+        st, body, ctype = anon2.call("GET", "/assets/app.js?v=" + (_m.group(1) if _m else "x"), raw=True)
+        check("静态脚本可取且类型正确", st == 200 and "javascript" in ctype and len(body) > 1000, (st, ctype))
+        st, body, ctype = anon2.call("GET", "/%2e%2e/%2e%2e/backend/app/main.py", raw=True)
+        check("静态路径穿越被挡住", st in (200, 404) and b"from __future__" not in body,
+              (st, ctype, body[:60]))
+        st, body, ctype = anon2.call("GET", "/hosts/whatever", raw=True)
+        check("前端路由回退 index.html", st == 200 and b'<div id="app">' in body, (st, ctype))
+
+        # 请求体边界
+        st, res = anon2.call("POST", "/api/v1/auth/login", raw_body=b"{bad json")
+        check("非法 JSON 返回 400", st == 400, (st, res.get("message")))
+        st, res = anon2.call("POST", "/api/v1/auth/login", raw_body=b"[1,2,3]")
+        check("非对象 JSON 返回 400", st == 400, (st, res.get("message")))
+        import socket as _socket
+        _s = _socket.create_connection(("127.0.0.1", port), timeout=5)
+        _s.sendall(b"POST /api/v1/assets/import HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                   b"Content-Type: application/json\r\nContent-Length: 2200000\r\n\r\n")
+        _resp = b""
+        while True:
+            _chunk = _s.recv(4096)
+            if not _chunk:
+                break
+            _resp += _chunk
+        _s.close()
+        check("超过 2MB 的请求体返回 413", _resp.startswith(b"HTTP/1.0 413") or _resp.startswith(b"HTTP/1.1 413"),
+              _resp[:80])
+
+        # 畸形类型：不产生 500（历史缺陷回归）
+        aid = created_asset.get("id")
+        st, res = admin.call("POST", "/api/v1/assets/import", {"csv": 123})
+        check("导入 csv 非字符串返回 422", st == 422, (st, res.get("message")))
+        st, res = admin.call("POST", f"/api/v1/assets/{aid}/check", {"blueprint_id": 123})
+        check("体检 blueprint_id 非字符串返回 422", st == 422, (st, res.get("message")))
+        st, res = admin.call("POST", f"/api/v1/assets/{aid}/fix", {"run_id": {"x": 1}})
+        check("修复 run_id 非字符串返回 422", st == 422, (st, res.get("message")))
+        st, res = admin.call("POST", f"/api/v1/assets/{aid}/verify", {"run_id": [1]})
+        check("复验 run_id 非字符串返回 422", st == 422, (st, res.get("message")))
+        st, res = admin.call("POST", f"/api/v1/assets/{aid}", {"hostname": {"a": 1}})
+        check("修改主机 hostname 非字符串返回 422", st == 422, (st, res.get("message")))
+        st, res = admin.call("POST", "/api/v1/assets", {"hostname": ["x"], "management_ip": "10.99.0.250",
+                                                         "os_name": "Rocky Linux", "os_version": "9.4",
+                                                         "environment": "test"})
+        check("新增主机必填字段非字符串返回 422", st == 422, (st, res.get("message")))
+        st, res = admin.call("POST", "/api/v1/auth/password", {"old_password": 123, "new_password": "Abcd1234!"})
+        check("改密非字符串口令返回 422", st == 422, (st, res.get("message")))
+        st, res = Client(base).call("POST", "/api/v1/auth/login", {"username": 123, "password": "x"})
+        check("登录非字符串账号返回 401", st == 401, st)
+
+        # 口令修改：成功后旧会话全部失效
+        chg = Client(base)
+        chg.login("admin")
+        st, _ = chg.call("POST", "/api/v1/auth/password", {"old_password": "wrong-old", "new_password": "NewPass123!"})
+        check("改密原口令错误被拒 401", st == 401, st)
+        st, _ = chg.call("POST", "/api/v1/auth/password", {"old_password": PASSWORD, "new_password": "short"})
+        check("改密新口令过短被拒 422", st == 422, st)
+        st, _ = chg.call("POST", "/api/v1/auth/password", {"old_password": PASSWORD, "new_password": "NewPass123!"})
+        check("改密成功", st == 200, st)
+        st, _ = chg.call("GET", "/api/v1/auth/me")
+        check("改密后旧会话失效 401", st == 401, st)
+        st, _ = admin.call("GET", "/api/v1/auth/me")
+        check("改密后其它会话一并失效 401", st == 401, st)
+        chg2 = Client(base)
+        st, res = chg2.call("POST", "/api/v1/auth/login", {"username": "admin", "password": "NewPass123!"})
+        check("新口令可登录", st == 200 and res.get("code") == 0, st)
+        if st == 200 and res.get("code") == 0:
+            chg2.csrf = res["data"]["csrf"]
+            st, _ = chg2.call("POST", "/api/v1/auth/password",
+                              {"old_password": "NewPass123!", "new_password": PASSWORD})
+            check("口令改回原值", st == 200, st)
+            chg2 = Client(base)
+            chg2.login("admin")
+
+        # 注销后令牌失效
+        st, _ = chg2.call("POST", "/api/v1/auth/logout", {})
+        check("注销成功", st == 200, st)
+        st, _ = chg2.call("GET", "/api/v1/auth/me")
+        check("注销后旧会话失效 401", st == 401, st)
+
+        # 连续失败 5 次触发账号锁定（临时库，不影响其它环境）
+        lockc = Client(base)
+        lk = [lockc.call("POST", "/api/v1/auth/login", {"username": "admin", "password": "bad-pass-xx"})[0]
+              for _ in range(5)]
+        s6, r6 = lockc.call("POST", "/api/v1/auth/login", {"username": "admin", "password": PASSWORD})
+        check("连续 5 次失败后账号锁定 423", lk == [401] * 5 and s6 == 423, (lk, s6, r6.get("message")))
     finally:
         proc.terminate()
         try:
