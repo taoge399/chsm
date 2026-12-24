@@ -2679,31 +2679,49 @@ async function renderVuln() {
   const syn = db.synced || null;
   const sync = db.sync || {};
   const syncedDistros = syn ? Object.entries(syn.distros || {}) : [];
-  const dbSub = syn
-    ? `同步库 ${esc(syn.db_version || '')} · ${esc(syn.records || 0)} 条通告记录 · 覆盖 ${syncedDistros.length} 个发行版 · ${(Number(syn.size_bytes || 0) / 1048576).toFixed(1)} MB · 构建于 ${esc(String(syn.built_at || '').replace('T', ' ').slice(0, 16))}`
-    : `内置示例特征：CVE ${esc(db.cve_count ?? 0)} 条 · 高危端口规则 ${esc(db.port_count ?? 0)} 条（尚未同步发行版漏洞库）`;
+  const seriesCount = syncedDistros.reduce((n, item) => n + ((item[1] || []).length), 0);
+  const libVersion = syn ? (syn.db_version || '—') : (db.builtin_version || db.version || '—');
+  const libUpdated = String((syn ? syn.built_at : db.updated_at) || '').replace('T', ' ').slice(0, 16) || '—';
+  const libLine = syn
+    ? (db.notes || '按各发行版官方安全通告的修复版本比对，规避回移植补丁误报。')
+    : `尚未同步发行版漏洞库：当前仅 ${esc(db.cve_count ?? 0)} 条 CVE 特征 + ${esc(db.port_count ?? 0)} 条端口规则，覆盖有限。`;
   const distroTags = syncedDistros.map(([k, rels]) =>
     `<span class="tag" title="${esc((rels || []).join(', '))}">${esc(k)} · ${esc((rels || []).length)} 版</span>`).join('');
-  const builtinTags = (db.cves || []).slice(0, 6).map((c) => `<span class="tag" title="${esc(c.title || '')}">${esc(c.id || '')}</span>`).join('');
+  const builtinTags = (db.cves || []).map((c) => `<span class="tag" title="${esc(c.title || '')}">${esc(c.id || '')}</span>`).join('');
   const canSync = can('system.admin');
+  const syncBtnLabel = sync.running ? '同步中…' : (syn ? '更新漏洞库' : '同步漏洞库');
+  const libStats = syn ? `
+      <div class="vuln-stat"><span class="vuln-stat-k">库版本</span><span class="vuln-stat-v">${esc(libVersion)}</span></div>
+      <div class="vuln-stat good"><span class="vuln-stat-k">库类型</span><span class="vuln-stat-v">发行版同步库</span></div>
+      <div class="vuln-stat"><span class="vuln-stat-k">通告记录</span><span class="vuln-stat-v">${esc(Number(syn.records || 0).toLocaleString('en-US'))}<small>条</small></span></div>
+      <div class="vuln-stat"><span class="vuln-stat-k">覆盖范围</span><span class="vuln-stat-v"><span class="nw">${syncedDistros.length}<small>个发行版</small></span> / <span class="nw">${seriesCount}<small>个系列</small></span></span></div>
+      <div class="vuln-stat"><span class="vuln-stat-k">更新时间</span><span class="vuln-stat-v">${esc(libUpdated)}</span></div>` : `
+      <div class="vuln-stat"><span class="vuln-stat-k">规则版本</span><span class="vuln-stat-v">${esc(libVersion)}</span></div>
+      <div class="vuln-stat warn"><span class="vuln-stat-k">库类型</span><span class="vuln-stat-v">内置基础规则库</span></div>
+      <div class="vuln-stat"><span class="vuln-stat-k">CVE 特征</span><span class="vuln-stat-v">${esc(db.cve_count ?? 0)}<small>条</small></span></div>
+      <div class="vuln-stat"><span class="vuln-stat-k">端口规则</span><span class="vuln-stat-v">${esc(db.port_count ?? 0)}<small>条</small></span></div>
+      <div class="vuln-stat warn"><span class="vuln-stat-k">状态</span><span class="vuln-stat-v">未同步发行版漏洞库</span></div>`;
+  const libFoot = sync.running ? (sync.progress || '正在同步…') : (sync.message || '');
   const html = `
-    ${pageHead('漏洞扫描', '系统漏洞：主机已装软件包版本离线比对；应用漏洞：从网络侧主动探测对外暴露的端口、服务与已知版本漏洞', `
+    ${pageHead('漏洞扫描', '只读扫描：系统漏洞比对已装软件包版本，应用漏洞探测对外暴露服务；不修改主机', `
       <button class="btn" title="刷新" onclick="reloadVuln()">${ico('refresh')}刷新</button>`)}
     ${vulnTabsHtml()}
-    <div class="card pad">
-      <div class="row-between" style="align-items:flex-start;gap:12px">
-        <div>
-          <h3 class="card-title">${ico('bug')}漏洞库 <span class="tag ${syn ? 'blue' : 'amber'}">${esc(db.version || '—')}</span>${syn ? '<span class="tag green">发行版同步库</span>' : '<span class="tag amber">仅内置示例</span>'}</h3>
-          <p class="card-desc">${dbSub}</p>
+    <div class="card pad vuln-lib mt12" id="vulnLibCard">
+      <div class="vuln-lib-main">
+        <div class="vuln-lib-info">
+          <div class="vuln-lib-ico">${ico('shield')}</div>
+          <div class="vuln-lib-text">
+            <div class="vuln-lib-name">系统漏洞库 <span class="tag ${syn ? 'green' : 'amber'}">${syn ? '发行版同步库' : '内置基础规则库'}</span></div>
+            <div class="vuln-lib-line">${esc(libLine)}</div>
+          </div>
         </div>
-        <div class="row" style="gap:5px;flex-wrap:wrap;justify-content:flex-end">${syn ? distroTags : builtinTags}</div>
+        ${canSync ? `<div class="vuln-lib-actions"><button class="btn sm" id="btnVulnSync" onclick="doVulnSync()" ${sync.running ? 'disabled' : ''}>${ico('refresh')}${syncBtnLabel}</button></div>` : ''}
       </div>
-      ${db.notes ? `<div class="banner ${syn ? 'info' : 'warn'}" style="margin-top:10px">${ico('info')}<div>${esc(db.notes)}</div></div>` : ''}
-      ${syn ? '' : `<div class="banner warn" style="margin-top:10px">${ico('alert')}<div>当前只有内置兜底特征库，覆盖面有限。${canSync ? '点击下方「同步漏洞库」，从 OSV / Ubuntu OVAL 拉取各发行版官方安全通告的修复版本并生成本地紧凑库（首次约几分钟；库文件存放在数据目录，不随软件分发）。' : '请联系管理员同步漏洞库。'}</div></div>`}
-      ${canSync ? `<div class="row-between" style="margin-top:10px;gap:10px;flex-wrap:wrap">
-        <div class="small muted" id="vulnSyncState">${sync.running ? esc(sync.progress || '正在同步…') : esc(sync.message || '')}</div>
-        <button class="btn" id="btnVulnSync" onclick="doVulnSync()" ${sync.running ? 'disabled' : ''}>${ico('refresh')}${sync.running ? '同步中…' : '同步漏洞库'}</button>
-      </div>` : ''}
+      <div class="vuln-lib-stats">${libStats}</div>
+      <div class="vuln-lib-foot small muted" id="vulnSyncState"${libFoot ? '' : ' hidden'}>${esc(libFoot)}</div>
+      ${syn
+        ? `<details class="vuln-more"><summary>覆盖的发行版与版本系列（${syncedDistros.length} 个发行版 / ${seriesCount} 个系列）</summary><div class="tag-wrap">${distroTags}</div></details>`
+        : `<details class="vuln-more"><summary>内置基础规则库包含（${esc(db.cve_count ?? 0)} 条 CVE 特征 · ${esc(db.port_count ?? 0)} 条端口规则）</summary><div class="tag-wrap">${builtinTags}</div><div class="vuln-more-text">未同步发行版漏洞库时，仅用以上少量常见组件的上游版本区间做 CVE 比对（受回移植补丁影响，命中项属于疑似），高危端口规则始终生效。${canSync ? '点击右上角「同步漏洞库」可从 OSV / Ubuntu OVAL 生成发行版修复版本库。' : '请联系管理员同步发行版漏洞库。'}</div></details>`}
     </div>
     ${S.assets.length ? `
     <div class="card pad mt16">
@@ -2751,14 +2769,15 @@ async function doVulnSync() {
   const btn = document.getElementById('btnVulnSync');
   const hint = document.getElementById('vulnSyncState');
   if (btn) { btn.disabled = true; btn.innerHTML = `${ico('refresh')}同步中…`; }
-  if (hint) hint.textContent = '同步已启动：正在下载并解析各发行版安全通告（首次约需几分钟）…';
+  if (hint) { hint.hidden = false; hint.textContent = '同步已启动：正在下载并解析各发行版安全通告（首次约需几分钟）…'; }
   try {
     await api('POST', '/api/v1/vuln/sync', {});
     startVulnSyncPoll();
   } catch (e) {
     showErr(e);
-    if (btn) { btn.disabled = false; btn.innerHTML = `${ico('refresh')}同步漏洞库`; }
-    if (hint) hint.textContent = '';
+    const synced = !!(S.vulnDb && S.vulnDb.mode === 'synced');
+    if (btn) { btn.disabled = false; btn.innerHTML = `${ico('refresh')}${synced ? '更新漏洞库' : '同步漏洞库'}`; }
+    if (hint) { hint.textContent = ''; hint.hidden = true; }
   }
 }
 
@@ -2772,7 +2791,7 @@ function startVulnSyncPoll() {
     const st = d.sync || {};
     const hint = document.getElementById('vulnSyncState');
     if (st.running) {
-      if (hint) hint.textContent = st.progress || '正在同步…';
+      if (hint) { hint.hidden = false; hint.textContent = st.progress || '正在同步…'; }
       return;
     }
     stopVulnSyncPoll();
@@ -2980,6 +2999,28 @@ function toggleAllVulnPkgs(rootId, open) {
   root.querySelectorAll('.vuln-pkg').forEach((el) => el.classList.toggle('open', open));
 }
 
+/* @pure:vuln-zero:start */
+// 0 命中时头部标签与正文分支保持同一口径（系统漏洞页）：
+// - 仓库安全通告（dnf updateinfo）路径：正文「未发现适用的仓库安全通告」→ 无命中；
+// - 同步库模式且发行版已收录：正文「未发现命中项」→ 无命中；
+// - 未同步（内置基础规则库）或「已同步库未收录」：并未做 CVE 版本比对 → 未比对（warn 样式）。
+function vulnZeroHeadTag(v, h) {
+  const scope = String((h && h.scope) || '');
+  const synced = !!(v && v.db && v.db.mode === 'synced');
+  if (scope.indexOf('仓库安全通告') >= 0) return { text: '无命中', cls: 'info' };
+  if (synced && scope.indexOf('已同步库未收录') < 0) return { text: '无命中', cls: 'info' };
+  return { text: '未比对', cls: 'medium' };
+}
+
+// 应用漏洞页 0 命中状态：NVD 应用漏洞库已同步 → 无命中（ok）；未同步 → 未比对（warn，版本漏洞仅覆盖内置规则）。
+function appZeroState(meta, h) {
+  const libOk = !!(((meta || {}).library || {}).available);
+  return libOk
+    ? { tag: '无命中', tagCls: 'info', tone: 'ok' }
+    : { tag: '未比对', tagCls: 'medium', tone: 'warn' };
+}
+/* @pure:vuln-zero:end */
+
 function paintVulnResult() {
   const el = document.getElementById('vulnResult');
   if (!el) return;
@@ -3007,11 +3048,31 @@ function paintVulnResult() {
     const counts = h.counts || {};
     const facts = h.facts || {};
     const findings = h.findings || [];
+    const zeroTag = findings.length ? '' : (() => { const z = vulnZeroHeadTag(v, h); return `<span class="sev ${z.cls}">${z.text}</span>`; })();
     let bodyHtml;
     if (!findings.length) {
-      const nativeAdv = (h.scope || '').indexOf('仓库安全通告') >= 0;
-      const emptyLead = nativeAdv ? '未发现适用的仓库安全通告' : '在当前漏洞库比对范围内未发现命中项';
-      bodyHtml = `<div class="banner ok mt12">${ico('checkCircle')}<div>${emptyLead}（${esc(facts.package_count ?? 0)} 个软件包，${esc(facts.listening_total ?? 0)} 个监听端口）。${h.scope ? '比对基线：' + esc(h.scope) : ''}</div></div>`;
+      const scope = h.scope || '';
+      const nativeAdv = scope.indexOf('仓库安全通告') >= 0;
+      const unsupported = scope.indexOf('已同步库未收录') >= 0;
+      const syncedMode = !!(v.db && v.db.mode === 'synced');
+      const pkgN = esc(facts.package_count ?? 0);
+      const portN = esc(facts.listening_total ?? 0);
+      const scopeTxt = scope ? `比对基线：${esc(scope)}` : '';
+      let lead, hint = '', tone = 'ok';
+      if (nativeAdv) {
+        lead = `未发现适用的仓库安全通告（已比对 ${pkgN} 个软件包，${portN} 个监听端口）`;
+      } else if (unsupported) {
+        tone = 'warn';
+        lead = `当前发行版未收录于同步库：已采集 ${pkgN} 个软件包，仅检查了 ${portN} 个监听端口`;
+        hint = '未做 CVE 版本比对，可参考发行版公告人工核查';
+      } else if (syncedMode) {
+        lead = `未发现命中项：已比对 ${pkgN} 个软件包与 ${portN} 个监听端口，已装版本均不低于同步库修复版本`;
+      } else {
+        tone = 'warn';
+        lead = `未命中内置基础规则：已比对 ${pkgN} 个软件包（少量基础 CVE 特征）与 ${portN} 个监听端口`;
+        hint = '内置规则覆盖有限，建议同步发行版漏洞库后重新扫描';
+      }
+      bodyHtml = `<div class="banner ${tone} mt12">${ico(tone === 'ok' ? 'checkCircle' : 'alert')}<div><b>${lead}</b>${hint ? '；' + hint : ''}${scopeTxt ? '。' + scopeTxt : ''}。</div></div>`;
     } else {
       const groups = vulnGroupFindings(findings);
       const sevBits = vulnSevBits(counts);
@@ -3037,7 +3098,7 @@ function paintVulnResult() {
           ${counts.high ? `<span class="sev high">高危 ${counts.high}</span>` : ''}
           ${counts.medium ? `<span class="sev medium">中危 ${counts.medium}</span>` : ''}
           ${counts.low ? `<span class="sev low">低危 ${counts.low}</span>` : ''}
-          ${findings.length ? '' : '<span class="sev info">无命中</span>'}
+          ${zeroTag}
         </div>
       </div>
       <div class="small muted" style="margin-top:6px">内核 ${esc(facts.kernel || '—')} · 软件包 ${esc(facts.package_count ?? 0)} 个 · 监听端口 ${esc(facts.listening_total ?? 0)} 个（对外 ${(facts.listening_exposed || []).length} 个）${h.scope ? ' · 比对基线：' + esc(h.scope) : ''}</div>
@@ -3066,9 +3127,12 @@ function paintVulnResult() {
       </div>
     </div>
     ${hostCards || '<div class="card pad mt12"><div class="empty"><div class="empty-text">本次扫描没有主机结果</div></div></div>'}
-    <div class="small muted" style="margin-top:10px">${ico('info')} ${v.db && v.db.mode === 'synced'
-      ? '命中项依据各发行版官方安全通告的修复版本比对（dpkg/rpm/apk 版本语义），不依赖上游版本区间；同步库未收录的发行版（如 Ubuntu 16.04/18.04、CTyunOS、麒麟）降级为“已同步库未收录，仅检查端口”或改读目标机仓库安全通告（dnf updateinfo）；CentOS Stream 当前套用 RHEL 数据，包版本与模块流可能存在差异，误报/漏报风险已在比对基线中标注；模块流、ESM 等定制通道请结合人工复核。'
-      : '当前使用内置示例特征（版本区间匹配），发行版回移植补丁可能不体现为版本号变化，处置前请人工复核；建议先同步发行版漏洞库。'}</div>`;
+    <div class="small muted vuln-result-foot">${ico('info')}<div class="vuln-result-foot-body"><span>${v.db && v.db.mode === 'synced'
+      ? '命中项依据各发行版官方安全通告的修复版本比对；未收录发行版仅查端口或改读目标机仓库安全通告，CentOS Stream 套用 RHEL 数据可能有偏差；命中项属于疑似，需人工复核。'
+      : '当前使用内置基础规则库（上游版本区间比对，受回移植补丁影响）；建议同步发行版漏洞库；命中项属于疑似，需人工复核。'}</span>
+      <details class="vuln-more"><summary>覆盖边界与复核说明</summary><div class="vuln-more-text">${v.db && v.db.mode === 'synced'
+        ? '同步库覆盖 Ubuntu 20.04 / 22.04 / 24.04 / 26.04、Debian、Alpine、RHEL/CentOS、Rocky Linux、AlmaLinux、openEuler、openSUSE 的官方修复版本；未收录的发行版（如 Ubuntu 16.04/18.04、CTyunOS、麒麟）降级为“已同步库未收录，仅检查端口”，RPM 系未收录发行版改读目标机仓库安全通告（dnf updateinfo）。CentOS Stream 当前套用 RHEL 数据，包版本与模块流可能存在差异，误报/漏报风险已在比对基线中标注；模块流、ESM 等定制通道请结合人工复核。扫描只读，不修改主机。'
+        : '内置基础规则库仅含少量常见组件的上游版本区间，发行版回移植补丁通常不体现为版本号变化，命中与未命中都不能替代发行版安全公告；同步发行版漏洞库后改为按各发行版官方通告的修复版本比对。扫描只读，不修改主机。'}</div></details></div></div>`;
 }
 
 /* ---------------- 应用漏洞（公网暴露面主动探测） ---------------- */
@@ -3149,6 +3213,7 @@ function appPortTable(openPorts, findings) {
 }
 
 function appHostCard(h, hIdx) {
+  const zs = appZeroState(S.appMeta, h);
   const baseHead = `<div class="vuln-host-head">
       <div class="row" style="gap:8px;flex-wrap:wrap">
         <b class="host-name">${esc(h.hostname || h.asset_id)}</b>
@@ -3158,7 +3223,7 @@ function appHostCard(h, hIdx) {
       <div class="row" style="gap:5px;flex-wrap:wrap">
         ${!h.reachable
           ? '<span class="sev medium">无响应</span>'
-          : ['critical', 'high', 'medium', 'low'].filter((k) => (h.counts || {})[k]).map((k) => `<span class="sev ${k}">${sevLabel(k)} ${h.counts[k]}</span>`).join('') + ((h.findings || []).length ? '' : '<span class="sev info">无命中</span>')}
+          : ['critical', 'high', 'medium', 'low'].filter((k) => (h.counts || {})[k]).map((k) => `<span class="sev ${k}">${sevLabel(k)} ${h.counts[k]}</span>`).join('') + ((h.findings || []).length ? '' : `<span class="sev ${zs.tagCls}">${zs.tag}</span>`)}
       </div>
     </div>`;
   if (!h.ok) {
@@ -3170,14 +3235,29 @@ function appHostCard(h, hIdx) {
   const findings = h.findings || [];
   const probe = h.probe || {};
   const states = probe.states || {};
+  const fallbackNote = h.fallback_from
+    ? `<div class="banner info mt12">${ico('info')}<div>业务私网 IP <b>${esc(h.fallback_from)}</b> 无响应，已自动改用管理 IP <b>${esc(h.target_ip)}</b> 完成探测。</div></div>`
+    : '';
   const openCount = openPorts.length;
   const svcCount = new Set(openPorts.map((p) => p.service || p.port)).size;
   const metaLine = `目标 ${esc(h.target_ip || '—')}（${esc(h.target_source || '—')}） · 扫描 ${esc(probe.ports_scanned ?? 0)} 个端口 · 开放 ${openCount} 个 · 用时 ${esc(probe.duration_ms ?? 0)} ms`;
   let body = '';
   if (!h.reachable) {
-    body = `<div class="banner warn mt12">${ico('alert')}<div>目标无响应：扫描了 <b>${esc(probe.ports_scanned ?? 0)}</b> 个端口，开放 0 个，超时 ${esc(states.filtered ?? 0)} 个。可能是目标不可达、被安全组/防火墙过滤，或目标地址不在当前网络可达范围内；可切换「管理 IP」再探测，或核对资产登记的业务 IP。</div></div>`;
+    const tried = h.fallback_tried_ip
+      ? `业务私网 IP 无响应，已自动尝试管理 IP <b>${esc(h.fallback_tried_ip)}</b> 仍无响应。`
+      : '';
+    body = `<div class="banner warn mt12">${ico('alert')}<div>目标无响应：${tried}扫描了 <b>${esc(probe.ports_scanned ?? 0)}</b> 个端口，开放 0 个，超时 ${esc(states.filtered ?? 0)} 个。可能是目标不可达、被安全组/防火墙过滤，或目标地址不在当前网络可达范围内；可切换「管理 IP」再探测，或核对资产登记的业务 IP。</div></div>`;
   } else if (!findings.length) {
-    body = `<div class="banner ok mt12">${ico('checkCircle')}<div>${openCount ? `开放 <b>${openCount}</b> 个端口（扫描 ${esc(probe.ports_scanned ?? 0)} 个），识别 <b>${svcCount}</b> 个服务，未匹配到已知版本漏洞或高危暴露项。` : `扫描 ${esc(probe.ports_scanned ?? 0)} 个端口，未发现开放端口。`}版本横幅可能被隐藏或被发行版回移植补丁，请结合人工复核；${((S.appMeta || {}).library || {}).available ? '已使用 NVD 应用漏洞库匹配' : '<b>尚未同步 NVD 应用漏洞库</b>，版本漏洞仅覆盖内置规则'}。</div></div>`;
+    const libOk = zs.tone === 'ok';
+    const ruleN = esc((S.appMeta || {}).rule_count ?? 0);
+    const scanned = esc(probe.ports_scanned ?? 0);
+    let msg;
+    if (libOk) {
+      msg = `${openCount ? `开放 <b>${openCount}</b> 个端口（扫描 ${scanned} 个），识别 <b>${svcCount}</b> 个服务，未匹配到已知版本漏洞或高危暴露项` : `扫描 ${scanned} 个端口，未发现开放端口`}。已使用 NVD 应用漏洞库匹配；版本横幅可能被隐藏或已回移植补丁，命中项需人工复核。`;
+    } else {
+      msg = `${openCount ? `已扫描 <b>${scanned}</b> 个端口，开放 <b>${openCount}</b> 个、识别 <b>${svcCount}</b> 个服务，未发现高危暴露项` : `已扫描 <b>${scanned}</b> 个端口，未发现开放端口`}；NVD 应用漏洞库未同步，版本漏洞仅比对内置 <b>${ruleN}</b> 条规则，覆盖有限。版本横幅可能被隐藏或已回移植补丁，命中项需人工复核。`;
+    }
+    body = `<div class="banner ${zs.tone} mt12">${ico(libOk ? 'checkCircle' : 'alert')}<div>${msg}</div></div>`;
   } else {
     const groups = appGroupByPort(findings);
     const sevBits = vulnSevBits(h.counts || {});
@@ -3210,7 +3290,7 @@ function appHostCard(h, hIdx) {
   return `<div class="card vuln-host mt12">
     ${baseHead}
     <div class="small muted" style="margin-top:6px">${metaLine}</div>
-    ${body}
+    ${fallbackNote}${body}
     ${openCount ? `<div class="small muted" style="margin-top:10px;font-weight:600">开放端口与指纹（${openCount}）</div>${appPortTable(openPorts, findings)}` : ''}
   </div>`;
 }
@@ -3349,7 +3429,8 @@ function paintAppResult() {
       </div>
     </div>
     ${cards || '<div class="card pad mt12"><div class="empty"><div class="empty-text">本次探测没有主机结果</div></div></div>'}
-    <div class="small muted" style="margin-top:10px">${ico('info')} 版本指纹来自服务横幅/响应头（可能被隐藏、伪造或回移植补丁），命中项属于疑似风险，需结合厂商公告复核；仅做只读探测（TCP connect、只读 HTTP GET、Redis INFO / Memcached version），不登录、不爆破、不执行漏洞利用，不修改目标主机。</div>`;
+    <div class="small muted vuln-result-foot">${ico('info')}<div class="vuln-result-foot-body"><span>只读探测，不登录、不爆破、不利用、不修改主机；版本来自服务横幅/响应头，命中项属于疑似，需人工复核。</span>
+      <details class="vuln-more"><summary>探测方式与覆盖边界</summary><div class="vuln-more-text">版本指纹可能被隐藏、伪造或回移植补丁；NVD 应用漏洞库按上游 CPE 版本区间匹配，未考虑发行版回移植补丁（Ubuntu/RHEL 等可能已修复），请结合系统漏洞扫描与发行版公告复核；仅做只读探测（TCP connect、只读 HTTP GET、Redis INFO / Memcached version），不执行登录后验证与漏洞利用验证。</div></details></div></div>`;
 }
 
 async function renderVulnApp() {
@@ -3373,39 +3454,49 @@ async function renderVulnApp() {
   const lib = meta.library || {};
   const lsync = lib.sync || {};
   const canSync = can('system.admin');
+  const libProducts = meta.library_products || [];
+  const detectableCount = meta.library_detectable_count ?? (meta.library_detectable_products || []).length;
+  const libUpdatedAt = String(lib.updated_at || '').replace('T', ' ').slice(0, 16);
   const libLine = lib.available
-    ? `NVD 应用漏洞库 ${esc(lib.record_count || 0)} 条 CVE · 覆盖 ${esc(lib.product_count || 0)} 个产品 · 更新于 ${esc(String(lib.updated_at || '').replace('T', ' ').slice(0, 16))}`
-    : (lib.error ? `NVD 应用漏洞库读取失败：${esc(lib.error)}` : `尚未同步 NVD 应用漏洞库（仅使用内置 ${esc(meta.rule_count ?? 0)} 条版本规则）`);
+    ? `NVD 应用漏洞库已同步：${esc(Number(lib.record_count || 0).toLocaleString('en-US'))} 条 CVE，覆盖 ${esc(lib.product_count || 0)} 个产品；按 CPE 上游版本区间匹配。${libUpdatedAt ? ` · 更新于 ${esc(libUpdatedAt)}` : ''}`
+    : (lib.error ? `NVD 应用漏洞库读取失败：${esc(lib.error)}` : `尚未同步 NVD 应用漏洞库：当前仅使用内置 ${esc(meta.rule_count ?? 0)} 条版本规则（覆盖有限）。`);
+  const appStats = `
+      <div class="vuln-stat"><span class="vuln-stat-k">规则包</span><span class="vuln-stat-v">${esc(meta.version || '—')}</span></div>
+      <div class="vuln-stat ${lib.available ? 'good' : 'warn'}"><span class="vuln-stat-k">NVD 应用漏洞库</span><span class="vuln-stat-v">${lib.available ? '已同步' : '未同步'}</span></div>
+      <div class="vuln-stat"><span class="vuln-stat-k">CVE 记录</span><span class="vuln-stat-v">${lib.available ? esc(Number(lib.record_count || 0).toLocaleString('en-US')) + '<small>条</small>' : '—'}</span></div>
+      <div class="vuln-stat"><span class="vuln-stat-k">覆盖产品</span><span class="vuln-stat-v">${lib.available ? `<span class="nw">${esc(lib.product_count || 0)}<small>个已同步</small></span> · <span class="nw">${esc(detectableCount)}<small>个可识别</small></span>` : `—<small>· 映射 ${esc(meta.library_product_count ?? libProducts.length)} 个</small>`}</span></div>
+      <div class="vuln-stat"><span class="vuln-stat-k">内置规则</span><span class="vuln-stat-v"><span class="nw">${esc(meta.rule_count ?? 0)}<small>条</small></span> · <span class="nw">端口 ${esc(meta.risky_port_count ?? 0)}<small>条</small></span></span></div>`;
+  const syncFoot = lsync.running ? (lsync.progress || '正在同步应用漏洞库…') : (lsync.message || '');
   const html = `
-    ${pageHead('漏洞扫描', '应用漏洞：从网络侧主动探测对外暴露的端口、服务指纹与已知版本漏洞；只读，不登录、不利用', `
+    ${pageHead('漏洞扫描', '应用漏洞：只读探测对外端口、服务指纹与已知版本漏洞；不登录、不利用、不修改主机', `
       <button class="btn" title="刷新" onclick="reloadVuln()">${ico('refresh')}刷新</button>`)}
     ${vulnTabsHtml()}
-    <div class="card pad mt12">
-      <div class="row-between" style="align-items:flex-start;gap:12px">
-        <div>
-          <h3 class="card-title">${ico('bug')}应用漏洞规则库 <span class="tag blue">${esc(meta.version || '—')}</span><span class="tag">${esc(meta.rule_count ?? 0)} 条内置版本规则</span><span class="tag ${lib.available ? 'green' : 'amber'}">${lib.available ? 'NVD 漏洞库已同步' : 'NVD 漏洞库未同步'}</span></h3>
-          <p class="card-desc">探测引擎 ${esc(mk.name || 'python-stdlib-probe')}/${esc(mk.version || '1.0')} · 默认 ${esc(meta.default_ports ?? 0)} 个常用端口 · 高危端口规则 ${esc(meta.risky_port_count ?? 0)} 条 · 未授权/配置检查 ${esc(meta.unauth_count ?? 0)} 类</p>
-          <p class="card-desc" style="margin-top:4px">${libLine}</p>
+    <div class="card pad vuln-lib mt12" id="appLibCard">
+      <div class="vuln-lib-main">
+        <div class="vuln-lib-info">
+          <div class="vuln-lib-ico">${ico('bug')}</div>
+          <div class="vuln-lib-text">
+            <div class="vuln-lib-name">应用漏洞库 <span class="tag ${lib.available ? 'green' : 'amber'}">${lib.available ? 'NVD 漏洞库已同步' : 'NVD 漏洞库未同步'}</span></div>
+            <div class="vuln-lib-line">${libLine}</div>
+          </div>
         </div>
-        <div class="row" style="gap:5px;flex-wrap:wrap;justify-content:flex-end">${(meta.library_products || []).map((p) => `<span class="tag" title="${esc((p.cpes || []).map((c) => 'cpe:2.3:a:' + c).join('；'))}">${esc(p.label || p.product)}</span>`).join('')}</div>
+        ${canSync ? `<div class="vuln-lib-actions"><button class="btn sm" id="btnAppSync" onclick="doAppSync()" ${lsync.running ? 'disabled' : ''}>${ico('refresh')}${lsync.running ? '同步中…' : (lib.available ? '更新应用漏洞库' : '同步应用漏洞库')}</button></div>` : ''}
       </div>
-      ${lib.available ? '' : `<div class="banner warn" style="margin-top:10px">${ico('alert')}<div>当前只有 <b>${esc(meta.rule_count ?? 0)}</b> 条内置版本规则，覆盖很有限（例如 OpenSSH 10.x、nginx、Tomcat、Redis 等常见版本都不会命中）。${canSync ? `点击下方「同步应用漏洞库」，从 NVD API 2.0 按 CPE 拉取 <b>${esc(meta.library_product_count ?? 0)}</b> 个常见对外服务的完整 CVE 版本区间（约 2~3 分钟，库文件存数据目录，不随软件分发）。` : '请联系管理员同步应用漏洞库。'}</div></div>`}
-      <div class="banner info" style="margin-top:10px">${ico('info')}<div>纯 Python 标准库探测引擎（TCP connect + 服务横幅 + TLS/HTTP 指纹），<b>无需安装 nmap 或 python-nmap</b>；版本来自服务横幅/响应头，可能被隐藏、伪造或回移植补丁，命中项属于「疑似」；NVD 库按上游 CPE 版本区间匹配，<b>未考虑发行版回移植补丁</b>（Ubuntu/RHEL 等可能已修复），请结合系统漏洞扫描与发行版公告复核。不执行登录后验证与漏洞利用验证。</div></div>
-      ${canSync ? `<div class="row-between" style="margin-top:10px;gap:10px;flex-wrap:wrap">
-        <div class="small muted" id="appSyncState">${lsync.running ? esc(lsync.progress || '正在同步应用漏洞库…') : esc(lsync.message || '')}</div>
-        <button class="btn" id="btnAppSync" onclick="doAppSync()" ${lsync.running ? 'disabled' : ''}>${ico('refresh')}${lsync.running ? '同步中…' : (lib.available ? '更新应用漏洞库' : '同步应用漏洞库')}</button>
-      </div>` : ''}
+      <div class="vuln-lib-stats">${appStats}</div>
+      <div class="vuln-lib-foot small muted" id="appSyncState"${syncFoot ? '' : ' hidden'}>${esc(syncFoot)}</div>
+      <details class="vuln-more"><summary>覆盖产品（${lib.available ? esc(lib.product_count || 0) : 0} 个已同步 / ${esc(meta.library_product_count ?? libProducts.length)} 个映射）</summary><div class="tag-wrap">${libProducts.map((p) => `<span class="tag" title="${esc((p.cpes || []).map((c) => 'cpe:2.3:a:' + c).join('；'))}">${esc(p.label || p.product)}</span>`).join('')}</div><div class="vuln-more-text">NVD 库覆盖 ${esc(meta.library_product_count ?? libProducts.length)} 个产品；探测引擎当前可自动识别其中 ${esc(meta.library_detectable_count ?? 0)} 个产品（${esc((meta.library_detectable_products || []).join('、'))}）。其余 ${esc(Math.max(0, (meta.library_product_count ?? libProducts.length) - (meta.library_detectable_count ?? 0)))} 个产品已同步 NVD 记录，但本引擎暂不会自动识别其指纹（本轮未扩展指纹），不会产生对应命中，仅随 NVD 库更新保留。</div></details>
+      <details class="vuln-more"><summary>探测方式与覆盖边界</summary><div class="vuln-more-text">纯 Python 标准库探测引擎（TCP connect + 服务横幅 + TLS/HTTP 指纹），无需安装 nmap 或 python-nmap；版本来自服务横幅/响应头，可能被隐藏、伪造或回移植补丁，命中项属于「疑似」；NVD 库按上游 CPE 版本区间匹配，未考虑发行版回移植补丁（Ubuntu/RHEL 等可能已修复），请结合系统漏洞扫描与发行版公告复核；不执行登录后验证与漏洞利用验证。默认 ${esc(meta.default_ports ?? 0)} 个常用端口 · 未授权/配置检查 ${esc(meta.unauth_count ?? 0)} 类 · 探测引擎 ${esc(mk.name || 'python-stdlib-probe')}/${esc(mk.version || '1.0')}。</div></details>
     </div>
     ${S.assets.length ? `
     <div class="card pad mt16">
       <div class="row-between" style="margin-bottom:10px;gap:10px;flex-wrap:wrap">
         <div><h3 class="card-title">${ico('server')}选择探测主机 <span class="tag" id="appSelCount"></span></h3>
-          <p class="card-desc">默认探测主机登记的业务（私网）IP，未登记时回退管理 IP；不登录主机、不修改主机</p></div>
+          <p class="card-desc">默认探测主机登记的业务（私网）IP，未登记时回退管理 IP；业务 IP 无响应时自动回退管理 IP 重试；不登录主机、不修改主机</p></div>
         <div class="row" style="flex-wrap:wrap">
           <button class="btn sm ghost" onclick="appPickAll()">全选</button>
           <button class="btn sm ghost" onclick="appPickNone()">清空</button>
           <select id="appTargetMode" title="探测目标地址" onchange="setAppTarget(this.value)" style="width:auto">
-            <option value="business" ${mode === 'business' ? 'selected' : ''}>业务私网 IP（默认）</option>
+            <option value="business" ${mode === 'business' ? 'selected' : ''}>业务私网 IP（默认，无响应回退管理 IP）</option>
             <option value="management" ${mode === 'management' ? 'selected' : ''}>管理 IP</option>
           </select>
           <button class="btn ok" id="btnAppScan" onclick="doAppScan()">${ico('search')}开始探测</button>
@@ -3437,14 +3528,15 @@ async function doAppSync() {
   const btn = document.getElementById('btnAppSync');
   const hint = document.getElementById('appSyncState');
   if (btn) { btn.disabled = true; btn.innerHTML = `${ico('refresh')}同步中…`; }
-  if (hint) hint.textContent = '同步已启动：正在从 NVD 拉取应用漏洞库（约 2~3 分钟，可离开页面稍后回来查看）…';
+  if (hint) { hint.hidden = false; hint.textContent = '同步已启动：正在从 NVD 拉取应用漏洞库（约 8~10 分钟，可离开页面稍后回来查看）…'; }
   try {
     await api('POST', '/api/v1/appscan/sync', {});
     startAppSyncPoll();
   } catch (e) {
     showErr(e);
-    if (btn) { btn.disabled = false; btn.innerHTML = `${ico('refresh')}同步应用漏洞库`; }
-    if (hint) hint.textContent = '';
+    const hasLib = !!((S.appMeta || {}).library || {}).available;
+    if (btn) { btn.disabled = false; btn.innerHTML = `${ico('refresh')}${hasLib ? '更新应用漏洞库' : '同步应用漏洞库'}`; }
+    if (hint) { hint.textContent = ''; hint.hidden = true; }
   }
 }
 
@@ -3458,7 +3550,7 @@ function startAppSyncPoll() {
     const st = (meta.library || {}).sync || {};
     const hint = document.getElementById('appSyncState');
     if (st.running) {
-      if (hint) hint.textContent = st.progress || '正在同步应用漏洞库…';
+      if (hint) { hint.hidden = false; hint.textContent = st.progress || '正在同步应用漏洞库…'; }
       return;
     }
     stopAppSyncPoll();

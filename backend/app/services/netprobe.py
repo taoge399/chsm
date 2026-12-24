@@ -84,6 +84,22 @@ PRODUCT_LABELS = {
     "mariadb": "MariaDB",
 }
 
+# 探测引擎实际能自动识别并写入 product 字段的产品集合（识别分支：_server_product / _json_product /
+# _http_details / _classify_banner / _probe_redis / _probe_memcached）。用于如实说明「NVD 库覆盖的产品」
+# 与「引擎可自动识别的产品」之间的差异；新增识别分支时需同步维护，tests/test_units.py 有合成指纹断言核对。
+RECOGNIZED_PRODUCTS = frozenset({
+    "openssh", "dropbear",                                                      # SSH 横幅
+    "nginx", "openresty", "tengine", "apache", "tomcat", "iis", "lighttpd",
+    "caddy", "jetty", "gunicorn", "uvicorn", "werkzeug", "envoy",              # HTTP Server 头
+    "kestrel",                                                                  # HTTP Server 头（不在应用漏洞库产品映射内）
+    "php", "jenkins",                                                           # X-Powered-By / X-Jenkins
+    "docker", "elasticsearch",                                                  # JSON 版本响应
+    "vsftpd", "proftpd", "pure-ftpd",                                           # FTP 横幅
+    "postfix", "exim", "sendmail", "opensmtpd",                                 # SMTP 横幅
+    "mysql", "mariadb",                                                         # MySQL/MariaDB 握手包
+    "redis", "memcached",                                                       # 只读协议探测
+})
+
 _SECURITY_HEADERS = (
     ("strict-transport-security", "Strict-Transport-Security"),
     ("content-security-policy", "Content-Security-Policy"),

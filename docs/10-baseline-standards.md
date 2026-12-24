@@ -6,7 +6,7 @@
 ## 1. 来源声明（先读这一段）
 
 - **主标准是本平台自研的 `CHSM-HSB`（CHSM Host Security Baseline，CHSM 主机安全基线）v1.0**：
-  由本平台定义控制域、等级与阈值，并随规则包版本化演进。规则包 `rp-2026.12.4`（72 条规则，含 2 条天翼云云主机只读检查）
+  由本平台定义控制域、等级与阈值，并随规则包版本化演进。规则包 `rp-2026.12.4`（70 条规则，含 2 条天翼云云主机只读检查）
   按 `CHSM-HSB` 的检查域抽象重写，统一使用平台可执行的检查器/动作，不写 Shell 字符串。
 - **对外挂三类公开行业标准作为「外部坐标」**（均为人工对照的近似映射）：
   - **等保 2.0 三级**：《信息安全技术 网络安全等级保护基本要求》GB/T 22239-2019 安全计算环境（条款级）
@@ -33,8 +33,8 @@
 | 等级 | 规则数 | 定位 | 对应蓝图 |
 |---|---|---|---|
 | **CHSM-HSB L1 · 基础合规级** | 32 条（L2 的子集） | 新机交付、测试与初始交付环境的最小安全底线 | `bp-std-linux` |
-| **CHSM-HSB L2 · 生产加固级** | 72 条（全量） | 生产与预生产主机的完整加固基线 | `bp-hardened-linux` |
-| 只读核查（执行模式，不单列等级） | 72 条 | 只采集、只判定，不写入任何配置 | `bp-check-linux` |
+| **CHSM-HSB L2 · 生产加固级** | 70 条（全量） | 生产与预生产主机的完整加固基线 | `bp-hardened-linux` |
+| 只读核查（执行模式，不单列等级） | 70 条 | 只采集、只判定，不写入任何配置 | `bp-check-linux` |
 
 | 控制域（自研编号沿用中性规则代码） | 条数 | 规则编号 | L1 包含 |
 |---|---|---|---|
@@ -43,8 +43,8 @@
 | SSH 远程接入 | 12 | SSH-001~012 | 001/002/003/004/006/007 |
 | 内核网络与系统参数 | 18 | SYSCTL-001~018 | 001/009/010 |
 | 系统服务 | 5 | SVC-001~005 | 001/002/003 |
-| 网络安全（防火墙、强制访问控制与端口暴露） | 7 | FW-001~004、PORT-001~003 | FW-001/002、PORT-001/002/003 |
-| 日志与审计 | 6 | LOG-001~006 | 001 |
+| 网络安全（防火墙、强制访问控制与端口暴露） | 6 | FW-001/002/004、PORT-001~003 | FW-001/002、PORT-001/002/003 |
+| 日志与审计 | 5 | LOG-001/002/003、LOG-005~006 | 001 |
 | 文件系统与内核模块 | 1 | MOD-001 | 0 条 |
 | 软件管理 | 1 | PKG-001 | 001 |
 | 系统补丁 | 1 | KERN-001 | 001 |
@@ -57,7 +57,7 @@
 | 条款 | 控制点 | 本规则包对应域 |
 |---|---|---|
 | 8.1.4.1 | 身份鉴别 | 账户唯一性、空口令、口令生命周期/复杂度/长度、哈希算法、SSH 认证方式、时间同步 |
-| 8.1.4.2 | 访问控制 | 关键文件权限（passwd/shadow/group/gshadow/crontab）、root 远程登录限制、SELinux/AppArmor |
+| 8.1.4.2 | 访问控制 | 关键文件权限（passwd/shadow/group/gshadow/crontab）、root 远程登录限制、AppArmor（强制访问控制） |
 | 8.1.4.3 | 安全审计 | auditd/rsyslog、审计文件容量、cron 权限、日志级别、伪造源地址记录 |
 | 8.1.4.4 | 入侵防范 | 内核网络参数、服务最小化、防火墙、SSH 防暴力破解、无用模块、内核补丁 |
 
@@ -72,9 +72,9 @@ A.8.17 时钟同步、A.8.20 网络安全、A.8.24 密码技术使用。具体�
 > 以上章节/条款/控制项归属均为**人工对照的近似映射**，用于报告展示与合规沟通，不构成测评或认证结论；
 > 正式测评由测评机构依据当前标准文本判定。
 
-## 3. 规则总览（72 条）
+## 3. 规则总览（70 条）
 
-规则包 `rp-2026.12.4`（`released_at: 2026-12-21`）：72 条规则，覆盖 11 个检查类别、18 种检查器。
+规则包 `rp-2026.12.4`（`released_at: 2026-12-21`）：70 条规则，覆盖 11 个检查类别、18 种检查器。
 
 > 2026-12-22 增补：按《操作系统安全配置规范》（以麒麟 V10 为例）补齐 PAM 口令复杂度/登录失败锁定、
 > 命令历史记录审计增强、系统资源限制（nofile/nproc）、消息队列参数、IPv6 禁用、SSH 端口规范（51958）共 9 条规则；
@@ -84,7 +84,8 @@ A.8.17 时钟同步、A.8.20 网络安全、A.8.24 密码技术使用。具体�
 > **L1 与 L2 修复策略不同**：L1 基础合规（新机交付）按 `auto` 自动停用对应服务并取消开机自启（`disable_port_service`）；
 > L2 生产加固只告警、不自动停用（`manual`），需要人工核对业务后处理。
 > **LOG-002 兼容纯 journald**：rsyslog 启用，或 systemd-journald 运行且日志持久化（`/var/log/journal`），均判合规。
-> **ACCT-007 修正**：同时检查 `/etc/passwd` 主组 GID 0 的账户与 `/etc/group` 中 GID 0 的组，正常仅 root 时判合规（原实现读错列导致误报）。
+> **ACCT-007 修正**：同时检查 `/etc/passwd` 主组 GID 0 的账户与 `/etc/group` 中 GID 0 的组；正常仅 root 时判合规（原实现读错列导致误报）。2026-12-24 再调整：发行版默认的 GID 0 系统账户（`halt`/`operator`/`shutdown`/`sync`，连 root 共 5 个）视为正常，只有额外 GID 0 账户或非 root 的 GID 0 组才判不合规。
+> **2026-12-24 基线调整**：按用户要求，`FW-003`（SELinux 强制模式）与 `LOG-004`（journald 日志持久化）移出基线，不再体检、不再出现在规则库/蓝图与报告；规则包由 72 条减至 70 条（L1 仍 32 条，L2 / 只读核查 70 条）。
 
 | 类别 | 条数 | 规则编号段 |
 |---|---|---|
@@ -93,14 +94,14 @@ A.8.17 时钟同步、A.8.20 网络安全、A.8.24 密码技术使用。具体�
 | SSH 配置 | 12 | SSH-001~012 |
 | 内核参数 | 18 | SYSCTL-001~018 |
 | 系统服务 | 5 | SVC-001~005 |
-| 网络安全 | 7 | FW-001~004、PORT-001~003 |
-| 日志审计 | 6 | LOG-001~006 |
+| 网络安全 | 6 | FW-001/002/004、PORT-001~003 |
+| 日志审计 | 5 | LOG-001/002/003、LOG-005~006 |
 | 文件系统 | 1 | MOD-001 |
 | 软件管理 | 1 | PKG-001 |
 | 系统补丁 | 1 | KERN-001 |
 | 云资源安全（天翼云只读） | 2 | CLOUD-001~002 |
 
-执行模式分布：`auto` 32 · `confirm` 24 · `manual` 8 · `check`（只检查）7 · `forbidden`（只检查、
+执行模式分布：`auto` 32 · `confirm` 24 · `manual` 6 · `check`（只检查）7 · `forbidden`（只检查、
 禁止自动修复）1。
 
 ### 3.1 账户与口令（等保 8.1.4.1 / 8.1.4.2，CIS 5）
@@ -113,14 +114,14 @@ A.8.17 时钟同步、A.8.20 网络安全、A.8.24 密码技术使用。具体�
 | ACCT-004 | `/etc/shadow` 权限 ≤640 | high | `file_permission:no_more` | `set_file_mode`（confirm） |
 | ACCT-005 | `/etc/group` 权限 644 | medium | `file_permission` | `set_file_mode`（confirm） |
 | ACCT-006 | `/etc/gshadow` 权限 ≤640 | medium | `file_permission:no_more` | `set_file_mode`（confirm） |
-| ACCT-007 | GID 0 账户/组唯一（仅 root；检查主组 GID 0 的账户与 GID 0 的组） | medium | `account_check:gid0_unique` | 无（人工） |
+| ACCT-007 | GID 0 账户/组唯一（仅 root 及发行版默认系统账户 halt/operator/shutdown/sync；仅额外 GID 0 账户或非 root 的 GID 0 组判不合规） | medium | `account_check:gid0_unique` | 无（人工） |
 | ACCT-008 | 系统账户禁止登录 shell | medium | `account_check:system_shell` | 无（人工） |
 | ACCT-009 | `PASS_MAX_DAYS ≤ 90`（`/etc/login.defs`） | medium | `config_value:le` | `set_config`（confirm） |
 | ACCT-010 | `PASS_MIN_DAYS ≥ 1` | low | `config_value:ge` | `set_config`（confirm） |
 | ACCT-011 | `pwquality minlen ≥ 8` | medium | `config_value:ge` | `set_config`（confirm） |
 | ACCT-012 | `pwquality minclass ≥ 4` | medium | `config_value:ge` | `set_config`（confirm） |
 | ACCT-013 | root 口令哈希算法为 `sha512` 或 `yescrypt` | medium | `account_check:root_hash_algo` | 无（人工，需改口令才生效） |
-| ACCT-014 | PAM 口令复杂度（`system-auth` 的 `pam_pwquality.so`：`retry=3 minlen=8 difok=3 ucredit=-1 lcredit=-1 dcredit=-1 ocredit=-1 enforce_for_root`，RHEL 系） | medium | `pam_policy` | `set_pam_policy`（confirm，校验模块存在才写入） |
+| ACCT-014 | PAM 口令复杂度（`system-auth` 的 `pam_pwquality.so`：`retry=3 minlen=8 difok=3 ucredit=-1 lcredit=-1 dcredit=-1 ocredit=-1 enforce_for_root`，RHEL 系） | medium | `pam_policy` | `set_pam_policy`（confirm，校验模块存在才写入；RHEL 系；`set_pam_policy` 在 `password-auth` 存在且已引用同模块时同步更新） |
 | ACCT-015 | PAM 登录失败锁定（连续 5 次失败锁定 180 秒并审计；按目标机实际安装并启用的模块判定：新版 RHEL 系/CTyunOS/openEuler 用 `pam_faillock.so`（preauth/authfail/authsucc + account），旧版用 `pam_tally2.so onerr=fail audit silent deny=5 unlock_time=180`） | medium | `pam_lockout` | `set_pam_lockout`（confirm，按实际模块改写；模块未安装或无可更新配置行时拒绝写入；同步更新 `password-auth` 中同模块配置） |
 | ACCT-016 | 命令历史记录审计增强（`/root/.bashrc`：`HISTTIMEFORMAT`/`HISTFILESIZE=2000`/`HISTSIZE=1000`/`histappend`） | low | `file_lines` | `append_lines`（confirm） |
 | ACCT-017 | 系统资源限制（`limits.conf`：root nofile 65535；* nofile/nproc 10240） | low | `file_lines` | `append_lines`（auto） |
@@ -181,7 +182,6 @@ SYSCTL-001~016 为 `set_sysctl`（auto），SYSCTL-017/018（禁用 IPv6）为 `
 | SVC-005 | `cups` 停用 | low | `disable_service`（confirm） |
 | FW-001 | firewalld 运行中 | medium | `enable_firewall`（confirm） |
 | FW-002 | ufw 运行中（Debian 系） | medium | 无（manual，仅判定） |
-| FW-003 | SELinux `enforcing` | medium | 无（manual，需改配置并重启） |
 | FW-004 | AppArmor 启用 | medium | 无（manual） |
 
 > 系统无对应 unit 时（如 Ubuntu 没有 `telnet.socket`），`disable_service` 视为**合法无操作**
@@ -209,7 +209,6 @@ L2 生产环境下这些规则在计划阶段即为「需人工处理」，不�
 | LOG-001 | auditd 运行中 | medium | `enable_service`（confirm） |
 | LOG-002 | 系统日志服务可用（rsyslog 启用，或 journald 持久化） | medium | `log_service` / `enable_service`（auto，未安装且 journald 未持久化时降级人工） |
 | LOG-003 | `auditd.conf` `max_log_file ≥ 8`（MB） | low | `config_value:ge` / `set_config`（confirm） |
-| LOG-004 | `journald.conf` `Storage=persistent` | low | 无（manual） |
 | LOG-005 | `/etc/crontab` 权限 ≤600 | medium | `set_file_mode`（confirm） |
 | LOG-006 | `/etc/cron.d` 权限 ≤700 | medium | `set_file_mode`（confirm） |
 | MOD-001 | 未加载 `cramfs,freevxfs,jffs2,hfs,hfsplus,udf` | low | `kernel_module` / `disable_module`（confirm） |
@@ -242,7 +241,7 @@ L2 生产环境下这些规则在计划阶段即为「需人工处理」，不�
 | 蓝图 | 对应等级 | 说明 | 对齐标准 |
 |---|---|---|---|
 | `bp-std-linux` | CHSM-HSB L1 | 新机交付默认：32 条基础项 | CHSM-HSB L1、等保三级、CIS、ISO 27001 |
-| `bp-hardened-linux` | CHSM-HSB L2 | 生产加固：继承 L1 并补齐至全量 72 条 | CHSM-HSB L1/L2、等保三级、CIS、ISO 27001 |
+| `bp-hardened-linux` | CHSM-HSB L2 | 生产加固：继承 L1 并补齐至全量 70 条 | CHSM-HSB L1/L2、等保三级、CIS、ISO 27001 |
 | `bp-check-linux` | 只读核查 | 全量检查，不写入任何配置 | 同 `bp-hardened-linux` |
 
 蓝图推荐只由**兼容性与环境**决定，不再依赖部署形态或任何厂商画像：
@@ -281,8 +280,11 @@ L2 生产环境下这些规则在计划阶段即为「需人工处理」，不�
 
 ## 7. 验证状态与已知边界
 
-- 规则包解析、72 条规则的**检查器评估与仿真执行**、蓝图展开与推荐、自研/行业标准映射、阈值边界由
-  `tests/test_units.py`（395 项）与 `tests/api_flow.py`（149 项）覆盖，全部通过。
+- 规则包解析、70 条规则的**检查器评估与仿真执行**、蓝图展开与推荐、自研/行业标准映射、阈值边界由
+  `tests/test_units.py`（449 项）与 `tests/api_flow.py`（151 项）覆盖，全部通过。
+- 应用漏洞库与探测范围：NVD 应用漏洞库映射 57 个产品，探测引擎 `netprobe` 当前能自动识别其中 30 个产品
+  （`netprobe.RECOGNIZED_PRODUCTS`，实测断言见 `tests/test_units.py`），其余 27 个产品仅同步 NVD 记录、本轮未扩展指纹，
+  不会产生对应命中；应用页「覆盖产品」折叠区与 `GET /api/v1/appscan/meta` 的 `library_detectable_count` 如实标注该差异。
 - **真机复核（Ubuntu 26.04.1，SSH 通道，普通账号 + `sudo -n`）**：`config_value`、`kernel_module`
   读取与 `set_config`（改写 `/etc/login.defs` 并保留原 Tab 分隔符、新建 `/etc/security/pwquality.conf`、
   回读校验）已实测通过；`bp-std-linux` 全部 6 项可自动/确认项一键修复 12.4s 成功、复验 5.8s

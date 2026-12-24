@@ -493,6 +493,237 @@
         "vmware:rabbitmq",
         "broadcom:rabbitmq_server"
       ]
+    },
+    {
+      "product": "vsftpd",
+      "label": "vsftpd",
+      "cpes": [
+        "beasts:vsftpd"
+      ]
+    },
+    {
+      "product": "proftpd",
+      "label": "ProFTPD",
+      "cpes": [
+        "proftpd:proftpd"
+      ]
+    },
+    {
+      "product": "pure-ftpd",
+      "label": "Pure-FTPd",
+      "cpes": [
+        "pureftpd:pure-ftpd"
+      ]
+    },
+    {
+      "product": "sendmail",
+      "label": "Sendmail",
+      "cpes": [
+        "sendmail:sendmail"
+      ]
+    },
+    {
+      "product": "gunicorn",
+      "label": "Gunicorn",
+      "cpes": [
+        "gunicorn:gunicorn"
+      ]
+    },
+    {
+      "product": "uvicorn",
+      "label": "Uvicorn",
+      "cpes": [
+        "encode:uvicorn"
+      ]
+    },
+    {
+      "product": "werkzeug",
+      "label": "Werkzeug",
+      "cpes": [
+        "palletsprojects:werkzeug"
+      ]
+    },
+    {
+      "product": "envoy",
+      "label": "Envoy",
+      "cpes": [
+        "envoyproxy:envoy"
+      ]
+    },
+    {
+      "product": "tengine",
+      "label": "Tengine",
+      "cpes": [
+        "alibaba:tengine"
+      ]
+    },
+    {
+      "product": "bind",
+      "label": "ISC BIND",
+      "cpes": [
+        "isc:bind"
+      ]
+    },
+    {
+      "product": "samba",
+      "label": "Samba",
+      "cpes": [
+        "samba:samba"
+      ]
+    },
+    {
+      "product": "dnsmasq",
+      "label": "Dnsmasq",
+      "cpes": [
+        "thekelleys:dnsmasq"
+      ]
+    },
+    {
+      "product": "haproxy",
+      "label": "HAProxy",
+      "cpes": [
+        "haproxy:haproxy"
+      ]
+    },
+    {
+      "product": "squid",
+      "label": "Squid",
+      "cpes": [
+        "squid-cache:squid"
+      ]
+    },
+    {
+      "product": "kafka",
+      "label": "Apache Kafka",
+      "cpes": [
+        "apache:kafka"
+      ]
+    },
+    {
+      "product": "zookeeper",
+      "label": "Apache ZooKeeper",
+      "cpes": [
+        "apache:zookeeper"
+      ]
+    },
+    {
+      "product": "nacos",
+      "label": "Nacos",
+      "cpes": [
+        "alibaba:nacos"
+      ]
+    },
+    {
+      "product": "minio",
+      "label": "MinIO",
+      "cpes": [
+        "minio:minio"
+      ]
+    },
+    {
+      "product": "weblogic",
+      "label": "Oracle WebLogic Server",
+      "cpes": [
+        "oracle:weblogic_server"
+      ]
+    },
+    {
+      "product": "wildfly",
+      "label": "WildFly",
+      "cpes": [
+        "redhat:wildfly"
+      ]
+    },
+    {
+      "product": "struts",
+      "label": "Apache Struts",
+      "cpes": [
+        "apache:struts"
+      ]
+    },
+    {
+      "product": "phpmyadmin",
+      "label": "phpMyAdmin",
+      "cpes": [
+        "phpmyadmin:phpmyadmin"
+      ]
+    },
+    {
+      "product": "wordpress",
+      "label": "WordPress",
+      "cpes": [
+        "wordpress:wordpress"
+      ]
+    },
+    {
+      "product": "drupal",
+      "label": "Drupal",
+      "cpes": [
+        "drupal:drupal"
+      ]
+    },
+    {
+      "product": "gitlab",
+      "label": "GitLab",
+      "cpes": [
+        "gitlab:gitlab"
+      ]
+    },
+    {
+      "product": "gitea",
+      "label": "Gitea",
+      "cpes": [
+        "gitea:gitea"
+      ]
+    },
+    {
+      "product": "grafana",
+      "label": "Grafana",
+      "cpes": [
+        "grafana:grafana"
+      ]
+    },
+    {
+      "product": "keycloak",
+      "label": "Keycloak",
+      "cpes": [
+        "keycloak:keycloak"
+      ]
+    },
+    {
+      "product": "traefik",
+      "label": "Traefik",
+      "cpes": [
+        "traefik:traefik"
+      ]
+    },
+    {
+      "product": "solr",
+      "label": "Apache Solr",
+      "cpes": [
+        "apache:solr"
+      ]
+    },
+    {
+      "product": "couchdb",
+      "label": "Apache CouchDB",
+      "cpes": [
+        "apache:couchdb"
+      ]
+    },
+    {
+      "product": "activemq",
+      "label": "Apache ActiveMQ",
+      "cpes": [
+        "apache:activemq"
+      ]
+    },
+    {
+      "product": "openldap",
+      "label": "OpenLDAP",
+      "cpes": [
+        "openldap:openldap"
+      ]
     }
   ]
 }

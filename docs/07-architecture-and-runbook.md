@@ -21,9 +21,9 @@ Status: 与 `slim` 分支代码同步。凡是与实现不符的描述都算缺�
 | 交付单 / 审批 / 职责分离 / 维护窗口 | 已移除 |
 | 补丁体系 / 规则包签名与灰度切换 | 已移除（规则包改动后重启或 `reload-rules`） |
 | 审计哈希链 | 已移除（`audit_logs` 仍只追加 + 触发器禁改删） |
-| 自研基线标准 | CHSM-HSB v1.0（L1 基础合规 32 条 / L2 生产加固 72 条），映射等保 2.0 三级、CIS Linux、ISO/IEC 27001:2022 Annex A；规则包 `rp-2026.12.4` |
+| 自研基线标准 | CHSM-HSB v1.0（L1 基础合规 32 条 / L2 生产加固 70 条），映射等保 2.0 三级、CIS Linux、ISO/IEC 27001:2022 Annex A；规则包 `rp-2026.12.4` |
 | 云平台 IAM（AK/SK）自动纳管主机 | 未实现自动纳管；已实现天翼云只读 AK/SK 识别云主机并按 IP 关联主机管理（`assets.cloud_*`），以及 VPC 子网/安全组只读基线检查（CLOUD-001/002）；AK/SK 仅加密保存、仅调用查询类 OpenAPI，不修改云资源 |
-| 漏洞扫描（非 Trivy/OpenSCAP，数据外置） | 已实现：`var/vuln/vuln-db.jsonl.gz` 同步库按发行版修复版本比对（8 个发行版约 65 万条）+ 高危监听端口；未同步时回退内置示例特征库；未收录发行版或 Ubuntu 16.04/18.04（不在已同步 series 白名单）降级为「已同步库未收录，仅检查端口」；CentOS Stream 套用 RHEL 数据存在误报/漏报风险，已在比对基线/命中说明标注 |
+| 漏洞扫描（非 Trivy/OpenSCAP，数据外置） | 已实现：`var/vuln/vuln-db.jsonl.gz` 同步库按发行版修复版本比对（8 个发行版约 65 万条）+ 高危监听端口；未同步时回退内置基础规则库（6 条常见组件 CVE 版本区间 + 12 条端口规则）；未收录发行版或 Ubuntu 16.04/18.04（不在已同步 series 白名单）降级为「已同步库未收录，仅检查端口」；CentOS Stream 套用 RHEL 数据存在误报/漏报风险，已在比对基线/命中说明标注 |
 | 多租户 / 集群 / 高可用 | 未实现（单机单进程） |
 | 数据库 | SQLite 单文件（取舍见 `docs/adr/0003`） |
 
@@ -53,7 +53,7 @@ Status: 与 `slim` 分支代码同步。凡是与实现不符的描述都算缺�
 
 ## 3. 数据模型
 
-6 个迁移版本（`schema_migrations`）；覆盖 23 张核心表，另有 `scripts` / `script_runs` / `script_run_hosts` / `vuln_scans` 四张扩展表。按用途分四组：
+14 个迁移版本（`schema_migrations`，当前 schema v14）；覆盖 23 张核心表，另有 `scripts` / `script_runs` / `script_run_hosts` / `vuln_scans` 四张扩展表。按用途分四组：
 
 **身份与会话**
 `users`（PBKDF2 口令、角色、锁定计数）、`sessions`（只存 token 的 sha256）、`user_prefs`。
@@ -167,7 +167,7 @@ python scripts/chsmctl.py doctor      # 每项含结论 + 处理建议
    `var/vuln/vuln-db.jsonl.gz`（全量约 23.8 MB、652,489 条，覆盖 Debian、Ubuntu、Alpine、Rocky Linux、
    AlmaLinux、Red Hat、openEuler、openSUSE Leap；原始文件转换后即删）。扫描按主机发行版与已装版本做
    「已装 < 官方修复版本」比对（dpkg/rpm/apk 语义），并采集 dpkg 源包名；未收录发行版只做端口检查。
-   未覆盖内核 CVE、RHEL EUS 等子通道、Ubuntu ESM；同步前回退内置 6 条 CVE 示例库。**脚本部署不自动回滚**，
+   未覆盖内核 CVE、RHEL EUS 等子通道、Ubuntu ESM；同步前回退内置基础规则库（6 条常见组件 CVE 版本区间 + 12 条端口规则）。**脚本部署不自动回滚**，
    脚本内容与参数由操作人负责。
 5. **不再提供**：交付单/审批、补丁体系、规则包签名与灰度切换、审计哈希链、多用户并发护栏。
    需要这些能力的场合请用 `main` 的 V1.0 正式版。

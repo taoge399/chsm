@@ -1,7 +1,7 @@
 """应用漏洞库同步：从 NVD API 2.0 拉取常见对外服务的 CVE（含 CPE 版本区间）。
 
 数据源：NIST NVD API 2.0（https://nvd.nist.gov/），只读公开接口、无需密钥；
-无密钥时限速 5 次/30 秒，请求间隔固定节流，一次全量同步约需 2~3 分钟。
+无密钥时限速 5 次/30 秒，请求间隔固定节流，一次全量同步（57 个产品 / 61 个 CPE）实测约 8~9 分钟（514.7 s）。
 
 产物：CHSM_VAR_DIR/appvuln/app-vuln-db.json.gz
 {
@@ -13,7 +13,12 @@
 
 匹配语义（r 为条件 OR 列表，每项是 [lo, lo_inc, hi, hi_inc]，空串表示该侧无界）：
 - 只取 configurations 中目标产品（application CPE，vendor:product）的 vulnerable cpeMatch 版本条件；
-- 忽略 OS / 硬件等平台节点；含其它应用产品 AND 条件、或多目标产品节点（AND）的配置保守跳过；
+- 丢弃无界区间：criteria 版本为 `*` / `-` 且没有 versionStart* / versionEnd* 时不贡献区间
+  （不能当作「全版本命中」，否则 openssh `*` 之类历史条目会误伤所有新版本），整条 CVE 无其它有效区间则不收录；
+- 平台限定配置保守跳过：目标产品与 OS / 硬件（o / h 等非 application CPE）通过 AND 组合
+  （配置 operator=AND 且存在平台节点，或节点 operator=AND 内同时含目标产品与平台条件）；
+  节点 / 配置 operator=OR 时平台条件只是并列的可选匹配项，不构成平台限定，不误杀；
+- 含其它应用产品 AND 条件、或多目标产品节点的配置同样保守跳过；
 - 不处理发行版回移植补丁，命中结果是「疑似」，需结合系统漏洞扫描与发行版公告复核。
 """
 
@@ -160,7 +165,11 @@ def _description(cve: dict) -> str:
 
 
 def _range_from_match(m: dict) -> list | None:
-    """把 NVD cpeMatch 转为 [lo, lo_inc, hi, hi_inc]；无法解析的版本返回 None（跳过）。"""
+    """把 NVD cpeMatch 转为 [lo, lo_inc, hi, hi_inc]；无法解析或为无界区间时返回 None（跳过）。
+
+    criteria 版本为 `*` / `-`（未限定 / NA）且未给出 versionStart* / versionEnd* 时，
+    表示 NVD 没有给出可判定的版本边界，不能当作「全版本命中」，直接丢弃。
+    """
     parts = str(m.get("criteria") or "").split(":")
     if len(parts) < 6:
         return None
@@ -185,6 +194,9 @@ def _range_from_match(m: dict) -> list | None:
         out_hi, out_hii = str(hi_exc), False
     elif hi:
         out_hi, out_hii = str(hi), True
+    if not out_lo and not out_hi:
+        # `*` / `-` 且无起止版本：无界区间，不收录
+        return None
     if out_lo and appvuln.version_key(out_lo) is None:
         return None
     if out_hi and appvuln.version_key(out_hi) is None:
@@ -227,7 +239,17 @@ def _merge_record(acc: dict, rec: dict) -> None:
 
 
 def parse_nvd_records(vulns: list, cpes: list[str]) -> dict:
-    """解析 NVD vulnerabilities 数组，返回 {CVE 编号: 记录}。"""
+    """解析 NVD vulnerabilities 数组，返回 {CVE 编号: 记录}。
+
+    按 NVD 的 operator 语义取舍（configurations 之间是 OR；config 内 nodes 由 cfg.operator
+    组合，缺省 OR；node 内 cpeMatch 由 node.operator 组合，缺省 OR）：
+    - 只有目标产品（application CPE，vendor:product 在 cpes 内）的 vulnerable cpeMatch 贡献版本区间；
+    - 平台限定（AND）：cfg.operator=AND 且存在含 OS / 硬件等非 application cpeMatch 的节点，
+      或某个 node.operator=AND 内同时含目标产品与平台 / 其它应用条件 → 保守跳过该配置；
+    - 其它应用 AND：非目标应用产品的 vulnerable cpeMatch 与目标产品通过 AND 组合 → 保守跳过；
+    - OR 组合下平台 / 其它应用节点只是并列的可选匹配项，不构成平台限定，不误杀目标产品区间；
+    - 无界区间（`*` / `-` 且无起止版本）由 _range_from_match 丢弃；整条 CVE 无有效区间则不收录。
+    """
     cpe_set = {str(c).strip().lower() for c in cpes if str(c).strip()}
     acc: dict = {}
     for item in vulns or []:
@@ -245,33 +267,55 @@ def parse_nvd_records(vulns: list, cpes: list[str]) -> dict:
         for cfg in cve.get("configurations") or []:
             if not isinstance(cfg, dict):
                 continue
+            cfg_and = str(cfg.get("operator") or "OR").strip().upper() == "AND"
             node_ranges: list = []
-            other_app = False
+            other_app = False      # 含其它应用产品 vulnerable cpeMatch 的节点
+            platform_node = False  # 含 OS / 硬件等非 application cpeMatch 的节点
+            blocked_node = False   # 节点内 AND：目标产品与平台 / 其它应用需同时满足
             for node in cfg.get("nodes") or []:
                 if not isinstance(node, dict):
                     continue
+                node_and = str(node.get("operator") or "OR").strip().upper() == "AND"
                 tr: list = []
                 has_other = False
+                has_platform = False
                 for m in node.get("cpeMatch") or []:
-                    if not isinstance(m, dict) or not m.get("vulnerable"):
+                    if not isinstance(m, dict):
                         continue
                     parts = str(m.get("criteria") or "").split(":")
                     if len(parts) < 5:
                         continue
                     kind, vendor, prod = parts[2].lower(), parts[3].lower(), parts[4].lower()
-                    if kind == "a" and f"{vendor}:{prod}" in cpe_set:
+                    if kind != "a":
+                        # OS / 硬件等平台条件：vulnerable 真假都只作为平台限定信号，不贡献版本区间
+                        has_platform = True
+                        continue
+                    if not m.get("vulnerable"):
+                        continue
+                    if f"{vendor}:{prod}" in cpe_set:
                         rng = _range_from_match(m)
                         if rng:
                             tr.append(rng)
-                    elif kind == "a":
+                    else:
                         has_other = True
+                if node_and and (has_platform or has_other):
+                    # 同一节点内 AND：目标产品与平台 / 其它应用同时成立才算命中，保守跳过
+                    blocked_node = True
+                    continue
                 if tr:
                     node_ranges.append(tr)
                 elif has_other:
                     other_app = True
-            # 其它应用产品的 AND 条件、或同一配置含多个目标产品节点（AND）时保守跳过
-            if other_app or len(node_ranges) != 1:
-                continue
+                elif has_platform:
+                    platform_node = True
+            if cfg_and:
+                # AND 配置：目标产品节点与平台 / 其它应用节点 / 节点内 AND 同时成立才算命中 → 保守跳过
+                if blocked_node or platform_node or other_app or len(node_ranges) != 1:
+                    continue
+            else:
+                # OR 配置：平台节点只是并列可选匹配项，不构成平台限定；其它应用节点、多目标节点沿用既有保守策略
+                if blocked_node or other_app or len(node_ranges) != 1:
+                    continue
             ranges.extend(node_ranges[0])
         if not ranges:
             continue
@@ -301,7 +345,7 @@ def sync(products=None, progress=None, out_dir=None, fetch=None) -> dict:
     """同步应用漏洞库并写入数据目录；全部失败时保留原有库不变。
 
     products 为空表示同步规则包 library_products 中的全部产品；传入产品列表时仅更新这些产品，
-    其余已有产品记录保留。
+    其余已有产品记录保留；选中的产品若本次同步失败，同样保留其旧库记录。
     """
     pack = appvuln.load_pack()
     all_products = [
@@ -363,12 +407,14 @@ def sync(products=None, progress=None, out_dir=None, fetch=None) -> dict:
     final_meta = dict(products_meta)
     if products:
         existing = appvuln.load_library() or {}
-        chosen_ids = {str(p["product"]).lower() for p in chosen}
-        for prod, recs in (existing.get("records") or {}).items():
-            if prod in chosen_ids or prod in final_records or not isinstance(recs, list):
+        old_records = existing.get("records") or {}
+        old_meta = existing.get("products") or {}
+        for prod, recs in old_records.items():
+            # 未选中的产品原样保留；选中的产品若本次同步失败（未进入 final_records）也保留旧记录，避免增量同步丢数据
+            if prod in final_records or not isinstance(recs, list):
                 continue
             final_records[prod] = recs
-            final_meta[prod] = (existing.get("products") or {}).get(prod) or {"label": prod, "cves": len(recs)}
+            final_meta[prod] = old_meta.get(prod) or {"label": prod, "cves": len(recs)}
 
     db = {
         "format": FORMAT,

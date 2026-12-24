@@ -143,6 +143,26 @@ def parse_uid0(output: str) -> str:
     return ",".join(sorted(names)) or "none"
 
 
+# 各 Linux 发行版默认自带的 GID 0 账户：root 及 halt/operator/shutdown/sync。
+# 这些账户属于系统基线自带，不应被判为「额外的 GID 0 特权账户」。
+GID0_STD_ACCOUNTS = frozenset({"root", "halt", "operator", "shutdown", "sync"})
+
+
+def parse_gid0_accounts(passwd_output: str, group_output: str = "") -> str:
+    """把 GID 0 账户/组的读取结果归一为判定值（与规则 expect=root 比较）。
+
+    - /etc/passwd 中主组 GID 为 0 的账户：只有 GID0_STD_ACCOUNTS 之外的才报出；
+    - /etc/group 中 GID 为 0 的组：只允许 root，其他组名一律报出（即使与默认账户同名）；
+    - 返回值始终包含 root，无额外项时为 "root"（合规），否则如 "ops2,root"（不合规）。
+    """
+    users = {n.strip() for n in passwd_output.split() if n.strip()}
+    groups = {n.strip() for n in group_output.split() if n.strip()}
+    extra_users = users - GID0_STD_ACCOUNTS
+    extra_groups = groups - {"root"}
+    names = sorted(extra_users | extra_groups | {"root"})
+    return ",".join(names)
+
+
 def parse_empty_password(output: str) -> str:
     names = [n.strip() for n in output.split() if n.strip()]
     return ",".join(sorted(names)) or "none"
@@ -1714,6 +1734,8 @@ class SSHExecutor(Executor):
             if key == "gid0_unique":
                 # 同时检查：主组 GID 为 0 的账户（/etc/passwd 第 4 列）与 GID 为 0 的组（/etc/group 第 3 列）。
                 # 旧实现把 /etc/group 的成员列(第 4 列)当 GID 比较，正常机器也会得到 none 被误判不合规。
+                # 各发行版默认的 GID 0 系统账户（root/halt/operator/shutdown/sync）视为正常，
+                # 只把额外账户与额外 GID 0 组报出（否则 Ubuntu/Debian/CentOS 正常机器都会被误判）。
                 code, out, err = self._run(
                     asset, ["awk", "-F:", "$4==0{print $1}", "/etc/passwd"], timeout=15
                 )
@@ -1724,8 +1746,7 @@ class SSHExecutor(Executor):
                 )
                 if code2 != 0:
                     return "unknown", self._fail_reason(code2, err2)
-                names = sorted({n.strip() for n in (out + "\n" + out2).split() if n.strip()})
-                return ",".join(names) or "none", ""
+                return parse_gid0_accounts(out, out2), ""
             if key == "system_shell":
                 code, out, err = self._run(
                     asset,
@@ -1961,7 +1982,11 @@ class SSHExecutor(Executor):
         code, _, err = self._run(asset, ["mkdir", "-p", BACKUP_DIR], timeout=15)
         if code != 0:
             return None, self._fail_reason(code, err)
-        code, _, err = self._run(asset, ["cp", "-a", path, target], timeout=20)
+        # cp -aL：解引用符号链接，备份被指向的真实内容。PAM 文件（system-auth / password-auth）在
+        # RHEL 系常是指向 authselect 目录的符号链接，tee 写穿链接改的是目标文件；若用 cp -a 只备份
+        # 链接本身，恢复/回滚无法还原目标内容。
+        # 未验证项：本机无法创建符号链接环境，仅做了逻辑修正与命令断言，待真机验证。
+        code, _, err = self._run(asset, ["cp", "-aL", path, target], timeout=20)
         if code != 0:
             return None, self._fail_reason(code, err)
         return target, ""
@@ -2289,22 +2314,69 @@ class SSHExecutor(Executor):
             if not present:
                 return ActionResult(False, f"目标机未安装 PAM 模块 {module}，已中止变更（未写入 {key}）；"
                                            f"请先安装对应软件包后再执行")
-            backup, berr = self._backup_file(asset, key, tag)
-            if not backup:
-                return ActionResult(False, f"备份 {key} 失败，已中止变更：{berr}")
-            new_content = pam_set_line(content, module, value)
-            code, _, err = self._run(asset, ["tee", key], stdin_text=new_content, timeout=20)
-            if code != 0:
-                self._restore_file(asset, key, backup, True)
-                return ActionResult(False, f"写入 {key} 失败，已恢复原文件：{self._fail_reason(code, err)}")
-            code, readback, _ = self._run(asset, ["cat", key], timeout=15)
+            # 参照 set_pam_lockout：RHEL 系 sshd 认证实际走 /etc/pam.d/password-auth。
+            # 仅当该 sibling 存在且已引用同一 PAM 模块（适用）时一并更新；不存在或不适用时
+            # 不新建/不追加，避免破坏认证栈。
+            # 边界标注：Debian/Ubuntu/SUSE PAM 路径映射与 ACCT-014/015 的 applies_to 扩围
+            # 仍待南昌5节点真机采集验证，这里不做跨发行版路径猜测，也不在规则包里放开这三族。
+            targets: list[tuple[str, str]] = [(key, content)]
+            if key == "/etc/pam.d/system-auth":
+                sibling = "/etc/pam.d/password-auth"
+                ec, _, _ = self._run(asset, ["test", "-e", sibling], timeout=10)
+                if ec == 0:
+                    sc, scontent, serr = self._run(asset, ["cat", sibling], timeout=15)
+                    if sc != 0:
+                        # 存在但读不到：不能当成“不适用”静默跳过（否则 password-auth 与 system-auth 策略
+                        # 可能不一致），必须在任何写入前中止，做到“要么两处都改，要么都不改”。
+                        return ActionResult(False, "读取 password-auth 失败，已中止变更（未写入任何文件）："
+                                                   f"{self._fail_reason(sc, serr)}")
+                    if parse_pam_options(scontent, module) != "unset":
+                        targets.append((sibling, scontent))
+            changes: list[tuple[str, str]] = []
+            for path, base in targets:
+                new_content = pam_set_line(base, module, value)
+                if new_content != base:
+                    changes.append((path, new_content))
+            if not changes:
+                return ActionResult(True, f"{key} 等 PAM 配置的 {module} 策略参数已符合目标，无需修改",
+                                    before=content, after=" ".join(value.split()[3:]), changed=False)
+            backups: dict[str, str] = {}
+            for path, _new in changes:
+                backup, berr = self._backup_file(asset, path, tag)
+                if not backup:
+                    return ActionResult(False, f"备份 {path} 失败，已中止变更：{berr}")
+                backups[path] = backup
+            def _restore_all() -> list[str]:
+                """逐文件还原备份，返回恢复失败的路径（空列表=全部已恢复）。"""
+                bad_paths: list[str] = []
+                for p2, b2 in backups.items():
+                    rc2, _, _ = self._run(asset, ["cp", "-a", b2, p2], timeout=20)
+                    if rc2 != 0:
+                        bad_paths.append(p2)
+                return bad_paths
+
+            for path, new_content in changes:
+                code, _, err = self._run(asset, ["tee", path], stdin_text=new_content, timeout=20)
+                if code != 0:
+                    failed = _restore_all()
+                    if failed:
+                        return ActionResult(False, f"写入 {path} 失败（{self._fail_reason(code, err)}），"
+                                                   f"且恢复失败：{'、'.join(failed)}；请人工从备份还原")
+                    return ActionResult(False, f"写入 {path} 失败，已恢复原文件：{self._fail_reason(code, err)}")
             want = {x.lower() for x in value.split()[3:] if x}
-            have = {x.lower() for x in parse_pam_options(readback, module).split() if x} if code == 0 else set()
-            if code != 0 or not want.issubset(have):
-                self._restore_file(asset, key, backup, True)
-                return ActionResult(False, f"已写入 {key}，但回读 PAM 模块 {module} 的参数未包含目标值，已恢复原文件")
-            return ActionResult(True, f"已更新 {key} 中 {module} 的策略参数（原文件备份 {backup}）",
-                                before=current, after=" ".join(value.split()[3:]), rollback_ref=backup)
+            for path, _new in changes:
+                rc, readback, _ = self._run(asset, ["cat", path], timeout=15)
+                have = {x.lower() for x in parse_pam_options(readback, module).split() if x} if rc == 0 else set()
+                if rc != 0 or not want.issubset(have):
+                    failed = _restore_all()
+                    if failed:
+                        return ActionResult(False, f"已写入 {path}，但回读 PAM 模块 {module} 的参数未包含目标值，"
+                                                   f"且恢复失败：{'、'.join(failed)}；请人工核对并还原")
+                    return ActionResult(False, f"已写入 {path}，但回读 PAM 模块 {module} 的参数未包含目标值，已恢复原文件")
+            names = "、".join(p for p, _ in changes)
+            return ActionResult(True, f"已更新 {names} 中 {module} 的策略参数；原文件已备份",
+                                before=content, after=" ".join(value.split()[3:]),
+                                rollback_ref=json.dumps(backups, ensure_ascii=False))
 
         if action == "set_pam_lockout":
             code, content, err = self._run(asset, ["cat", key], timeout=15)
@@ -2549,7 +2621,35 @@ class SSHExecutor(Executor):
                 restored.append(path)
             return ActionResult(True, "已从备份还原 " + "、".join(restored), after=before)
 
-        if action in ("set_config", "disable_module", "set_pam_policy", "append_lines"):
+        if action == "set_pam_policy":
+            # 新版 rollback_ref 为 {路径: 备份文件} 的 JSON 映射（单/多文件统一）；
+            # 兼容旧记录的单路径字符串 rollback_ref（仅对应规则 check.key）。
+            backups_rb: dict[str, str] = {}
+            ref_text = (ref or "").strip()
+            parsed = None
+            if ref_text:
+                try:
+                    parsed = json.loads(ref_text)
+                except ValueError:
+                    parsed = None
+            if isinstance(parsed, dict) and parsed:
+                backups_rb = {str(k): str(v) for k, v in parsed.items() if k and v}
+            elif ref_text:
+                backups_rb = {key: ref_text}
+            if not backups_rb:
+                code, _, err = self._run(asset, ["rm", "-f", key], timeout=15)
+                return ActionResult(code == 0, f"已删除平台新建的 {key}" if code == 0
+                                    else f"回滚失败：{self._fail_reason(code, err)}", after=before)
+            restored: list[str] = []
+            for path, bak in backups_rb.items():
+                code, _, err = self._run(asset, ["cp", "-a", bak, path], timeout=20)
+                if code != 0:
+                    return ActionResult(False, f"回滚 {path} 失败：{self._fail_reason(code, err)}；"
+                                               f"已恢复：{'、'.join(restored) or '无'}", after=before)
+                restored.append(path)
+            return ActionResult(True, "已从备份还原 " + "、".join(restored), after=before)
+
+        if action in ("set_config", "disable_module", "append_lines"):
             path = MODPROBE_FILE if action == "disable_module" else key
             if ref:
                 code, _, err = self._run(asset, ["cp", "-a", ref, path], timeout=20)

@@ -77,11 +77,29 @@ def _valid_ip(text: str) -> bool:
         return False
 
 
+def _fallback_target(row: dict, mode: str, target: str) -> tuple[str, str] | None:
+    """业务私网 IP 无响应时的回退目标：资产另登记了不同的合法管理 IP 才回退。
+
+    典型场景：云主机把公网 IP 登记为管理 IP、VPC 私网 IP 登记为业务 IP，而平台部署在
+    VPC 之外，私网 IP 不可达；此时自动改用管理 IP 重试，避免误报「目标无响应」。
+    """
+    if mode != "business" or not target:
+        return None
+    mgmt = (row.get("management_ip") or "").strip()
+    if not mgmt or mgmt == target or not _valid_ip(mgmt):
+        return None
+    return mgmt, "管理 IP（业务私网 IP 无响应回退）"
+
+
 def meta() -> dict:
     pack = appvuln.load_pack()
     info = appvuln.pack_info()
+    # NVD 库覆盖的产品中，探测引擎当前真正能自动识别的产品（其余产品仅同步了记录，引擎不会产出对应指纹）
+    detectable = [p["product"] for p in info["library_products"] if p["product"] in netprobe.RECOGNIZED_PRODUCTS]
     return {
         **info,
+        "library_detectable_products": detectable,
+        "library_detectable_count": len(detectable),
         "engine": {
             "name": netprobe.ENGINE_NAME,
             "version": netprobe.ENGINE_VERSION,
@@ -170,6 +188,25 @@ def scan(asset_ids, user: dict, target_mode=None, ports=None, deep=None) -> dict
                     "open_ports": [], "findings": [], "counts": appvuln.count_severity([]),
                     "probe": {"ports_scanned": len(port_list), "states": {"open": 0, "closed": 0, "filtered": 0},
                               "duration_ms": 0}}
+        extra: dict = {}
+        # 业务私网 IP 完全无响应时，若另登记了不同的管理 IP，自动回退重试一次。
+        # 成功则改用管理 IP 的结果并标注来源；仍无响应则保留业务 IP 结果并记录已尝试的回退地址。
+        if mode == "business" and not probe.get("reachable"):
+            fb = _fallback_target(row, mode, target)
+            if fb:
+                fb_target, fb_source = fb
+                try:
+                    probe_mgmt = netprobe.probe_host(fb_target, ports=port_list, deep=deep)
+                except Exception:  # noqa: BLE001 - 回退失败保留原业务 IP 结果
+                    probe_mgmt = None
+                if probe_mgmt is not None and probe_mgmt.get("reachable"):
+                    extra["fallback_from"] = target
+                    extra["fallback_from_source"] = source
+                    target, source = fb_target, fb_source
+                    probe = probe_mgmt
+                    base = {**base, "target_ip": target, "target_source": source}
+                else:
+                    extra["fallback_tried_ip"] = fb_target
         findings = appvuln.evaluate_probe(probe, pack, appdb)
         return {
             **base, "ok": True, "error": None,
@@ -184,6 +221,7 @@ def scan(asset_ids, user: dict, target_mode=None, ports=None, deep=None) -> dict
                 "duration_ms": probe.get("duration_ms", 0),
                 "engine": probe.get("engine") or "",
             },
+            **extra,
         }
 
     # 多主机并发（每台内部已是多线程端口探测；主机并发度限制为 2 避免端口探测线程过量）

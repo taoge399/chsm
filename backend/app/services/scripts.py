@@ -38,6 +38,8 @@ BUILTIN_SCRIPTS = [
         "description": "在 Debian/Ubuntu、RHEL/CentOS/openSUSE 上安装并启用 fail2ban，"
                        "写入 sshd 自动封禁策略：默认 1 分钟内登录失败 10 次封禁该 IP 1 小时"
                        "（参数依次可传 maxretry bantime findtime）；"
+                       "发行版软件源没有 fail2ban 包（如 CTyunOS 厂商源不含 epel-release/fail2ban）时"
+                       "自动回退为官方源码安装（需能访问 GitHub，可用环境变量 F2B_TARBALL_URL 指定镜像包地址）；"
                        "脚本末尾打印启用验证方法、封禁/解封命令与示例输出。",
         "category": "deploy",
         "source": "content",
@@ -51,6 +53,88 @@ set -euo pipefail
 MAXRETRY="${1:-10}"
 BANTIME="${2:-1h}"
 FINDTIME="${3:-1m}"
+# 源码回退安装参数：版本号与源码包地址可通过环境变量覆盖（内网环境可指向镜像包）
+F2B_SOURCE_VERSION="${F2B_SOURCE_VERSION:-1.1.1}"
+_f2b_source_installed=0
+
+# 官方源码安装 fail2ban（发行版软件源没有该包时的回退路径）。
+_f2b_source_install() {
+  local ver="${F2B_SOURCE_VERSION}"
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "ERROR: 未找到 python3，无法源码安装 fail2ban；请先配置包含 fail2ban 的软件源后重试" >&2
+    return 1
+  fi
+  local tmp
+  tmp="$(mktemp -d)" || return 1
+  # 下载地址：默认优先 codeload（少一次 301 跳转），其次 github archive；可用 F2B_TARBALL_URL 覆盖为镜像地址
+  local urls=()
+  if [ -n "${F2B_TARBALL_URL:-}" ]; then
+    urls=("${F2B_TARBALL_URL}")
+  else
+    urls=(
+      "https://codeload.github.com/fail2ban/fail2ban/tar.gz/refs/tags/${ver}"
+      "https://github.com/fail2ban/fail2ban/archive/refs/tags/${ver}.tar.gz"
+    )
+  fi
+  # GitHub 在部分国内主机上会偶发中断（curl 56 / 超时），按轮次重试并校验包完整（gzip -t）
+  local _dl=0 _try _u
+  for _try in 1 2 3 4; do
+    for _u in "${urls[@]}"; do
+      echo "下载 fail2ban 源码包（第 ${_try} 轮）：${_u}"
+      rm -f "${tmp}/fail2ban.tar.gz"
+      if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 15 --max-time 120 -o "${tmp}/fail2ban.tar.gz" "${_u}" || true
+      elif command -v wget >/dev/null 2>&1; then
+        wget -q -T 20 -t 1 -O "${tmp}/fail2ban.tar.gz" "${_u}" || true
+      fi
+      if [ -s "${tmp}/fail2ban.tar.gz" ] && gzip -t "${tmp}/fail2ban.tar.gz" 2>/dev/null; then
+        _dl=1
+        break
+      fi
+    done
+    [ "${_dl}" = "1" ] && break
+    sleep 2
+  done
+  if [ "${_dl}" != "1" ]; then
+    echo "ERROR: fail2ban 源码包下载失败（目标机可能无法访问 GitHub/外网）；可设置环境变量 F2B_TARBALL_URL 指向内网镜像包地址后重试" >&2
+    rm -rf "${tmp}"
+    return 1
+  fi
+  if ! tar -xzf "${tmp}/fail2ban.tar.gz" -C "${tmp}"; then
+    echo "ERROR: fail2ban 源码包解压失败" >&2
+    rm -rf "${tmp}"
+    return 1
+  fi
+  local src="${tmp}/fail2ban-${ver}"
+  if [ ! -f "${src}/setup.py" ]; then
+    src="$(find "${tmp}" -maxdepth 2 -name setup.py -printf '%h\n' 2>/dev/null | head -n 1 || true)"
+  fi
+  if [ -z "${src}" ] || [ ! -f "${src}/setup.py" ]; then
+    echo "ERROR: fail2ban 源码包结构异常，未找到 setup.py" >&2
+    rm -rf "${tmp}"
+    return 1
+  fi
+  echo "源码安装 fail2ban ${ver}（python3 setup.py install，日志 /tmp/chsm-fail2ban-install.log）…"
+  local _log=/tmp/chsm-fail2ban-install.log
+  if ! ( cd "${src}" && python3 setup.py install --prefix=/usr --sysconfdir=/etc --localstatedir=/var --without-tests >"${_log}" 2>&1 ); then
+    echo "ERROR: fail2ban 源码安装失败，日志末尾：" >&2
+    tail -n 30 "${_log}" >&2 || true
+    rm -rf "${tmp}"
+    return 1
+  fi
+  # 注册 systemd 服务单元：优先用源码包生成的 build/fail2ban.service（@BINDIR@ 已替换为 /usr/bin）
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    if [ -f "${src}/build/fail2ban.service" ]; then
+      install -m 0644 "${src}/build/fail2ban.service" /etc/systemd/system/fail2ban.service
+    elif [ -f "${src}/files/fail2ban.service.in" ]; then
+      sed 's#@BINDIR@#/usr/bin#g' "${src}/files/fail2ban.service.in" > /etc/systemd/system/fail2ban.service
+      chmod 0644 /etc/systemd/system/fail2ban.service
+    fi
+    systemctl daemon-reload || true
+  fi
+  rm -rf "${tmp}"
+  command -v fail2ban-client >/dev/null 2>&1
+}
 
 if command -v fail2ban-client >/dev/null 2>&1; then
   echo "检测到 fail2ban 已安装：$(fail2ban-client --version 2>/dev/null | head -n 1 || true)，跳过安装步骤"
@@ -81,17 +165,45 @@ elif command -v apt-get >/dev/null 2>&1; then
     echo "ERROR: fail2ban 安装失败，请检查 dpkg 锁（/var/lib/dpkg/lock-frontend）与软件源后重试" >&2
     exit 1
   fi
-elif command -v dnf >/dev/null 2>&1; then
-  dnf install -y epel-release || true
-  dnf install -y fail2ban || dnf install -y fail2ban-server
-elif command -v yum >/dev/null 2>&1; then
-  yum install -y epel-release || true
-  yum install -y fail2ban || yum install -y fail2ban-server
+elif command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; then
+  if command -v dnf >/dev/null 2>&1; then _pkgmgr=dnf; else _pkgmgr=yum; fi
+  _f2b_installed=0
+  # 先按发行版常规路径：装 EPEL 仓库（RHEL/CentOS/Rocky/Alma 等），再从源里装 fail2ban。
+  # 注意 epel-release 安装失败不中止（发行版可能已自带 EPEL，或厂商源根本不含它）。
+  "${_pkgmgr}" install -y epel-release || true
+  if "${_pkgmgr}" install -y fail2ban || "${_pkgmgr}" install -y fail2ban-server; then
+    _f2b_installed=1
+  fi
+  if [ "${_f2b_installed}" != "1" ] && command -v fail2ban-client >/dev/null 2>&1; then
+    _f2b_installed=1
+  fi
+  if [ "${_f2b_installed}" != "1" ]; then
+    # 发行版源（含 EPEL）都没有 fail2ban：常见于 CTyunOS 这类厂商自建源既无 epel-release 也无 fail2ban，
+    # 且其 python3 版本（如 3.11）与 EPEL9（python3.9）/EPEL10（python3.12）的 fail2ban 包依赖不匹配。
+    # 回退：官方源码安装（fail2ban 为纯 Python，python3 setup.py install 即可）。
+    echo "WARN: 发行版软件源未提供 fail2ban，改用官方源码安装 fail2ban ${F2B_SOURCE_VERSION:-1.1.1}…" >&2
+    _f2b_source_install || { echo "ERROR: fail2ban 安装失败：软件源无可用包且源码安装未成功" >&2; exit 1; }
+    _f2b_source_installed=1
+  fi
 elif command -v zypper >/dev/null 2>&1; then
   zypper --non-interactive install fail2ban
 else
   echo "未识别的包管理器，请手工安装 fail2ban" >&2
   exit 1
+fi
+
+# 源码安装的上游默认按 paths-debian.conf 取 sshd 日志 /var/log/auth.log，
+# 在 RHEL 系（日志为 /var/log/secure）会找不到日志文件；按本机实际存在的日志显式指定。
+_F2B_SSHD_EXTRA=""
+if [ "${_f2b_source_installed}" = "1" ]; then
+  for _lp in /var/log/secure /var/log/auth.log; do
+    if [ -f "${_lp}" ]; then
+      _F2B_SSHD_EXTRA="logpath = ${_lp}
+backend = polling"
+      echo "检测到 SSH 日志 ${_lp}，[sshd] 显式指定 logpath 并使用 polling 后端"
+      break
+    fi
+  done
 fi
 
 mkdir -p /etc/fail2ban
@@ -106,6 +218,7 @@ ignoreip = 127.0.0.1/8 ::1
 [sshd]
 enabled = true
 port = ssh
+${_F2B_SSHD_EXTRA}
 EOF
 
 if command -v systemctl >/dev/null 2>&1; then
@@ -118,12 +231,18 @@ else
 fi
 
 # 重启后等 fail2ban 服务端就绪再查询 jail 状态（最多 10 秒）
+_F2B_READY=0
 for _ in 1 2 3 4 5 6 7 8 9 10; do
   if fail2ban-client status sshd 2>/dev/null; then
+    _F2B_READY=1
     break
   fi
   sleep 1
 done
+if [ "${_F2B_READY}" != "1" ]; then
+  echo "ERROR: fail2ban 已安装并尝试启动，但 sshd jail 未就绪；请检查：journalctl -u fail2ban -n 50 --no-pager" >&2
+  exit 1
+fi
 
 echo "fail2ban 部署完成（策略：${FINDTIME} 内失败 ${MAXRETRY} 次封禁 ${BANTIME}），已设置开机自启"
 cat <<'EOF'

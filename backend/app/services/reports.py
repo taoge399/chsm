@@ -29,6 +29,37 @@ def _md_table(headers: list[str], rows: list[list[str]]) -> str:
     return "\n".join(out)
 
 
+def _na_info(host: dict) -> dict | None:
+    """读取计划主机的不适用规则明细；旧计划（P1-5 之前生成）没有 not_applicable 键时返回 None。
+
+    不能用 `or {}` 把“键缺失”与“显式 0 条”混为一谈：缺失应写“未记录”，否则旧报告会被误读为
+    “没有不适用规则”，掩盖当时的覆盖缺口。
+    """
+    na = host.get("not_applicable")
+    if not isinstance(na, dict):
+        return None
+    codes = [str(c) for c in (na.get("codes") or []) if c]
+    count = na.get("count")
+    count = count if isinstance(count, int) else len(codes)
+    return {"count": count, "codes": codes}
+
+
+def _na_cell(host: dict):
+    """主机清单表「不适用规则数」单元格：缺失写「未记录」，否则写条数。"""
+    info = _na_info(host)
+    return "未记录" if info is None else info["count"]
+
+
+def _na_line(host: dict) -> str:
+    """变更明细里的不适用规则说明行：缺失与显式 0 条必须可区分。"""
+    info = _na_info(host)
+    if info is None:
+        return "不适用于该系统族的规则：未记录（旧计划缺少 not_applicable 字段）。"
+    if info["count"]:
+        return f"不适用于该系统族的规则：{info['count']} 条（{', '.join(info['codes']) or '编号缺失'}）。"
+    return "不适用于该系统族的规则：0 条。"
+
+
 def _item_result(host: dict, item: dict, host_result: dict | None) -> str:
     """报告里的「结果」只能写真实发生过的事：计划里有 ≠ 已执行。"""
     if item.get("skipped"):
@@ -134,12 +165,10 @@ def build(order_id: str, actor: str) -> dict:
         executed = sum(1 for i in host["items"] if _item_result(host, i, hr) == "已执行")
         manual = sum(1 for i in host["items"] if i["action"] == "manual")
         forbidden = sum(1 for i in host["items"] if i["action"] == "forbidden")
-        na = host.get("not_applicable") or {}
-        na_count = int(na.get("count") or len(na.get("codes") or []))
         rows.append([
             host["hostname"], host["management_ip"], host["os"], host["environment_label"],
             "已隔离" if host["status"] == "blocked" else "可执行",
-            executed, manual, forbidden, bad["name"] if bad else "—", na_count,
+            executed, manual, forbidden, bad["name"] if bad else "—", _na_cell(host),
         ])
     add(_md_table(["主机", "管理 IP", "操作系统", "环境", "状态", "已执行变更项", "人工项", "禁止项",
                    "未达标项", "不适用规则数"], rows))
@@ -150,13 +179,7 @@ def build(order_id: str, actor: str) -> dict:
     for host in plan["hosts"]:
         add(f"### {host['hostname']}（{host['management_ip']}）")
         add("")
-        na = host.get("not_applicable") or {}
-        na_codes = [str(c) for c in (na.get("codes") or []) if c]
-        na_count = int(na.get("count") or len(na_codes))
-        if na_count:
-            add(f"不适用于该系统族的规则：{na_count} 条（{', '.join(na_codes) or '编号缺失'}）。")
-        else:
-            add("不适用于该系统族的规则：0 条。")
+        add(_na_line(host))
         add("")
         if host["status"] == "blocked":
             add(f"该主机被隔离，未下发任何变更。原因：{host['reason']}")

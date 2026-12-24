@@ -43,20 +43,23 @@ python run.py                     # http://127.0.0.1:8788
    回移植误报；同步库未收录的 RPM 发行版（如 CTyunOS、麒麟、Alibaba Cloud Linux）改读目标机仓库自带的
    安全通告（`dnf updateinfo`，只读）比对，修复版本与严重级来自发行版自己的仓库元数据；仓库不提供安全通告
    元数据或无法读取时明确标注原因并只做高危监听端口检查。命中项带严重级别、
-   置信度、组件版本、修复版本、比对基线与参考链接；支持多选主机、历史扫描回看。同步未进行前回退到内置示例
-   特征库（`rules/vulnerability/vuln-db.json`，6 条 CVE + 12 条端口规则），仅作演示兜底。**内核版本与模块流 /
+   置信度、组件版本、修复版本、比对基线与参考链接；支持多选主机、历史扫描回看。同步未进行前回退到内置基础
+   规则库（`rules/vulnerability/vuln-db.json`，6 条常见组件 CVE 版本区间 + 12 条端口规则），覆盖有限、命中项仍属疑似。**内核版本与模块流 /
    ESM 等定制通道未覆盖**，结果仍需结合业务复核。
    同一页面另有**「应用漏洞」页签**（公网暴露面主动探测）：与系统漏洞互补，不读取主机内软件包，而是从网络侧
-   主动连接目标地址。默认探测资产登记的业务（私网）IP，未登记时回退管理 IP，也可显式切换为管理 IP；
+   主动连接目标地址。默认探测资产登记的业务（私网）IP，未登记时回退管理 IP；业务私网 IP 完全无响应且另登记了不同的管理 IP 时，自动回退管理 IP 重试并标注来源（也可在界面显式切换为管理 IP）；
    内置纯 Python 标准库探测引擎（`services/netprobe.py`：TCP connect + 服务横幅 + TLS/HTTP 指纹，**不依赖 nmap
    或 python-nmap**），默认扫描 141 个常用端口，识别 SSH / HTTP(S) / MySQL / Redis / Memcached / Docker /
    Elasticsearch 等服务与版本、TLS 证书与 HTTP 标题；按 `rules/appvuln/app-vuln.json`（6 条公开版本边界明确的
    CVE + 29 条高危端口 + 4 类未授权访问 + 证书/旧协议/安全响应头配置检查）生成风险项，并按端口归组展示证据与
    处置建议。只读探测：不登录、不爆破、不执行漏洞利用、不修改主机；版本横幅可能被隐藏/伪造或发行版已回移植补丁，
    命中项属于「疑似」，需人工复核。应用漏洞库可从 NVD API 2.0 在线同步（`POST /api/v1/appscan/sync`，管理员，后台执行，
-   约 2~3 分钟）：按 `library_products` 定义的 24 个常见对外服务产品与 CPE 映射拉取 CVE 与版本区间，存为数据目录下的
-   `appvuln/app-vuln-db.json.gz`，扫描时与内置规则合并（同 CVE 去重）；NVD 按上游版本区间匹配、未考虑发行版回移植补丁，
-   命中项仍为「疑似」，需结合系统漏洞扫描与发行版公告复核。
+   约 8~10 分钟，本实例实测 514.7 s；或命令行 `python -c "import sys; sys.path.insert(0,'backend'); from app.services import appvulnsync; print(appvulnsync.sync())"`）：
+   按 `library_products` 定义的 57 个常见对外服务/中间件/Web 组件产品与 CPE 映射拉取 CVE 与版本区间（均经 NVD 实测有条目才收录），
+   存为数据目录下的 `appvuln/app-vuln-db.json.gz`（数据目录不入库，重装/换机后需重新同步），扫描时与内置规则合并（同 CVE 去重）。
+   探测引擎当前能自动识别这 57 个产品中的 30 个（`netprobe.RECOGNIZED_PRODUCTS`），其余 27 个产品仅同步 NVD 记录、
+   引擎不会产出对应指纹（本轮未扩展指纹）；NVD 按上游版本区间匹配、未考虑发行版回移植补丁，命中项仍为「疑似」，需结合系统漏洞扫描与发行版公告复核。
+   同步时丢弃无版本边界的 `*` / `-` 区间，并保守跳过与 OS / 硬件平台 AND 组合的配置，避免把「全版本」历史条目误报为新版本命中。
 5. 脚本部署：执行自定义脚本部署应用（如 AnyLink、fail2ban），内置 2 个示例模板（AnyLink 为骨架模板，
    不含真实下载地址，需自行补全；fail2ban 模板安装后自动设为开机自启并重启生效，默认策略为 1 分钟内
    登录失败 10 次封禁该 IP 1 小时，末尾打印启用验证、封禁/解封命令、日志查看方法与示例输出）。脚本支持「内容存库」或「路径引用」（平台服务器绝对路径，执行时重新读取，
@@ -82,17 +85,17 @@ python run.py                     # http://127.0.0.1:8788
 ## 基线标准
 
 基线主标准是本平台自研的 **CHSM-HSB（CHSM Host Security Baseline，CHSM 主机安全基线）v1.0**，
-内置规则包 `rp-2026.12.4`（72 条规则，含 2 条天翼云云主机只读检查）；每条规则首项挂自研基线的等级引用，同时映射公开行业标准，
+内置规则包 `rp-2026.12.4`（70 条规则，含 2 条天翼云云主机只读检查；SELinux 强制模式与 journald 持久化检查已按用户要求移出基线）；每条规则首项挂自研基线的等级引用，同时映射公开行业标准，
 报告逐项展示：
 
 | 标准 | 说明 |
 |---|---|
-| **CHSM-HSB v1.0（自研主标准）** | `L1 基础合规级`（32 条，新机交付）/ `L2 生产加固级`（72 条，生产主机）；按账户口令、SSH、内核参数、服务、高危端口暴露、防火墙、日志审计、文件系统、补丁、云资源安全（VPC 子网/安全组）等控制域组织 |
+| **CHSM-HSB v1.0（自研主标准）** | `L1 基础合规级`（32 条，新机交付）/ `L2 生产加固级`（70 条，生产主机）；按账户口令、SSH、内核参数、服务、高危端口暴露、防火墙、日志审计、文件系统、补丁、云资源安全（VPC 子网/安全组）等控制域组织 |
 | 等保 2.0 三级（GB/T 22239-2019 安全计算环境） | 条款级映射：8.1.4.1 身份鉴别 / .2 访问控制 / .3 安全审计 / .4 入侵防范 |
 | CIS Linux Benchmark | 章节级映射：1 初始设置 / 2 服务 / 3 网络配置 / 4 日志审计 / 5 访问认证授权 |
 | ISO/IEC 27001:2022 Annex A | 控制项级参考映射（如 A.5.15、A.5.17、A.8.5、A.8.9、A.8.15） |
 
-蓝图 3 套（4.5.0）：`bp-std-linux`（CHSM-HSB L1，32 条）→ `bp-hardened-linux`（CHSM-HSB L2，全量 72 条）→
+蓝图 3 套（4.5.0）：`bp-std-linux`（CHSM-HSB L1，32 条）→ `bp-hardened-linux`（CHSM-HSB L2，全量 70 条）→
 `bp-check-linux`（只读核查）；推荐只按兼容性与环境决定（未验证→只读核查，生产/预生产→L2，测试/交付→L1）。
 
 > **来源声明**：CHSM-HSB 为本平台自研基线，阈值为通用推荐值；等保条款、CIS 章节、ISO 控制项均为
@@ -123,8 +126,8 @@ python tools/vuln_sync.py --from-dir D:/cache   # 用本地已下载的原始文
 ## 测试与自检
 
 ```bash
-python tests/test_units.py        # 395 项纯函数单测（比较语义/配置改写/缺失状态/账户与哈希解析/rpm 提供关系/指纹去重/SysV 与 openSUSE 兼容/规则包校验/蓝图/回滚/版本比较（dpkg/rpm/apk）/同步库转换与比对/监听端口解析/脚本字段校验/NVD CPE 应用漏洞库解析与匹配）
-python tests/api_flow.py          # 149 项 HTTP 端到端回归（自起临时服务，跑完整主流程 + 安全与输入边界）
+python tests/test_units.py        # 449 项纯函数单测（比较语义/配置改写/缺失状态/账户与哈希解析/rpm 提供关系/指纹去重/SysV 与 openSUSE 兼容/规则包校验/蓝图/回滚/版本比较（dpkg/rpm/apk）/同步库转换与比对/监听端口解析/脚本字段校验/NVD CPE 应用漏洞库解析与匹配/无界区间与平台限定跳过/增量同步失败保留旧记录/探测引擎可识别产品实测/0 命中口径/fail2ban 源码回退路径）
+python tests/api_flow.py          # 151 项 HTTP 端到端回归（自起临时服务，跑完整主流程 + 安全与输入边界）
 python tests/regression.py        # 静态契约回归（路由/规则包/蓝图/构建复现/前端/迁移/文档数字，秒级）
 python tests/regression.py --full # 串跑上面两套动态回归并核对文档里写的断言数
 python scripts/chsmctl.py doctor  # 现场自检，每项带处理建议
@@ -156,8 +159,8 @@ CHSM_EXECUTOR=simulate python run.py
 
 真机联调覆盖四个系统族、七台次主机（记录见 `docs/09`）：Ubuntu 26.04.1 / 22.04.5（debian 族）、
 CentOS Linux 8 / CentOS 6.8（rhel 族，后者为无 systemd 的 SysV 老系统、OpenSSH 5.3）、CTyunOS 4 25.07、
-openEuler 22.03 LTS-SP3、openSUSE Leap 16.0（suse 族）。规则包 72 条中，70 条主机侧规则已完成真机只读复核与修复验证（其中 2026-12-22 按操作系统安全配置规范新增的 9 条已在 Ubuntu 26.04.1 真机验证
-历史/资源限制/内核参数/SSH 端口检查；PAM 规则由执行器单测覆盖）；CLOUD-001/002 为云侧只读检查（不进入主机修复）。`config_value`、`kernel_module`、`sshd_config`
+openEuler 22.03 LTS-SP3、openSUSE Leap 16.0（suse 族）。规则包 70 条中，68 条主机侧规则具备真机只读复核与修复验证记录（其中 2026-12-22 按操作系统安全配置规范新增的 9 条已在 Ubuntu 26.04.1 真机验证
+历史/资源限制/内核参数/SSH 端口检查；PAM 规则由执行器单测覆盖；原 72 条中的 FW-003 SELinux 强制模式与 LOG-004 journald 持久化已按用户要求从基线移出）；CLOUD-001/002 为云侧只读检查（不进入主机修复）。`config_value`、`kernel_module`、`sshd_config`
 读取与 `set_config`（改写 `/etc/login.defs`、新建 `pwquality.conf`）已真机实测，`install_packages` 的
 `apt-get` 路径已真机验证（`chrony`），`bp-std-linux` 全部可自动/确认项一键修复成功、复验 `still_bad=0`；
 `bp-hardened-linux` 只读体检完成（当时另测过一套等效的厂商定制蓝图，已随去厂商化移除）。`disable_module` 因目标机均无已加载的无用模块仍未真机触发，仅有
@@ -182,7 +185,7 @@ docker compose --env-file .env up -d --build
 | 文档 | 内容 |
 |---|---|
 | **`docs/07-architecture-and-runbook.md`** | **架构、数据模型、体检修复时序、安全设计、故障处置、已知边界** |
-| **`docs/10-baseline-standards.md`** | **自研基线 CHSM-HSB、72 条规则与等保/CIS/ISO 27001 映射、阈值、未覆盖边界** |
+| **`docs/10-baseline-standards.md`** | **自研基线 CHSM-HSB、70 条规则与等保/CIS/ISO 27001 映射、阈值、未覆盖边界** |
 | `docs/08-deploy-and-upgrade.md` | 部署、纳管、首次变更、备份恢复（补丁章节已过时） |
 | `docs/09-real-machine-validation.md` | 真机联调记录 |
 | `docs/01-charter.md` ~ `docs/06-prototype.md` | V1.0 阶段的历史文档（审批/补丁/审计链已移除） |
@@ -201,7 +204,7 @@ backend/app/
   cli.py         后端运维命令（doctor / rules / user）
 frontend/        免构建原生 JS 单页（7 导航：安全总览 / 主机管理 / 体检与修复 / 漏洞扫描 / 脚本部署 / 安全报告 / 系统设置）
 tools/           vuln_sync.py（命令行同步漏洞库）
-rules/           packs/（版本化规则包，当前 rp-2026.12.4）+ blueprints/（蓝图，只引用规则编号 + overrides）+ appvuln/（应用漏洞规则包 + NVD 产品 CPE 映射）+ vulnerability/（内置兜底特征库）
+rules/           packs/（版本化规则包，当前 rp-2026.12.4）+ blueprints/（蓝图，只引用规则编号 + overrides）+ appvuln/（应用漏洞规则包 + NVD 产品 CPE 映射）+ vulnerability/（内置基础规则库）
 deployment/      Dockerfile / docker-compose / nginx
 scripts/         chsmctl.py（现场运维 CLI）、build_baseline_pack.py（基线规则包生成器）
 tests/           test_units.py（纯函数）、api_flow.py（端到端）、regression.py（静态契约回归）

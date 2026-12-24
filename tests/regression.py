@@ -150,7 +150,7 @@ latest = sorted(packs, key=lambda p: p["pack_version"])[-1]
 pack_version = latest["pack_version"]
 rules = latest["rules"]
 codes = [r["code"] for r in rules]
-check(f"最新规则包 {pack_version} 含 72 条规则", len(rules) == 72, len(rules))
+check(f"最新规则包 {pack_version} 含 70 条规则", len(rules) == 70, len(rules))
 check("规则编码唯一", len(codes) == len(set(codes)))
 state_keys = [engine.state_key(r) for r in rules]
 dup_keys2 = sorted({k for k in state_keys if state_keys.count(k) > 1})
@@ -200,7 +200,7 @@ check("展开后引用的规则编号全部存在",
       all(set(b.get("rule_codes") or []) <= all_codes for b in bps.values()),
       {k: sorted(set(b.get("rule_codes") or []) - all_codes)[:3] for k, b in bps.items() if set(b.get("rule_codes") or []) - all_codes})
 check("L1 蓝图 32 条", len(bps["bp-std-linux"]["rule_codes"]) == 32, len(bps["bp-std-linux"]["rule_codes"]))
-check("L2 蓝图覆盖全量 72 条", set(bps["bp-hardened-linux"]["rule_codes"]) == all_codes,
+check("L2 蓝图覆盖全量 70 条", set(bps["bp-hardened-linux"]["rule_codes"]) == all_codes,
       len(bps["bp-hardened-linux"]["rule_codes"]))
 check("只读核查蓝图为 check_only 且覆盖全量", bps["bp-check-linux"].get("check_only") is True
       and set(bps["bp-check-linux"]["rule_codes"]) == all_codes)

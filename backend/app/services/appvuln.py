@@ -59,7 +59,8 @@ def pack_info() -> dict:
     return {
         "version": pack.get("version") or "",
         "updated_at": pack.get("updated_at") or "",
-        "notes": pack.get("notes") or "",
+        # 面向页面展示的精简说明（完整规则边界见 rules/appvuln/app-vuln.json 的 notes，不整段下发）
+        "notes": "只读探测对外服务端口与版本指纹；命中项属于疑似，需结合厂商公告与人工复核。",
         "rule_count": len(pack.get("rules") or []),
         "risky_port_count": len(pack.get("risky_ports") or []),
         "unauth_count": len(pack.get("unauth_rules") or []),
@@ -201,7 +202,7 @@ def library_status() -> dict:
     info = {
         "available": False, "exists": p.is_file(), "generated_at": "", "updated_at": "",
         "product_count": 0, "record_count": 0, "products": [], "size_bytes": 0, "error": "",
-        "source": "NVD API 2.0",
+        "source": "NVD API 2.0", "notes": "",
     }
     if not p.is_file():
         return info
@@ -220,6 +221,7 @@ def library_status() -> dict:
         "available": True,
         "generated_at": data.get("generated_at") or "",
         "updated_at": data.get("generated_at") or "",
+        "notes": str(data.get("note") or "")[:120],
         "product_count": len(counts),
         "record_count": sum(counts.values()),
         "products": [

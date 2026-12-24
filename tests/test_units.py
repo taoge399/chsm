@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -158,7 +160,7 @@ class FakeSSH(ssh.SSHExecutor):
         if argv[0] == "tee" and stdin_text is not None:
             self.files[argv[1]] = stdin_text
             return 0, stdin_text, ""
-        if argv[:2] == ["cp", "-a"]:
+        if argv[0] == "cp" and len(argv) >= 4:
             src, dst = argv[2], argv[3]
             if src not in self.files:
                 return 1, "", "No such file"
@@ -291,11 +293,15 @@ if new_pack:
           and all(len({x.split("#")[0] for x in r["standards"]} - {"chsm-hsb"}) >= 2 for r in rules_new))
     check("ISO 27001 参考映射为控制项级",
           all(any(x.startswith("iso27001-2022#A.") for x in r["standards"]) for r in rules_new))
-    check("规则数量覆盖完整基线 72 条（含 2 条云侧只读检查）", len(rules_new) == 72, len(rules_new))
+    check("规则数量覆盖完整基线 70 条（含 2 条云侧只读检查；FW-003/LOG-004 已移出基线）", len(rules_new) == 70, len(rules_new))
     check("新检查器 config_value/kernel_module 已出现",
           any(r["check"]["kind"] == "config_value" for r in rules_new)
           and any(r["check"]["kind"] == "kernel_module" for r in rules_new))
     new_codes = {r["code"] for r in rules_new}
+    check("按用户要求移除 FW-003（SELinux）与 LOG-004（journald 持久化）检查项",
+          {"FW-003", "LOG-004"}.isdisjoint(new_codes)
+          and not any(r["name"] in ("SELinux 强制模式", "journald 日志持久化") for r in rules_new),
+          sorted({"FW-003", "LOG-004"} & new_codes))
     check("操作系统安全配置规范新增规则已入包",
           {"ACCT-014", "ACCT-015", "ACCT-016", "ACCT-017", "SSH-012",
            "SYSCTL-015", "SYSCTL-016", "SYSCTL-017", "SYSCTL-018"} <= new_codes,
@@ -416,8 +422,10 @@ class FakeLockoutSSH(ssh.SSHExecutor):
     def __init__(self, files, modules):
         self.files = dict(files)
         self.modules = set(modules)
+        self.cmds = []
 
     def _run(self, asset, argv, stdin_text=None, timeout=None):
+        self.cmds.append(list(argv))
         if argv[0] == "cat":
             p = argv[1]
             if p in self.files:
@@ -426,6 +434,8 @@ class FakeLockoutSSH(ssh.SSHExecutor):
         if argv[0] == "test" and len(argv) >= 3 and argv[1] == "-f":
             name = argv[2].rsplit("/", 1)[-1]
             return (0, "", "") if name in self.modules else (1, "", "")
+        if argv[0] == "test" and len(argv) >= 3 and argv[1] == "-e":
+            return (0, "", "") if argv[2] in self.files else (1, "", "")
         if argv[0] == "mkdir":
             return 0, "", ""
         if argv[0] == "cp" and len(argv) >= 4:
@@ -473,6 +483,136 @@ check("目标机未安装 faillock/tally2 时明确拒绝写入并保持原文�
       and (not _res_n.ok) and "未安装" in _res_n.detail and _fx_none.files["/etc/pam.d/system-auth"] == _sysauth_fx,
       _res_n.detail)
 
+print("== PAM 口令策略：system-auth 与 password-auth 双文件同步/回滚 ==")
+_pwq_sys = "auth required pam_unix.so\npassword requisite pam_pwquality.so try_first_pass local_users_only\n"
+_pwq_pw = "auth required pam_unix.so\npassword requisite pam_pwquality.so try_first_pass local_users_only\n"
+_fx_pwq = FakeLockoutSSH({"/etc/pam.d/system-auth": _pwq_sys, "/etc/pam.d/password-auth": _pwq_pw},
+                          {"pam_pwquality.so"})
+_v_pwq, _e_pwq = _fx_pwq._read_one(_asset_lk, pam_rule, {})
+_res_pwq = _fx_pwq.apply(_asset_lk, pam_rule, _v_pwq)
+try:
+    _ref_map = json.loads(_res_pwq.rollback_ref or "")
+except Exception:
+    _ref_map = None
+check("set_pam_policy 同步 password-auth 且 rollback_ref 含 2 个路径",
+      _e_pwq == "" and _res_pwq.ok and isinstance(_ref_map, dict)
+      and set(_ref_map) == {"/etc/pam.d/system-auth", "/etc/pam.d/password-auth"}
+      and engine.evaluate(pam_rule, ssh.parse_pam_options(_fx_pwq.files["/etc/pam.d/system-auth"],
+                                                        "pam_pwquality.so"))["status"] == "compliant"
+      and engine.evaluate(pam_rule, ssh.parse_pam_options(_fx_pwq.files["/etc/pam.d/password-auth"],
+                                                        "pam_pwquality.so"))["status"] == "compliant",
+      (_res_pwq.ok, _res_pwq.detail, _res_pwq.rollback_ref))
+_before_rb_sys = _fx_pwq.files["/etc/pam.d/system-auth"]
+_before_rb_pw = _fx_pwq.files["/etc/pam.d/password-auth"]
+_rb_pwq = _fx_pwq.rollback(_asset_lk, pam_rule, _v_pwq, _res_pwq.rollback_ref)
+check("set_pam_policy 双文件回滚均还原",
+      _before_rb_sys != _pwq_sys and _before_rb_pw != _pwq_pw
+      and _rb_pwq.ok and _fx_pwq.files["/etc/pam.d/system-auth"] == _pwq_sys
+      and _fx_pwq.files["/etc/pam.d/password-auth"] == _pwq_pw,
+      (_before_rb_sys != _pwq_sys, _before_rb_pw != _pwq_pw, _rb_pwq.ok, _rb_pwq.detail))
+_fx_pwq_one = FakeLockoutSSH({"/etc/pam.d/system-auth": _pwq_sys}, {"pam_pwquality.so"})
+_v_pwq_one, _ = _fx_pwq_one._read_one(_asset_lk, pam_rule, {})
+_res_pwq_one = _fx_pwq_one.apply(_asset_lk, pam_rule, _v_pwq_one)
+try:
+    _ref_one = json.loads(_res_pwq_one.rollback_ref or "")
+except Exception:
+    _ref_one = None
+_pwq_one_ok = (_res_pwq_one.ok and "/etc/pam.d/password-auth" not in _fx_pwq_one.files
+               and isinstance(_ref_one, dict) and set(_ref_one) == {"/etc/pam.d/system-auth"}
+               and engine.evaluate(pam_rule, ssh.parse_pam_options(
+                   _fx_pwq_one.files["/etc/pam.d/system-auth"], "pam_pwquality.so"))["status"] == "compliant")
+_rb_one = _fx_pwq_one.rollback(_asset_lk, pam_rule, _v_pwq_one, _res_pwq_one.rollback_ref)
+_legacy_bak = "/var/backups/chsm/etc_pam.d_system-auth.ACCT-014-1.bak"
+_fx_pwq_legacy = FakeLockoutSSH({"/etc/pam.d/system-auth": pwq_line.strip(),
+                                  _legacy_bak: _pwq_sys}, {"pam_pwquality.so"})
+_rb_legacy = _fx_pwq_legacy.rollback(_asset_lk, pam_rule, _v_pwq_one, _legacy_bak)
+check("set_pam_policy 无 sibling 时不误追加文件，并兼容旧单路径 rollback_ref",
+      _pwq_one_ok
+      and _rb_one.ok and _fx_pwq_one.files["/etc/pam.d/system-auth"] == _pwq_sys
+      and _rb_legacy.ok and _fx_pwq_legacy.files["/etc/pam.d/system-auth"] == _pwq_sys,
+      (_res_pwq_one.ok, _res_pwq_one.rollback_ref, sorted(_fx_pwq_one.files),
+       _rb_one.detail, _rb_legacy.detail))
+
+# 双文件写入中途失败：第二个文件（password-auth）tee 失败时，已写入的 system-auth 必须恢复原样
+_fx_pwq_fail = FakeLockoutSSH({"/etc/pam.d/system-auth": _pwq_sys, "/etc/pam.d/password-auth": _pwq_pw},
+                              {"pam_pwquality.so"})
+_fx_pwq_fail_ok_run = _fx_pwq_fail._run
+
+
+def _run_fail_on_pw(asset, argv, stdin_text=None, timeout=None):
+    if argv and argv[0] == "tee" and len(argv) > 1 and argv[1] == "/etc/pam.d/password-auth":
+        return 1, "", "tee: /etc/pam.d/password-auth: No space left on device"
+    return _fx_pwq_fail_ok_run(asset, argv, stdin_text, timeout)
+
+
+_fx_pwq_fail._run = _run_fail_on_pw
+_res_pwq_fail = _fx_pwq_fail.apply(_asset_lk, pam_rule, _v_pwq)
+check("set_pam_policy 第二个文件写入失败时恢复已写入的 system-auth",
+      (not _res_pwq_fail.ok) and "password-auth" in _res_pwq_fail.detail
+      and "已恢复原文件" in _res_pwq_fail.detail
+      and _fx_pwq_fail.files["/etc/pam.d/system-auth"] == _pwq_sys
+      and _fx_pwq_fail.files["/etc/pam.d/password-auth"] == _pwq_pw,
+      (_res_pwq_fail.ok, _res_pwq_fail.detail, _fx_pwq_fail.files["/etc/pam.d/system-auth"]))
+
+# C7：备份必须解引用符号链接（cp -aL）。PAM 文件是符号链接时 tee 写穿链接改的是目标文件，
+# 若用 cp -a 备份的是链接本身，回滚/恢复无法还原目标内容。
+_fx_ln = FakeLockoutSSH({"/etc/pam.d/system-auth": _pwq_sys, "/etc/pam.d/password-auth": _pwq_pw},
+                        {"pam_pwquality.so"})
+_fx_ln.apply(_asset_lk, pam_rule, _v_pwq)
+_ln_bak_cmds = [c for c in _fx_ln.cmds if c and c[0] == "cp" and any("ACCT-014" in x for x in c)]
+check("PAM 备份命令使用 cp -aL（符号链接时备份被指向的目标内容）",
+      bool(_ln_bak_cmds) and all(c[:2] == ["cp", "-aL"] for c in _ln_bak_cmds)
+      and {c[-2] for c in _ln_bak_cmds} == {"/etc/pam.d/system-auth", "/etc/pam.d/password-auth"}
+      and all(c[-1].endswith(".bak") for c in _ln_bak_cmds),
+      str(_ln_bak_cmds))
+
+# C9-a：sibling 存在但读取失败必须在任何写入前中止，不能静默跳过
+_fx_sib_err = FakeLockoutSSH({"/etc/pam.d/system-auth": _pwq_sys, "/etc/pam.d/password-auth": _pwq_pw},
+                             {"pam_pwquality.so"})
+_sib_ok_run = _fx_sib_err._run
+
+
+def _run_sib_cat_err(asset, argv, stdin_text=None, timeout=None):
+    if argv and argv[0] == "cat" and len(argv) > 1 and argv[1] == "/etc/pam.d/password-auth":
+        _fx_sib_err.cmds.append(list(argv))
+        return 1, "", "cat: /etc/pam.d/password-auth: Input/output error"
+    return _sib_ok_run(asset, argv, stdin_text, timeout)
+
+
+_fx_sib_err._run = _run_sib_cat_err
+_res_sib_err = _fx_sib_err.apply(_asset_lk, pam_rule, _v_pwq)
+check("sibling password-auth 存在但读取失败时中止变更且未写入任何文件",
+      (not _res_sib_err.ok) and "读取 password-auth 失败" in _res_sib_err.detail
+      and "未写入" in _res_sib_err.detail
+      and not any(c and c[0] == "tee" for c in _fx_sib_err.cmds)
+      and _fx_sib_err.files["/etc/pam.d/system-auth"] == _pwq_sys
+      and _fx_sib_err.files["/etc/pam.d/password-auth"] == _pwq_pw,
+      (_res_sib_err.ok, _res_sib_err.detail, [c for c in _fx_sib_err.cmds if c and c[0] == "tee"]))
+
+# C9-b：恢复阶段 cp 失败必须如实报告“恢复失败：路径”，不得声称已恢复原文件
+_fx_rb_fail = FakeLockoutSSH({"/etc/pam.d/system-auth": _pwq_sys, "/etc/pam.d/password-auth": _pwq_pw},
+                             {"pam_pwquality.so"})
+_rbf_ok_run = _fx_rb_fail._run
+
+
+def _run_rb_fail(asset, argv, stdin_text=None, timeout=None):
+    if argv and argv[0] == "tee" and len(argv) > 1 and argv[1] == "/etc/pam.d/password-auth":
+        _fx_rb_fail.cmds.append(list(argv))
+        return 1, "", "tee: /etc/pam.d/password-auth: No space left on device"
+    if argv and argv[0] == "cp" and len(argv) >= 4 and argv[-1] == "/etc/pam.d/system-auth":
+        _fx_rb_fail.cmds.append(list(argv))
+        return 1, "", "cp: cannot create regular file '/etc/pam.d/system-auth': Permission denied"
+    return _rbf_ok_run(asset, argv, stdin_text, timeout)
+
+
+_fx_rb_fail._run = _run_rb_fail
+_res_rb_fail = _fx_rb_fail.apply(_asset_lk, pam_rule, _v_pwq)
+check("恢复阶段 cp 失败时如实报告恢复失败与路径，不声称已恢复原文件",
+      (not _res_rb_fail.ok) and "恢复失败" in _res_rb_fail.detail
+      and "/etc/pam.d/system-auth" in _res_rb_fail.detail
+      and "已恢复原文件" not in _res_rb_fail.detail,
+      (_res_rb_fail.ok, _res_rb_fail.detail))
+
 print("== 蓝图与推荐 ==")
 bps = {b["blueprint_id"]: b for b in (json.loads(p.read_text("utf-8"))
                                       for p in (ROOT / "rules" / "blueprints").glob("bp-*.json"))}
@@ -494,7 +634,7 @@ check("预生产推荐 L2，测试与初始交付推荐 L1",
       bp_svc.recommend({"compat": "verified", "provider": "idc", "environment": "staging"}) == "bp-hardened-linux"
       and bp_svc.recommend({"compat": "verified", "provider": "public_cloud", "environment": "test"}) == "bp-std-linux"
       and bp_svc.recommend({"compat": "verified", "provider": "virtualization", "environment": "delivery"}) == "bp-std-linux")
-check("L2 与只读核查展开为全量 72 条，L1 为 32 条",
+check("L2 与只读核查展开为全量 70 条，L1 为 32 条",
       len(bp_svc.get("bp-hardened-linux")["rule_codes"]) == len(new_pack["rules"])
       and len(bp_svc.get("bp-check-linux")["rule_codes"]) == len(new_pack["rules"])
       and len(bp_svc.get("bp-std-linux")["rule_codes"]) == 32)
@@ -583,7 +723,7 @@ class FakeSSHD(ssh.SSHExecutor):
         if argv[0] == "tee" and stdin_text is not None:
             self.files[argv[1]] = stdin_text
             return 0, stdin_text, ""
-        if argv[:2] == ["cp", "-a"]:
+        if argv[0] == "cp" and len(argv) >= 4:
             src, dst = argv[2], argv[3]
             if src not in self.files:
                 return 1, "", "No such file"
@@ -733,6 +873,26 @@ _ex_acct2 = FakeReadSSH({
 })
 _gv2, _ = _ex_acct2._read_one({"id": "A", "privilege": "none"}, _gid_rule, {})
 check("存在额外 GID 0 账户判不合规", _gv2 == "ops2,root" and not engine.compare("account_check", _gv2, "root"), _gv2)
+_ex_acct3 = FakeReadSSH({
+    ("awk", "-F:", "$4==0{print $1}", "/etc/passwd"): (0, "root\nhalt\noperator\nshutdown\nsync\n", ""),
+    ("awk", "-F:", "$3==0{print $1}", "/etc/group"): (0, "root\n", ""),
+})
+_gv3, _ge3 = _ex_acct3._read_one({"id": "A", "privilege": "none"}, _gid_rule, {})
+check("GID 0 默认系统账户（halt/operator/shutdown/sync）视为正常",
+      _gv3 == "root" and not _ge3 and engine.compare("account_check", _gv3, "root"), f"{_gv3} {_ge3}")
+_ex_acct4 = FakeReadSSH({
+    ("awk", "-F:", "$4==0{print $1}", "/etc/passwd"): (0, "root\nhalt\noperator\nshutdown\nsync\nbackdoor\n", ""),
+    ("awk", "-F:", "$3==0{print $1}", "/etc/group"): (0, "root\n", ""),
+})
+_gv4, _ge4 = _ex_acct4._read_one({"id": "A", "privilege": "none"}, _gid_rule, {})
+check("混有默认系统账户时仍能识别额外 GID 0 账户",
+      _gv4 == "backdoor,root" and not _ge4 and not engine.compare("account_check", _gv4, "root"), f"{_gv4} {_ge4}")
+_ex_acct5 = FakeReadSSH({
+    ("awk", "-F:", "$4==0{print $1}", "/etc/passwd"): (0, "root\nhalt\n", ""),
+    ("awk", "-F:", "$3==0{print $1}", "/etc/group"): (0, "root\nopsgrp\n", ""),
+})
+_gv5, _ = _ex_acct5._read_one({"id": "A", "privilege": "none"}, _gid_rule, {})
+check("额外 GID 0 组仍判不合规", _gv5 == "opsgrp,root" and not engine.compare("account_check", _gv5, "root"), _gv5)
 
 _log_rule = {"code": "LOG-002", "check": {"kind": "log_service", "key": "rsyslog",
                                           "expect": "enabled,journald", "op": "in"}}
@@ -1320,6 +1480,26 @@ check("任务成功才算已执行", _item_result({}, auto_item, {"status": "suc
 check("失败且已回滚", _item_result({}, auto_item, {"status": "failed", "rolled_back": True}).startswith("失败（已回滚）"))
 check("人工项不写已执行", _item_result({}, manual_item, {"status": "success"}) == "—")
 
+# C8：旧计划缺 not_applicable 键时不能写成 0 条
+from app.services import reports as _reports_svc  # noqa: E402
+_na_cell = getattr(_reports_svc, "_na_cell", None)
+_na_line = getattr(_reports_svc, "_na_line", None)
+check("报告不适用规则：旧计划缺 not_applicable 键写「未记录」而非 0",
+      _na_cell is not None and _na_line is not None
+      and _na_cell({"hostname": "h"}) == "未记录"
+      and "未记录" in _na_line({"hostname": "h"}) and "旧计划" in _na_line({"hostname": "h"}),
+      (_na_cell({"hostname": "h"}) if _na_cell else "missing",))
+check("报告不适用规则：显式 0 条写 0 / 0 条",
+      _na_cell is not None and _na_cell({"not_applicable": {"count": 0, "codes": []}}) == 0
+      and _na_line({"not_applicable": {"count": 0, "codes": []}}) == "不适用于该系统族的规则：0 条。",
+      _na_line({"not_applicable": {"count": 0, "codes": []}}) if _na_line else "missing")
+check("报告不适用规则：N 条列出条数与编号",
+      _na_cell is not None and _na_cell({"not_applicable": {"count": 2, "codes": ["FW-001", "FW-003"]}}) == 2
+      and "2 条" in _na_line({"not_applicable": {"count": 2, "codes": ["FW-001", "FW-003"]}})
+      and "FW-001" in _na_line({"not_applicable": {"count": 2, "codes": ["FW-001", "FW-003"]}})
+      and "FW-003" in _na_line({"not_applicable": {"count": 2, "codes": ["FW-001", "FW-003"]}}),
+      _na_line({"not_applicable": {"count": 2, "codes": ["FW-001", "FW-003"]}}) if _na_line else "missing")
+
 print("== 两段式主机指纹登记 ==")
 from unittest.mock import patch  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
@@ -1466,6 +1646,21 @@ check("内置 fail2ban 已安装时跳过 apt，安装遇 dpkg 锁等待重试",
       and "跳过安装步骤" in _f2b["content"]
       and "占用 dpkg 锁" in _f2b["content"]
       and "sleep 5" in _f2b["content"])
+check("内置 fail2ban 发行版源无包时回退官方源码安装并支持镜像地址覆盖",
+      "python3 setup.py install --prefix=/usr" in _f2b["content"]
+      and 'F2B_SOURCE_VERSION="${F2B_SOURCE_VERSION:-1.1.1}"' in _f2b["content"]
+      and "F2B_TARBALL_URL" in _f2b["content"]
+      and "codeload.github.com/fail2ban/fail2ban/tar.gz" in _f2b["content"]
+      and "gzip -t" in _f2b["content"]
+      and "build/fail2ban.service" in _f2b["content"])
+check("内置 fail2ban 源码回退时按本机实际日志显式设置 logpath 与 polling 后端",
+      "for _lp in /var/log/secure /var/log/auth.log" in _f2b["content"]
+      and "logpath = ${_lp}" in _f2b["content"]
+      and "backend = polling" in _f2b["content"])
+check("内置 fail2ban 启动后校验 sshd jail 就绪，未就绪返回非零",
+      "_F2B_READY=0" in _f2b["content"]
+      and "sshd jail 未就绪" in _f2b["content"]
+      and 'exit 1' in _f2b["content"])
 
 _saved_s = (_pc.VAR_DIR, _pc.DB_PATH)
 _tmp_s = pathlib.Path(tempfile.mkdtemp(prefix="chsm-builtin-"))
@@ -1697,6 +1892,47 @@ check("CentOS Stream 套用 RHEL 数据的误报/漏报风险标注在比对基�
       and "发行版修复版本库" in _sc_stream
       and vulnver.host_target("centos", "8", "8") == ("rhel", "8", "rpm"),
       _sc_stream)
+# C5/C6：同步库比对前把版本归一到同步库实际 series（Alpine 3.19.1→3.19、Ubuntu 24.04.1→24.04、Debian 12.7→12），
+# 仅用于同步库匹配，不改变 host_target 映射
+_srk = getattr(vulnver, "synced_release_key", None)
+check("同步库 series 归一：Alpine/Ubuntu 取主次版本、Debian 取主版本、其余原样",
+      _srk is not None and _srk("alpine", "3.19.1") == "3.19" and _srk("alpine", "3.19") == "3.19"
+      and _srk("ubuntu", "24.04.1") == "24.04" and _srk("debian", "12.7") == "12"
+      and _srk("rhel", "8") == "8" and _srk("rocky", "9") == "9",
+      str([_srk("alpine", "3.19.1"), _srk("ubuntu", "24.04.1"), _srk("debian", "12.7")]) if _srk else "missing")
+_meta_alpine = {"format": vulnsync.FORMAT,
+                "distros": {"alpine": ["3.19"], "ubuntu": ["20.04", "22.04", "24.04", "26.04"]}}
+_al_facts = {"os_release": {"id": "alpine", "version_id": "3.19.1", "version": "3.19.1"},
+             "native_advisory_ok": False}
+_al_syn = {"meta": _meta_alpine,
+           "index": {("alpine", "3.19", "openssl"): [("3.0.14-r0", "ALPINE-1", "high", "old", "CVE-ALP-1", "")]}}
+_fs_alpine = vulnscan.evaluate_synced({**_al_facts, "packages": {"openssl": "3.0.13-r0"},
+                                       "pkg_source": {}, "pkg_system": "apk"}, _al_syn)
+_al_scope = vulnscan._host_scope(_al_facts, _meta_alpine)
+check("Alpine 3.19.1 归一为 3.19 后命中同步库且基线不再误报未收录",
+      getattr(vulnver, "synced_release_supported", None) is not None
+      and vulnver.synced_release_supported("alpine", "3.19.1", _meta_alpine) is True
+      and len(_fs_alpine) == 1 and _fs_alpine[0]["id"] == "CVE-ALP-1"
+      and "发行版修复版本库" in _al_scope and "未收录" not in _al_scope
+      and vulnver.host_target("alpine", "3.19.1") == ("alpine", "3.19.1", "apk"),
+      (_al_scope, str(_fs_alpine)[:120]))
+check("SUPPORTED_SERIES 与 vulnsync.UBUNTU_SERIES 绑定一致",
+      tuple(vulnver.SUPPORTED_SERIES.get("ubuntu") or ()) == tuple(v for _, v in vulnsync.UBUNTU_SERIES),
+      str(vulnver.SUPPORTED_SERIES.get("ubuntu")))
+# C11：CentOS Stream 标记取 NAME；version_id 为空时 scope 也带风险提示
+_osr_name = vulnver.parse_os_release('ID=centos\nNAME="CentOS Stream"\n')
+check("os-release 解析保留 NAME，CentOS Stream 仅凭 NAME 也触发风险提示",
+      _osr_name.get("name") == "CentOS Stream"
+      and bool(vulnver.centos_stream_risk({"id": "centos", "name": "CentOS Stream", "version_id": "",
+                                           "pretty_name": "", "version": ""}, "rhel")),
+      str(_osr_name))
+_stream_empty_ver = {"os_release": {"id": "centos", "name": "CentOS Stream", "version_id": "",
+                                    "pretty_name": "", "version": ""},
+                     "native_advisory_ok": False}
+_sc_stream_empty = vulnscan._host_scope(_stream_empty_ver, _meta_synced)
+check("CentOS Stream 版本号缺失（走未收录分支）时 scope 仍含风险提示",
+      "未收录" in _sc_stream_empty and "风险提示" in _sc_stream_empty and "CentOS Stream" in _sc_stream_empty,
+      _sc_stream_empty)
 _appjs_n = (ROOT / "frontend/assets/app.js").read_text(encoding="utf-8")
 check("前端：仓库安全通告无命中提示与底部说明覆盖未收录 RPM 发行版",
       "未发现适用的仓库安全通告" in _appjs_n and "改读目标机仓库安全通告" in _appjs_n)
@@ -1827,7 +2063,7 @@ try:
           and all(f["fixed"] == "1:3.5.10-1.el9_9" and f["confidence"] == "高" for f in _fs),
           str(_fs)[:200])
     _fs2 = vulnscan.evaluate_facts(dict(_facts, packages={"openssl": "1:3.5.10-1.el9_9"}), _vdb_demo, _syn)
-    check("同步库：已到修复版本不命中，内置示例特征不参与", _fs2 == [], str(_fs2)[:200])
+    check("同步库：已到修复版本不命中，内置基础规则不参与", _fs2 == [], str(_fs2)[:200])
     _fs3 = vulnscan.evaluate_facts(dict(_facts, os_release={"id": "kylin", "version_id": "V10", "version": ""}),
                                    _vdb_demo, _syn)
     check("同步库：未收录发行版不匹配", _fs3 == [], str(_fs3)[:200])
@@ -2300,6 +2536,57 @@ finally:
     _pc.VAR_DIR, _pc.DB_PATH = _saved_st
     shutil.rmtree(_tmp_st, ignore_errors=True)
 
+print("== 迁移 v14：存量 verified 按真机白名单回填 pending ==")
+import sqlite3 as _sqlite3  # noqa: E402
+from app.services import assets as _assets_mig  # noqa: E402
+from app.core import db as _db_mig  # noqa: E402
+_v14_stmts = next((stmts for v, stmts in _db_mig.MIGRATIONS if v == 14), None)
+# (id, os_family, os_name, os_version, arch, 迁移后期望)；C1 初始为 pending，用来验证“只降不升”
+_mig_rows = [
+    ("A1", "debian", "Ubuntu", "22.04", "x86_64", "verified"),
+    ("A2", "debian", "Ubuntu", "26.04.1", "amd64", "verified"),
+    ("A3", "rhel", "CTyunOS", "4", "x86_64", "verified"),
+    ("A4", "rhel", "CTyunOS", "25.07", "x64", "verified"),
+    ("A5", "openeuler", "openEuler", "22.03", "x86_64", "verified"),
+    ("A6", "suse", "openSUSE Leap", "16.0", "x86_64", "verified"),
+    ("A7", "rhel", "CentOS Linux", "8.5", "x86_64", "verified"),
+    ("A8", "rhel", "CentOS", "6.8", "x86_64", "verified"),
+    ("B1", "rhel", "CTyunOS", "23.01", "x86_64", "pending"),
+    ("B2", "debian", "Debian GNU/Linux", "12.7", "x86_64", "pending"),
+    ("B3", "debian", "Ubuntu", "18.04", "x86_64", "pending"),
+    ("B4", "rhel", "Red Hat Enterprise Linux", "9.4", "x86_64", "pending"),
+    ("B5", "debian", "Ubuntu", "22.04", "aarch64", "pending"),
+    ("B6", "rhel", "CentOS Stream", "8", "x86_64", "pending"),
+    ("B7", "openeuler", "openEuler", "22.03", "", "pending"),
+    ("B8", "rhel", "Rocky Linux", "9.4", "x86_64", "pending"),
+    ("B9", "kylin", "Kylin Linux Advanced Server", "V10", "x86_64", "pending"),
+    ("B10", "suse", "openSUSE Leap", "15.6", "x86_64", "pending"),
+    ("B11", "rhel", "CentOS Linux", "7.9", "x86_64", "pending"),
+    ("B12", "openeuler", "openEuler", "22.03", "aarch64", "pending"),
+    ("C1", "debian", "Ubuntu", "22.04", "x86_64", "pending"),
+]
+_v14_conn = _sqlite3.connect(":memory:")
+_v14_conn.execute("CREATE TABLE assets (id TEXT PRIMARY KEY, os_family TEXT, os_name TEXT, "
+                  "os_version TEXT, arch TEXT, compat TEXT)")
+for _rid, _fam, _nm, _ver, _ar, _want in _mig_rows:
+    _v14_conn.execute("INSERT INTO assets VALUES (?,?,?,?,?,?)",
+                      (_rid, _fam, _nm, _ver, _ar, "pending" if _rid == "C1" else "verified"))
+_bad_mig = []
+if _v14_stmts is None:
+    _bad_mig = ["v14 迁移缺失"]
+else:
+    for _stmt in _v14_stmts:
+        _v14_conn.execute(_stmt)
+    _got_mig = dict(_v14_conn.execute("SELECT id, compat FROM assets").fetchall())
+    for _rid, _fam, _nm, _ver, _ar, _want in _mig_rows:
+        _py = "verified" if _assets_mig._initial_compat(_fam, _nm, _ver, _ar) == "verified" else "pending"
+        _exp = "pending" if _rid == "C1" else _py
+        if _got_mig.get(_rid) != _want or _exp != _want:
+            _bad_mig.append((_rid, _fam, _nm, _ver, _ar, "sql=", _got_mig.get(_rid), "want=", _want, "py=", _py))
+_v14_conn.close()
+check("迁移 v14：存量 verified 按真机白名单回填，每行与 _initial_compat 语义一致",
+      not _bad_mig, str(_bad_mig)[:300])
+
 print("== 应用漏洞扫描：纯标准库探测与规则匹配 ==")
 import base64  # noqa: E402
 import datetime as _dt  # noqa: E402
@@ -2483,6 +2770,14 @@ check("目标地址选择：默认业务私网 IP，未登记回退管理 IP，�
       == ("106.227.91.150", "管理 IP"))
 check("目标 IP 合法性校验", appscan_svc._valid_ip("192.168.0.8") and appscan_svc._valid_ip("::1")
       and not appscan_svc._valid_ip("not-an-ip") and not appscan_svc._valid_ip(""))
+check("业务私网 IP 无响应时的回退目标：仅业务模式且管理 IP 不同且合法才回退",
+      appscan_svc._fallback_target({"management_ip": "203.0.113.9"}, "business", "10.0.0.5")
+      == ("203.0.113.9", "管理 IP（业务私网 IP 无响应回退）")
+      and appscan_svc._fallback_target({"management_ip": "10.0.0.5"}, "business", "10.0.0.5") is None
+      and appscan_svc._fallback_target({"management_ip": "203.0.113.9"}, "management", "10.0.0.5") is None
+      and appscan_svc._fallback_target({"management_ip": ""}, "business", "10.0.0.5") is None
+      and appscan_svc._fallback_target({"management_ip": "bad-ip"}, "business", "10.0.0.5") is None,
+      str(appscan_svc._fallback_target({"management_ip": "203.0.113.9"}, "business", "10.0.0.5")))
 
 _saved_app_cfg = (_acfg.VAR_DIR, _acfg.DB_PATH)
 _tmp_app = pathlib.Path(tempfile.mkdtemp(prefix="chsm-appscan-"))
@@ -2520,6 +2815,50 @@ try:
     except ApiError as _exc:
         _tm_ok = _exc.status == 422
     check("非法的目标地址模式返回 422", _tm_ok)
+
+    # 业务私网 IP 无响应时自动回退管理 IP（用假 probe_host，不触达真实网络）
+    _fb_asset = _assets_app.create_asset({
+        "hostname": "app-fallback", "management_ip": "203.0.113.50", "business_ip": "10.0.0.5",
+        "os_name": "Ubuntu", "os_version": "22.04", "environment": "test", "os_family": "debian"}, _app_user)
+    _orig_probe_host = netprobe.probe_host
+    _fb_calls = []
+    _unreach = {"target": "x", "open_ports": [], "reachable": False, "all_filtered": True,
+                "states": {"open": 0, "closed": 0, "filtered": 1}, "ports_scanned": 1,
+                "duration_ms": 1, "engine": "fake-probe/1.0"}
+    _reach = {"target": "x", "open_ports": [{
+        "port": 80, "proto": "tcp", "service": "http", "service_label": "HTTP", "product": "nginx",
+        "version": "1.20.0", "product_label": "nginx", "banner": "", "evidence": "fake", "tls": None,
+        "http": None, "unauth": False}], "reachable": True, "all_filtered": False,
+        "states": {"open": 1, "closed": 0, "filtered": 0}, "ports_scanned": 1,
+        "duration_ms": 1, "engine": "fake-probe/1.0"}
+
+    def _fake_probe_ok(target, ports=None, deep=False, **_kw):
+        _fb_calls.append(target)
+        return _reach if target == "203.0.113.50" else _unreach
+
+    try:
+        netprobe.probe_host = _fake_probe_ok
+        _fb_out = appscan_svc.scan([_fb_asset["id"]], _app_user, target_mode="business", ports=[80])
+        _fb_h = _fb_out["hosts"][0]
+        check("业务私网 IP 无响应时自动回退管理 IP 并标注来源",
+              _fb_h["reachable"] is True and _fb_h["target_ip"] == "203.0.113.50"
+              and _fb_h["target_source"] == "管理 IP（业务私网 IP 无响应回退）"
+              and _fb_h.get("fallback_from") == "10.0.0.5" and "fallback_tried_ip" not in _fb_h
+              and len(_fb_h["open_ports"]) == 1 and _fb_calls == ["10.0.0.5", "203.0.113.50"]
+              and _fb_out["summary"]["hosts_no_response"] == 0,
+              (_fb_h.get("target_ip"), _fb_h.get("target_source"), _fb_calls, _fb_out["summary"]))
+        _fb_calls.clear()
+        netprobe.probe_host = lambda target, ports=None, deep=False, **_kw: (_fb_calls.append(target) or _unreach)
+        _fb_bad = appscan_svc.scan([_fb_asset["id"]], _app_user, target_mode="business", ports=[80])
+        _fb_h2 = _fb_bad["hosts"][0]
+        check("业务私网 IP 与管理 IP 均无响应时保留业务 IP 结果并记录已尝试回退地址",
+              _fb_h2["reachable"] is False and _fb_h2["target_ip"] == "10.0.0.5"
+              and _fb_h2.get("fallback_tried_ip") == "203.0.113.50" and "fallback_from" not in _fb_h2
+              and _fb_bad["summary"]["hosts_no_response"] == 1
+              and _fb_calls == ["10.0.0.5", "203.0.113.50"],
+              (_fb_h2.get("target_ip"), _fb_h2.get("fallback_tried_ip"), _fb_calls))
+    finally:
+        netprobe.probe_host = _orig_probe_host
 finally:
     if _srv2 is not None:
         _srv2.shutdown()
@@ -2575,21 +2914,67 @@ _nvd_samples = [
     _nvd_cve("CVE-2099-0004", [{"nodes": [{"operator": "OR", "cpeMatch": [
         {"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*",
          "versionEndExcluding": "10.3"}]}]}], status="Rejected"),
+    # 配置级 OR：平台节点（Ubuntu OS）与目标产品节点并列，不构成平台限定，应保留
     _nvd_cve("CVE-2099-0005", [{"nodes": [
         {"operator": "OR", "cpeMatch": [{"vulnerable": True, "criteria": "cpe:2.3:o:canonical:ubuntu_linux:22.04:*:*:*:*:*:*:*"}]},
         {"operator": "OR", "cpeMatch": [{"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*",
                                          "versionEndExcluding": "10.4"}]}]}], 6.5, "MEDIUM"),
+    # 无界区间：criteria 版本为 `*` 且无 versionStart/End → 不得当作全版本命中
     _nvd_cve("CVE-2099-0006", [{"nodes": [{"operator": "OR", "cpeMatch": [
         {"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*"}]}]}], 5.0, "MEDIUM"),
     _nvd_cve("CVE-2099-0007", [{"nodes": [{"operator": "OR", "cpeMatch": [
         {"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*", "versionEndIncluding": "10.6"},
         {"vulnerable": False, "criteria": "cpe:2.3:a:openbsd:openssh:10.0:*:*:*:*:*:*:*"}]}]}], 4.0, "MEDIUM"),
+    # 配置级 AND + 平台节点（RHEL，vulnerable=False）：平台限定，区间虽为有界也保守跳过
+    _nvd_cve("CVE-2099-0008", [{"operator": "AND", "nodes": [
+        {"operator": "OR", "cpeMatch": [{"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*",
+                                         "versionStartIncluding": "9.0", "versionEndExcluding": "10.5"}]},
+        {"operator": "OR", "cpeMatch": [{"vulnerable": False, "criteria": "cpe:2.3:o:redhat:enterprise_linux:7.0:*:*:*:*:*:*:*"}]}]}], 8.0, "HIGH"),
+    # 节点级 AND：目标产品与 OS 条件在同一节点内 AND（vulnerable=True）→ 平台限定，保守跳过
+    _nvd_cve("CVE-2099-0009", [{"nodes": [{"operator": "AND", "cpeMatch": [
+        {"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*",
+         "versionStartIncluding": "9.0", "versionEndExcluding": "10.5"},
+        {"vulnerable": True, "criteria": "cpe:2.3:o:canonical:ubuntu_linux:22.04:*:*:*:*:*:*:*"}]}]}], 8.0, "HIGH"),
+    # 无界区间：criteria 版本为 `-`（NA）且无 versionStart/End → 同样丢弃
+    _nvd_cve("CVE-2099-0010", [{"nodes": [{"operator": "OR", "cpeMatch": [
+        {"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:-:*:*:*:*:*:*:*"}]}]}], 6.0, "MEDIUM"),
+    # 节点级 OR：目标产品与 OS 条件并列（OR），不构成平台限定，应保留
+    _nvd_cve("CVE-2099-0011", [{"nodes": [{"operator": "OR", "cpeMatch": [
+        {"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*", "versionEndExcluding": "10.5"},
+        {"vulnerable": True, "criteria": "cpe:2.3:o:canonical:ubuntu_linux:22.04:*:*:*:*:*:*:*"}]}]}], 7.0, "HIGH"),
+    # 配置级 AND + 其它应用节点：沿用既有保守策略跳过
+    _nvd_cve("CVE-2099-0012", [{"operator": "AND", "nodes": [
+        {"operator": "OR", "cpeMatch": [{"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*",
+                                         "versionEndExcluding": "10.5"}]},
+        {"operator": "OR", "cpeMatch": [{"vulnerable": True, "criteria": "cpe:2.3:a:samba:samba:*:*:*:*:*:*:*:*",
+                                         "versionEndExcluding": "4.0"}]}]}], 8.0, "HIGH"),
 ]
+_nvd_by_id = {x["cve"]["id"]: x for x in _nvd_samples}
 _parsed = _appsync.parse_nvd_records(_nvd_samples, ["openbsd:openssh"])
-check("NVD 解析：跳过 Rejected 与被其它应用产品 AND 约束的配置，保留平台节点",
+check("NVD 解析：跳过 Rejected、其它应用 AND、平台限定 AND 与无界区间，保留 OR 平台节点与正常区间",
       "CVE-2099-0004" not in _parsed and "CVE-2099-0003" not in _parsed
-      and {"CVE-2099-0001", "CVE-2099-0002", "CVE-2099-0005", "CVE-2099-0006", "CVE-2099-0007"} <= set(_parsed),
+      and "CVE-2099-0006" not in _parsed and "CVE-2099-0008" not in _parsed
+      and "CVE-2099-0009" not in _parsed and "CVE-2099-0010" not in _parsed
+      and "CVE-2099-0012" not in _parsed
+      and set(_parsed) == {"CVE-2099-0001", "CVE-2099-0002", "CVE-2099-0005", "CVE-2099-0007", "CVE-2099-0011"},
       sorted(_parsed))
+check("NVD 解析（无界区间）：`*`/`-` 且无 versionStart/End 丢弃，带起止版本的 `*` 仍正常解析",
+      _appsync._range_from_match({"criteria": "cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*"}) is None
+      and _appsync._range_from_match({"criteria": "cpe:2.3:a:openbsd:openssh:-:*:*:*:*:*:*:*"}) is None
+      and _appsync._range_from_match({"criteria": "cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*",
+                                      "versionEndExcluding": "10.4"}) == ["", True, "10.4", False]
+      and _appsync.parse_nvd_records([_nvd_by_id["CVE-2099-0006"], _nvd_by_id["CVE-2099-0010"]],
+                                     ["openbsd:openssh"]) == {})
+check("NVD 解析（平台限定）：OS 平台 AND 配置（配置级 AND 节点 / 节点级 AND）跳过，节点级 OR 与配置级 OR 不误杀",
+      _appsync.parse_nvd_records([_nvd_by_id["CVE-2099-0008"]], ["openbsd:openssh"]) == {}
+      and _appsync.parse_nvd_records([_nvd_by_id["CVE-2099-0009"]], ["openbsd:openssh"]) == {}
+      and set(_appsync.parse_nvd_records([_nvd_by_id["CVE-2099-0011"]], ["openbsd:openssh"])) == {"CVE-2099-0011"}
+      and set(_appsync.parse_nvd_records([_nvd_by_id["CVE-2099-0005"]], ["openbsd:openssh"])) == {"CVE-2099-0005"})
+check("NVD 解析（正常区间）：versionStartIncluding/versionEndExcluding 解析为左闭右开并给出修复版本",
+      _parsed["CVE-2099-0001"]["r"] == [["10.0", True, "10.3", False]] and _parsed["CVE-2099-0001"]["f"] == "10.3"
+      and _parsed["CVE-2099-0011"]["r"] == [["", True, "10.5", False]] and _parsed["CVE-2099-0011"]["f"] == "10.5"
+      and _parsed["CVE-2099-0005"]["r"] == [["", True, "10.4", False]] and _parsed["CVE-2099-0005"]["f"] == "10.4",
+      (_parsed.get("CVE-2099-0001"), _parsed.get("CVE-2099-0011")))
 _sev_rank = {"critical": 4, "high": 3, "medium": 2, "low": 1}
 check("NVD 解析：CVSS 严重级/分数/英文描述/修复版本提示/published",
       _parsed["CVE-2099-0002"]["s"] == "critical" and _parsed["CVE-2099-0002"]["c"] == 9.8
@@ -2605,8 +2990,8 @@ _probe_nvd = {"target": "192.168.171.136", "open_ports": [{
     "version": "10.2p1", "product_label": "OpenSSH", "banner": "SSH-2.0-OpenSSH_10.2p1 Ubuntu-2ubuntu3.8",
     "evidence": "SSH 横幅：SSH-2.0-OpenSSH_10.2p1", "tls": None, "http": None, "unauth": False}]}
 _hits_102 = {r["id"] for r in appvuln.match_library(_probe_nvd["open_ports"][0], _nvd_db)}
-check("NVD 应用漏洞库匹配：OpenSSH 10.2p1 命中区间与无界记录，不命中 9.8p1 精确记录",
-      _hits_102 == {"CVE-2099-0001", "CVE-2099-0005", "CVE-2099-0006", "CVE-2099-0007"}, sorted(_hits_102))
+check("NVD 应用漏洞库匹配：OpenSSH 10.2p1 命中区间记录（含 OR 平台节点），不命中无界/平台限定/精确 9.8p1 记录",
+      _hits_102 == {"CVE-2099-0001", "CVE-2099-0005", "CVE-2099-0007", "CVE-2099-0011"}, sorted(_hits_102))
 _hits_98 = {r["id"] for r in appvuln.match_library(dict(_probe_nvd["open_ports"][0], version="9.8p1"), _nvd_db)}
 check("NVD 应用漏洞库匹配：9.8p1 命中精确记录，不命中 10.0 起区间",
       "CVE-2099-0002" in _hits_98 and "CVE-2099-0001" not in _hits_98, sorted(_hits_98))
@@ -2646,13 +3031,45 @@ try:
         _fail_kept = "保留原有" in str(_exc)
     check("应用漏洞库同步：全部失败时保留原有库不变",
           _fail_kept and appvuln.library_path().read_bytes() == _before)
+
+    # 全量同步（本地 mock）：57 个产品全部写入，用于验证后续增量同步失败时保留旧记录
+    _lp_n = sum(1 for p in (appvuln.load_pack().get("library_products") or [])
+                if isinstance(p, dict) and p.get("product") and isinstance(p.get("cpes"), list) and p.get("cpes"))
+    _nvd_nginx = _nvd_cve("CVE-2099-0101", [{"nodes": [{"operator": "OR", "cpeMatch": [
+        {"vulnerable": True, "criteria": "cpe:2.3:a:nginx:nginx:*:*:*:*:*:*:*:*",
+         "versionStartIncluding": "1.20", "versionEndExcluding": "1.30"}]}]}], 7.5, "HIGH")
+
+    def _fetch_full(url):
+        if "openbsd" in url:
+            return {"totalResults": 2, "vulnerabilities": _nvd_samples[:2]}
+        if "nginx" in url:
+            return {"totalResults": 1, "vulnerabilities": [_nvd_nginx]}
+        return {"totalResults": 1, "vulnerabilities": _nvd_samples[0:1]}
+
+    _full = _appsync.sync(out_dir=_tmp_lib / "appvuln", fetch=_fetch_full)
+    _lib_full = appvuln.load_library() or {}
+    check("应用漏洞库同步：全量同步写入规则包全部产品，openssh/nginx 记录正确",
+          _full["ok"] is True and _lp_n == 57 and _full["product_count"] == _lp_n and _full["failed"] == {}
+          and [r["id"] for r in (_lib_full.get("records") or {}).get("openssh") or []] == ["CVE-2099-0002", "CVE-2099-0001"]
+          and [r["id"] for r in (_lib_full.get("records") or {}).get("nginx") or []] == ["CVE-2099-0101"]
+          and _full["record_count"] == 3,
+          (_full.get("product_count"), _full.get("record_count"), _full.get("failed")))
     _partial = _appsync.sync(products=["openssh", "nginx"], out_dir=_tmp_lib / "appvuln",
                              fetch=lambda url: {"totalResults": 1, "vulnerabilities": _nvd_samples[1:2]}
                              if "openbsd" in url else (_ for _ in ()).throw(RuntimeError("blocked")))
     _st2 = appvuln.library_status()
+    _lib_after = appvuln.load_library() or {}
     check("应用漏洞库同步：部分产品失败仍写入成功产品并列出 failed",
           _partial["ok"] is True and "nginx" in _partial["failed"] and "openssh" in _partial["products"]
-          and "nginx" not in _partial["products"] and _st2["available"] is True, _partial)
+          and _partial["products"].get("openssh") == 1 and _st2["available"] is True, _partial)
+    check("应用漏洞库同步：增量同步中失败的产品保留旧库记录，成功产品更新，其余产品不受影响",
+          [r["id"] for r in (_lib_after.get("records") or {}).get("nginx") or []] == ["CVE-2099-0101"]
+          and [r["id"] for r in (_lib_after.get("records") or {}).get("openssh") or []] == ["CVE-2099-0002"]
+          and ((_lib_after.get("products") or {}).get("nginx") or {}).get("cves") == 1
+          and _partial["product_count"] == _lp_n and _partial["record_count"] == 2
+          and _st2["product_count"] == _lp_n and _st2["record_count"] == 2,
+          (_partial.get("product_count"), _partial.get("record_count"),
+           {k: len(v) for k, v in (_lib_after.get("records") or {}).items() if v}))
     try:
         _appsync.sync(products=["no-such-product"], fetch=lambda url: {})
         _unknown_ok = False
@@ -2673,6 +3090,253 @@ try:
 finally:
     _acfg.VAR_DIR, _acfg.DB_PATH = _saved_lib_cfg
     shutil.rmtree(_tmp_lib, ignore_errors=True)
+
+print("== 漏洞库落地与展示精简 ==")
+_vdb_json = json.loads((ROOT / "rules/vulnerability/vuln-db.json").read_text(encoding="utf-8"))
+_vnotes = str(_vdb_json.get("notes") or "")
+check("内置基础规则库文案诚实：不再自称演示/兜底/示例，保留疑似与人工复核边界",
+      "内置基础规则库" in _vnotes and "疑似" in _vnotes and "人工复核" in _vnotes
+      and all(w not in _vnotes for w in ("演示", "兜底", "示例")), _vnotes[:120])
+_v_entries = _vdb_json.get("entries") or []
+_v_bad = [e.get("id") for e in _v_entries
+          if not e.get("id") or not e.get("title") or e.get("severity") not in ("critical", "high", "medium", "low")
+          or not e.get("packages")
+          or not str(e.get("ref") or "").startswith("https://nvd.nist.gov/vuln/detail/CVE-")
+          or any(vulnscan.parse_version(e[k]) is None for k in ("gte", "lt") if e.get(k))]
+check("内置基础规则库条目字段完整、版本边界可解析、参考链接为 NVD 官方条目",
+      len(_v_entries) >= 6 and not _v_bad, _v_bad[:5])
+
+# 同步库（Ubuntu 26.04）：用临时 gz 小库覆盖命中 / 已修复 0 命中 / 未收录 三种分支（不依赖 var/ 下真实库）
+_saved_sync_cfg = (_acfg.VAR_DIR, _acfg.DB_PATH)
+_tmp_sync = pathlib.Path(tempfile.mkdtemp(prefix="chsm-vuln-2604-"))
+try:
+    _acfg.VAR_DIR, _acfg.DB_PATH = _tmp_sync, _tmp_sync / "chsm.db"
+    _u2604_store = {
+        ("ubuntu", "26.04", "openssl", "3.5.5-1ubuntu1", "USN-2604-1"):
+            ["high", "openssl security update", "https://ubuntu.com/security/CVE-2099-2604", "CVE-2099-2604"],
+        ("ubuntu", "26.04", "sudo", "1.9.17p2-1ubuntu3.1", "USN-2604-2"):
+            ["medium", "sudo security update", "https://ubuntu.com/security/CVE-2099-2605", "CVE-2099-2605"],
+    }
+    vulnsync._write_db(_u2604_store, {"ubuntu": {"ok": True, "records": 2}},
+                       _tmp_sync / "vuln" / "vuln-db.jsonl.gz")
+    vulnscan._SYNC_CACHE.update({"key": None, "data": None})
+    vulnscan._META_CACHE.update({"key": None, "meta": None})
+    _syn2604 = vulnscan.load_synced_db()
+    _u2604 = {"os_release": {"id": "ubuntu", "version_id": "26.04", "version": "26.04",
+                             "pretty_name": "Ubuntu 26.04 LTS"},
+              "pkg_system": "dpkg", "pkg_source": {},
+              "packages": {"openssl": "3.5.1-1ubuntu1", "sudo": "1.9.17p2-1ubuntu1"}, "ports": []}
+    _fs2604 = vulnscan.evaluate_facts(
+        _u2604, {"entries": [{"id": "CVE-BUILTIN", "packages": ["openssl"], "lt": "99"}], "risky_ports": []}, _syn2604)
+    check("同步库 Ubuntu 26.04：低于修复版本的已装包命中，并给出 CVE/修复版本/证据",
+          len(_fs2604) == 2 and {f["id"] for f in _fs2604} == {"CVE-2099-2604", "CVE-2099-2605"}
+          and all(f["confidence"] == "高" and f["fixed"] and f["evidence"] for f in _fs2604)
+          and "CVE-BUILTIN" not in {f["id"] for f in _fs2604}, str(_fs2604)[:240])
+    _sc2604 = vulnscan._host_scope(_u2604, _syn2604["meta"])
+    _u2604_fixed = dict(_u2604, packages={"openssl": "3.5.5-1ubuntu1", "sudo": "1.9.17p2-1ubuntu3.1"})
+    _fs2604_fixed = vulnscan.evaluate_facts(_u2604_fixed, vulnscan.load_vuln_db(), _syn2604)
+    check("同步库 Ubuntu 26.04：已到修复版本不命中，基线明确标注发行版修复版本库",
+          _fs2604_fixed == [] and "发行版修复版本库" in _sc2604 and "26.04" in _sc2604,
+          (_sc2604, str(_fs2604_fixed)[:120]))
+    _u1804 = dict(_u2604, os_release={"id": "ubuntu", "version_id": "18.04", "version": "18.04",
+                                      "pretty_name": "Ubuntu 18.04"})
+    _sc1804 = vulnscan._host_scope(_u1804, _syn2604["meta"])
+    check("同步库未收录版本（Ubuntu 18.04）：不做同步库匹配，基线直接指向已同步库未收录",
+          vulnscan.evaluate_facts(_u1804, vulnscan.load_vuln_db(), _syn2604) == []
+          and "已同步库未收录" in _sc1804 and "发行版修复版本库" not in _sc1804, _sc1804)
+    _db_synced_info = vulnscan.db_info()
+    check("漏洞库信息（已同步）：返回精简 notes 与覆盖清单，不含演示/示例/兜底字样",
+          _db_synced_info["mode"] == "synced" and _db_synced_info["synced"]["records"] == 2
+          and "26.04" in (_db_synced_info["synced"]["distros"].get("ubuntu") or [])
+          and all(w not in _db_synced_info["notes"] for w in ("演示", "示例", "兜底"))
+          and len(_db_synced_info["notes"]) <= 120, _db_synced_info.get("notes"))
+finally:
+    _acfg.VAR_DIR, _acfg.DB_PATH = _saved_sync_cfg
+    vulnscan._SYNC_CACHE.update({"key": None, "data": None})
+    vulnscan._META_CACHE.update({"key": None, "meta": None})
+    shutil.rmtree(_tmp_sync, ignore_errors=True)
+_tmp_nosync = pathlib.Path(tempfile.mkdtemp(prefix="chsm-vuln-nosync-"))
+try:
+    _acfg.VAR_DIR, _acfg.DB_PATH = _tmp_nosync, _tmp_nosync / "chsm.db"
+    _db_builtin_info = vulnscan.db_info()
+    check("漏洞库信息（未同步）：回退内置基础规则库并如实标注未同步，文案不含演示/兜底",
+          _db_builtin_info["mode"] == "builtin" and _db_builtin_info["synced"] is None
+          and "内置基础规则库" in _db_builtin_info["notes"] and "未同步" in _db_builtin_info["notes"]
+          and all(w not in _db_builtin_info["notes"] for w in ("演示", "兜底", "示例")),
+          _db_builtin_info.get("notes"))
+finally:
+    _acfg.VAR_DIR, _acfg.DB_PATH = _saved_sync_cfg
+    shutil.rmtree(_tmp_nosync, ignore_errors=True)
+
+_pack_new = appvuln.pack_info()
+_lp = {p["product"]: p for p in _pack_new["library_products"]}
+_expect_new = {
+    "vsftpd": "beasts:vsftpd", "proftpd": "proftpd:proftpd", "pure-ftpd": "pureftpd:pure-ftpd",
+    "sendmail": "sendmail:sendmail", "gunicorn": "gunicorn:gunicorn", "uvicorn": "encode:uvicorn",
+    "werkzeug": "palletsprojects:werkzeug", "envoy": "envoyproxy:envoy", "tengine": "alibaba:tengine",
+    "bind": "isc:bind", "samba": "samba:samba", "dnsmasq": "thekelleys:dnsmasq", "haproxy": "haproxy:haproxy",
+    "squid": "squid-cache:squid", "kafka": "apache:kafka", "zookeeper": "apache:zookeeper",
+    "nacos": "alibaba:nacos", "minio": "minio:minio", "weblogic": "oracle:weblogic_server",
+    "wildfly": "redhat:wildfly", "struts": "apache:struts", "phpmyadmin": "phpmyadmin:phpmyadmin",
+    "wordpress": "wordpress:wordpress", "drupal": "drupal:drupal", "gitlab": "gitlab:gitlab",
+    "gitea": "gitea:gitea", "grafana": "grafana:grafana", "keycloak": "keycloak:keycloak",
+    "traefik": "traefik:traefik", "solr": "apache:solr", "couchdb": "apache:couchdb",
+    "activemq": "apache:activemq", "openldap": "openldap:openldap",
+}
+_missing_new = sorted(k for k, cpe in _expect_new.items() if k not in _lp or cpe not in _lp[k]["cpes"])
+check("应用漏洞库产品映射扩充：新增 33 个经 NVD 实测有条目的常见服务/组件 CPE（无条目的 kong 不收录）",
+      _pack_new["library_product_count"] >= 57 and not _missing_new and "kong" not in _lp, _missing_new[:5])
+check("应用漏洞规则包返回的 notes 精简为一行（含疑似/人工复核边界，不再输出长段规则说明）",
+      len(_pack_new["notes"]) <= 90 and "疑似" in _pack_new["notes"] and "人工复核" in _pack_new["notes"],
+      _pack_new["notes"])
+_st_nolib = appvuln.library_status()
+check("应用漏洞库状态结构包含精简 notes 字段（NVD 回移植边界说明，<=120 字）",
+      "notes" in _st_nolib and len(_st_nolib.get("notes") or "") <= 120, _st_nolib.get("notes"))
+
+# 应用库覆盖 vs 探测引擎实际可识别范围：用合成横幅/响应实测 netprobe 真正会产出的 product
+from app.services import netprobe as _netprobe  # noqa: E402
+_np_recognized_expected = {
+    "openssh", "dropbear", "nginx", "openresty", "tengine", "apache", "tomcat", "iis", "lighttpd",
+    "caddy", "jetty", "gunicorn", "uvicorn", "werkzeug", "envoy", "php", "jenkins", "docker",
+    "elasticsearch", "vsftpd", "proftpd", "pure-ftpd", "postfix", "exim", "sendmail", "opensmtpd",
+    "mysql", "mariadb", "redis", "memcached",
+}
+_np_seen = set()
+for _srv in ("nginx/1.28.3 (Ubuntu)", "openresty/1.21.4.1", "Tengine/3.1.0", "Apache/2.4.58 (Ubuntu)",
+             "Apache-Coyote/1.1", "Microsoft-IIS/10.0", "lighttpd/1.4.73", "Caddy", "Jetty(11.0.15)",
+             "gunicorn/22.0.0", "uvicorn", "Werkzeug/3.0.1 Python/3.11", "envoy", "Kestrel"):
+    _np_seen.add(_netprobe._server_product(_srv)[0])
+for _p, _raw in (
+        (22, b"SSH-2.0-OpenSSH_10.2p1 Ubuntu-2ubuntu3.8\r\n"), (22, b"SSH-2.0-dropbear_2022.83\r\n"),
+        (21, b"220 (vsFTPd 3.0.5)\r\n"), (21, b"220 ProFTPD 1.3.8 Server ready\r\n"), (21, b"220 pure-ftpd 1.0.50\r\n"),
+        (25, b"220 mail.example.com ESMTP Postfix (Ubuntu)\r\n"), (25, b"220 mail.example.com ESMTP Exim 4.96\r\n"),
+        (25, b"220 mail.example.com ESMTP Sendmail 8.15.2/8.15.2\r\n"), (25, b"220 mail.example.com ESMTP OpenSMTPD\r\n"),
+        (3306, b"\x4a\x00\x00\x00\x0a8.0.36\x00" + b"\x00" * 20),
+        (3306, b"\x4a\x00\x00\x00\x0a5.5.5-10.11.6-MariaDB\x00" + b"\x00" * 20)):
+    _np_seen.add((_netprobe._classify_banner(_p, _raw) or {}).get("product") or "")
+_np_seen.add(_netprobe._http_details({"status": 200, "headers": {"x-powered-by": "PHP/8.1.2"}, "body": b""}, False)["product"])
+_np_seen.add(_netprobe._http_details({"status": 200, "headers": {"x-jenkins": "2.426.1"}, "body": b""}, False)["product"])
+_np_seen.add(_netprobe._http_details({"status": 200, "headers": {"content-type": "application/json"},
+                                      "body": b'{"Version":"24.0.7","ApiVersion":"1.43"}'}, False)["product"])
+_np_seen.add(_netprobe._http_details({"status": 200, "headers": {"content-type": "application/json"},
+                                      "body": b'{"version":{"number":"8.12.0"},"cluster_name":"c","tagline":"You Know, for Search"}'}, False)["product"])
+_np_orig_send = _netprobe._send_recv
+try:
+    _netprobe._send_recv = lambda *a, **k: b"# Server\r\nredis_version:8.0.5\r\n"
+    _np_seen.add((_netprobe._probe_redis("127.0.0.1", 6379, 0.1) or {}).get("product") or "")
+    _netprobe._send_recv = lambda *a, **k: b"VERSION 1.6.22\r\n"
+    _np_seen.add((_netprobe._probe_memcached("127.0.0.1", 11211, 0.1) or {}).get("product") or "")
+finally:
+    _netprobe._send_recv = _np_orig_send
+_np_seen.discard("")
+check("探测引擎指纹实测：合成横幅/响应经 netprobe 解析得到的 product 集合与 RECOGNIZED_PRODUCTS 声明一致",
+      _np_seen == set(_netprobe.RECOGNIZED_PRODUCTS) and (_np_seen - {"kestrel"}) == _np_recognized_expected
+      and "kestrel" not in {p["product"] for p in _pack_new["library_products"]}, sorted(_np_seen))
+_meta_det = appscan_svc.meta()
+_det_ids = set(_meta_det.get("library_detectable_products") or [])
+_lib_ids = {p["product"] for p in _meta_det["library_products"]}
+check("应用漏洞可探测范围如实：NVD 映射 57 个产品中探测引擎可自动识别 30 个，其余 27 个仅同步记录不产生命中",
+      _meta_det["library_product_count"] == 57 and len(_lib_ids) == 57
+      and _meta_det["library_detectable_count"] == 30 and _det_ids == _np_recognized_expected
+      and _det_ids <= _lib_ids and len(_lib_ids - _det_ids) == 27,
+      (_meta_det.get("library_detectable_count"), sorted(_det_ids)))
+
+_js_new = (ROOT / "frontend/assets/app.js").read_text(encoding="utf-8")
+_css_new = (ROOT / "frontend/assets/style.css").read_text(encoding="utf-8")
+check("前端系统漏洞页：库状态精简为统一状态条，不再整段展示 notes/兜底提示与示例 CVE 标签墙",
+      'id="vulnLibCard"' in _js_new and 'class="vuln-lib-stats"' in _js_new and 'vuln-more' in _js_new
+      and "内置基础规则库" in _js_new
+      and all(w not in _js_new for w in ("当前只有内置兜底特征库", "内置示例", "演示兜底")), "")
+check("前端应用漏洞页：库状态合并为状态条，产品标签与说明折叠到 details",
+      'id="appLibCard"' in _js_new and "覆盖产品（" in _js_new and "探测方式与覆盖边界" in _js_new
+      and "未考虑发行版回移植补丁" in _js_new and "不执行登录后验证与漏洞利用验证" in _js_new
+      and '<div class="banner info" style="margin-top:10px">' not in _js_new, "")
+check("前端漏洞结果 0 命中分支：按同步库/未收录/内置基础规则分别说明包数、端口数与比对基线",
+      all(s in _js_new for s in ("未发现命中项", "已装版本均不低于同步库修复版本", "当前发行版未收录于同步库",
+                                 "未命中内置基础规则", "未发现适用的仓库安全通告", "比对基线：")))
+check("前端两页底部说明压缩为一行 + 折叠边界说明（保留疑似/人工复核/只读告知）",
+      "vuln-result-foot" in _js_new and "命中项属于疑似，需人工复核" in _js_new
+      and "只读探测，不登录、不爆破、不利用、不修改主机" in _js_new and "改读目标机仓库安全通告" in _js_new)
+check("漏洞库状态条样式：统一卡片/统计栅格/折叠明细，窄屏两列不溢出",
+      all(s in _css_new for s in (".vuln-lib {", ".vuln-lib-stats {", ".vuln-stat {", ".vuln-more > summary",
+                                  ".vuln-result-foot {", ".tag-wrap {", ".vuln-stat-v .nw { white-space: nowrap; }"))
+      and "grid-template-columns: repeat(auto-fit, minmax(118px, 1fr))" in _css_new
+      and "minmax(128px, 1fr)" not in _css_new
+      and ".vuln-lib-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }" in _css_new)
+# 统计卡栅格：800px 视口下可用宽约 654px（800 - 68 侧栏 - 36 页边距 - 42 卡片内边距/边框），
+# 5 卡一行需 5*118 + 4*8 = 622px ≤ 654px（旧的 128px 需 672px，会排成 4+1）
+_sys_stats_src = _js_new.split("const libStats = syn ? `", 1)[1].split("`;", 1)[0]
+_sys_synced_src, _sys_builtin_src = _sys_stats_src.split("` : `", 1)
+_app_stats_src = _js_new.split("const appStats = `", 1)[1].split("`;", 1)[0]
+_stat_card_re = r'class="vuln-stat(?:\s[^"]*)?"'
+_sys_synced_n = len(re.findall(_stat_card_re, _sys_synced_src))
+_sys_builtin_n = len(re.findall(_stat_card_re, _sys_builtin_src))
+_app_stats_n = len(re.findall(_stat_card_re, _app_stats_src))
+check("漏洞库统计卡：两页均 5 卡一行（系统页同步/内置各 5 卡；应用页去掉更新时间卡并入 libLine），覆盖范围与应用覆盖产品文案如实",
+      _sys_synced_n == 5 and _sys_builtin_n == 5 and _app_stats_n == 5
+      and "更新时间" not in _app_stats_src
+      and "${syncedDistros.length}<small>个发行版</small>" in _sys_synced_src
+      and "${seriesCount}<small>个系列</small>" in _sys_synced_src and "个版本系列" not in _sys_synced_src
+      and "个已同步</small>" in _app_stats_src and "个可识别</small>" in _app_stats_src
+      and "meta.library_detectable_count ?? (meta.library_detectable_products || []).length" in _js_new
+      and " · 更新于 ${esc(libUpdatedAt)}" in _js_new and "${libUpdatedAt ?" in _js_new,
+      (_sys_synced_n, _sys_builtin_n, _app_stats_n))
+check("前端未同步文案动态化：系统页写实际 CVE 特征/端口规则条数，应用页写实际内置规则条数",
+      "尚未同步发行版漏洞库：当前仅 ${esc(db.cve_count ?? 0)} 条 CVE 特征 + ${esc(db.port_count ?? 0)} 条端口规则，覆盖有限" in _js_new
+      and "尚未同步 NVD 应用漏洞库：当前仅使用内置 ${esc(meta.rule_count ?? 0)} 条版本规则" in _js_new
+      and "当前仅做少量常见组件的版本区间比对" not in _js_new, "")
+check("前端覆盖产品说明如实标注库覆盖与引擎可识别差异（本轮未扩展指纹）",
+      "可自动识别其中" in _js_new and "library_detectable_count" in _js_new
+      and "library_detectable_products" in _js_new and "本轮未扩展指纹" in _js_new, "")
+# 0 命中头部标签 / 应用页 0 命中状态：抽取 app.js 内 @pure 区块在 node 中执行，验证真实行为
+_pure_start, _pure_end = "/* @pure:vuln-zero:start */", "/* @pure:vuln-zero:end */"
+_node_bin = shutil.which("node")
+_js_zero = ""
+_js_zero_res = None
+if _pure_start in _js_new and _pure_end in _js_new and _node_bin:
+    _js_zero = _js_new.split(_pure_start, 1)[1].split(_pure_end, 1)[0]
+    _probe_js = r"""
+const fs = require('fs'), vm = require('vm');
+const ctx = {};
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(0, 'utf8'), ctx);
+const out = {
+  sys: [
+    ctx.vulnZeroHeadTag({db: {mode: 'synced'}}, {scope: '发行版修复版本库（Ubuntu 22.04）'}),
+    ctx.vulnZeroHeadTag({db: {mode: 'synced'}}, {scope: '已同步库未收录（Ubuntu 18.04），仅检查端口'}),
+    ctx.vulnZeroHeadTag({db: {mode: 'builtin'}}, {scope: '内置基础规则库（上游版本区间）'}),
+    ctx.vulnZeroHeadTag({db: {mode: 'synced'}}, {scope: '目标机仓库安全通告（dnf updateinfo）'}),
+  ],
+  app: [
+    ctx.appZeroState({library: {available: true}}, {open_ports: [{port: 80}]}),
+    ctx.appZeroState({library: {available: false}}, {open_ports: [{port: 80}]}),
+    ctx.appZeroState({}, {open_ports: []}),
+  ],
+};
+console.log(JSON.stringify(out));
+"""
+    _pr = subprocess.run([_node_bin, "-e", _probe_js], input=_js_zero, capture_output=True, text=True, timeout=30)
+    if _pr.returncode == 0:
+        try:
+            _js_zero_res = json.loads(_pr.stdout.strip())
+        except ValueError:
+            _js_zero_res = None
+check("前端系统页 0 命中头部标签与正文同口径：同步库已比对→无命中；内置规则/已同步库未收录→未比对（warn）；仓库安全通告→无命中",
+      _js_zero_res is not None
+      and _js_zero_res["sys"][0] == {"text": "无命中", "cls": "info"}
+      and _js_zero_res["sys"][1] == {"text": "未比对", "cls": "medium"}
+      and _js_zero_res["sys"][2] == {"text": "未比对", "cls": "medium"}
+      and _js_zero_res["sys"][3] == {"text": "无命中", "cls": "info"}, str(_js_zero_res))
+check("前端应用页 0 命中状态：NVD 库已同步→无命中/ok；未同步→未比对/warn（不再纯绿色无命中）",
+      _js_zero_res is not None
+      and _js_zero_res["app"][0] == {"tag": "无命中", "tagCls": "info", "tone": "ok"}
+      and _js_zero_res["app"][1] == {"tag": "未比对", "tagCls": "medium", "tone": "warn"}
+      and _js_zero_res["app"][2] == {"tag": "未比对", "tagCls": "medium", "tone": "warn"}, str(_js_zero_res))
+check("前端 0 命中头部标签改为调用纯函数（不再硬编码 sev info 无命中），应用页 banner 按库状态切换 ok/warn",
+      'vulnZeroHeadTag(v, h)' in _js_new and 'appZeroState(S.appMeta, h)' in _js_new
+      and '<span class="sev info">无命中</span>' not in _js_new
+      and '<div class="banner ok mt12">' not in _js_new.split('function appHostCard', 1)[1].split('function paintAppPicks', 1)[0],
+      "")
 
 print("== Python 3.11 语法兼容 ==")
 import ast  # noqa: E402

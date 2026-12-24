@@ -3,8 +3,8 @@
 数据来源（两层，均离线读取，扫描本身不联网）：
 1. 同步库 `CHSM_VAR_DIR/vuln/vuln-db.jsonl.gz`（由 vulnsync 从 OSV / Ubuntu OVAL 生成）：
    按「发行版 + 版本 + 包名 + 修复版本」比对，修复版本来自各发行版官方通告，
-   能规避上游版本区间在回移植补丁上的误报。存在同步库时，内置示例 CVE 特征不参与比对。
-2. 内置特征库 `rules/vulnerability/vuln-db.json`：少量示例 CVE 与高危端口规则（端口规则始终生效）。
+   能规避上游版本区间在回移植补丁上的误报。存在同步库时，内置基础规则不参与 CVE 比对。
+2. 内置基础规则库 `rules/vulnerability/vuln-db.json`：少量常见组件的上游版本区间与高危端口规则（端口规则始终生效）。
 
 边界：
 - 扫描只读：采集已安装包版本、内核、监听端口，不修改主机；不做 PoC 探测、不扫 Web 漏洞；
@@ -45,7 +45,7 @@ _VERSION_RE = re.compile(r"^(\d+(?:\.\d+)*)(?:p(\d+))?")
 def parse_version(text: str) -> tuple[int, int, int, int] | None:
     """把版本串归一化为 (major, minor, patch, p-level) 便于比较。
 
-    仅用于内置示例特征（上游版本区间）；发行版同步库改用 vulnver 的 dpkg/rpm/apk 精确比较。
+    仅用于内置基础规则（上游版本区间）；发行版同步库改用 vulnver 的 dpkg/rpm/apk 精确比较。
     """
     s = str(text or "").strip()
     if not s:
@@ -94,7 +94,7 @@ def _read_synced_meta(path: pathlib.Path, st) -> dict:
             meta = json.loads(fh.readline())
     except (OSError, ValueError, EOFError) as exc:
         raise ApiError(E_INTERNAL, f"同步漏洞库读取失败：{exc}", 500,
-                       hint="可在漏洞扫描页重新同步，或删除该文件退回内置特征库")
+                       hint="可在漏洞扫描页重新同步，或删除该文件退回内置基础规则库")
     if not isinstance(meta, dict) or meta.get("format") != vulnsync.FORMAT:
         raise ApiError(E_INTERNAL, "同步漏洞库格式不匹配", 500,
                        hint="请在漏洞扫描页重新同步漏洞库")
@@ -147,7 +147,7 @@ def load_synced_db() -> dict:
                     index.setdefault((distro, rel, pkg), []).append((fixed, adv, sev, title, cves, ref))
         except (OSError, ValueError, EOFError) as exc:
             raise ApiError(E_INTERNAL, f"同步漏洞库读取失败：{exc}", 500,
-                           hint="可在漏洞扫描页重新同步，或删除该文件退回内置特征库")
+                           hint="可在漏洞扫描页重新同步，或删除该文件退回内置基础规则库")
         data = {"meta": meta, "index": index, "path": str(path)}
         _META_CACHE.update({"key": key, "meta": meta})
         _SYNC_CACHE.update({"key": key, "data": data})
@@ -172,16 +172,18 @@ def _host_scope(facts: dict, synced_meta: dict | None) -> str:
         base = f"{label} {osr.get('version_id') or ''}".strip()
         return f"{base} · 发行版仓库安全通告（{facts.get('native_advisory_source') or 'dnf updateinfo'}）"
     if not synced_meta:
-        return "内置示例特征（未同步发行版漏洞库）"
+        return "内置基础规则库（未同步发行版漏洞库）"
+    risk = vulnver.centos_stream_risk(osr, distro)
     if not distro or not rel:
         base = f"{osr.get('id') or '未知发行版'} {osr.get('version_id') or ''}".strip()
         msg = f"{base} · 已同步库未收录，仅检查端口"
         if facts.get("native_advisory_error"):
             msg += f"（{facts['native_advisory_error']}）"
+        if risk:
+            msg += f"；风险提示：{risk}"
         return msg
     label = vulnsync.DISTRO_LABEL.get(distro, distro)
     base = f"{label} {rel}".strip()
-    risk = vulnver.centos_stream_risk(osr, distro)
     if not vulnver.synced_release_supported(distro, rel, synced_meta):
         msg = f"{base} · 已同步库未收录，仅检查端口"
         supported = vulnver.SUPPORTED_SERIES.get(distro)
@@ -277,6 +279,7 @@ def evaluate_synced(facts: dict, synced: dict) -> list[dict]:
         return []
     if not vulnver.synced_release_supported(distro, rel, synced.get("meta") or {}):
         return []
+    syn_rel = vulnver.synced_release_key(distro, rel)
     pkg_sys = facts.get("pkg_system") or default_sys
     packages = facts.get("packages") or {}
     pkg_src = facts.get("pkg_source") or {}
@@ -290,7 +293,7 @@ def evaluate_synced(facts: dict, synced: dict) -> list[dict]:
             sver = src[1] if len(src) > 1 and src[1] else ver
             lookups.append((src[0], sver))
         for lname, lver in lookups:
-            rows = index.get((distro, rel, lname))
+            rows = index.get((distro, syn_rel, lname))
             if not rows:
                 continue
             for fixed, adv, sev, title, cves, ref in rows:
@@ -400,7 +403,7 @@ def evaluate_native(facts: dict, distro_label: str = "") -> list[dict]:
 def evaluate_facts(facts: dict, vuln_db: dict, synced: dict | None = None) -> list[dict]:
     """用一台主机的事实（packages/kernel/ports）匹配漏洞库，返回风险项列表。
 
-    传入带索引的 synced（同步库）时，CVE 比对走发行版修复版本，内置示例 CVE 不再参与；
+    传入带索引的 synced（同步库）时，CVE 比对走发行版修复版本，内置基础规则不再参与；
     高危端口规则始终来自内置规则。
     """
     findings: list[dict] = []

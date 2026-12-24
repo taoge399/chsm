@@ -490,6 +490,50 @@ MIGRATIONS: list[tuple[int, list[str]]] = [
             "CREATE INDEX IF NOT EXISTS idx_app_scans_created ON app_scans(created_at DESC)",
         ],
     ),
+    (
+        14,
+        [
+            # P0-2 存量回填：把 compat='verified' 但不满足真机白名单的历史资产降回 pending。
+            # 动机：v11 迁移曾按 os_name 把 CTyunOS（含 23.01 等未真机验证版本）置 verified；更早的
+            # VERIFIED_FAMILIES 时代按系统族把 rhel/debian/openeuler/kylin/suse 存量资产一律置
+            # verified。这两类都不在真机白名单（docs/09 的 7 套 x86_64 系统）内，会让未验证主机
+            # 绕过 planner.precheck 的 L1/L2 拦截。
+            # 语义与 backend/app/services/assets.py 的 _distro_token / _norm_arch / _version_matches /
+            # _initial_compat 一致：发行版 token + 版本（exact 或 <期望>.%）+ 架构 x86_64/amd64/x64；
+            # 只降不升（compat='pending' 的资产不动）；管理员仍可在主机管理中手工重设 verified（写审计）。
+            "UPDATE assets SET compat='pending' WHERE compat='verified' AND NOT ("
+            # Ubuntu 22.04 / 26.04（os_family='debian' 且 os_name 含 ubuntu）
+            "(COALESCE(os_family,'')='debian' AND LOWER(TRIM(COALESCE(os_name,''))) LIKE '%ubuntu%' "
+            "AND LOWER(TRIM(COALESCE(arch,''))) IN ('x86_64','amd64','x64') "
+            "AND (TRIM(COALESCE(os_version,'')) IN ('22.04','26.04') "
+            "OR TRIM(COALESCE(os_version,'')) LIKE '22.04.%' OR TRIM(COALESCE(os_version,'')) LIKE '26.04.%')) "
+            # CTyunOS 4 / 25.07（os_family='rhel' 且 os_name 含 ctyunos）
+            "OR (COALESCE(os_family,'')='rhel' AND LOWER(TRIM(COALESCE(os_name,''))) LIKE '%ctyunos%' "
+            "AND LOWER(TRIM(COALESCE(arch,''))) IN ('x86_64','amd64','x64') "
+            "AND (TRIM(COALESCE(os_version,'')) IN ('4','25.07') "
+            "OR TRIM(COALESCE(os_version,'')) LIKE '4.%' OR TRIM(COALESCE(os_version,'')) LIKE '25.07.%')) "
+            # CentOS Linux 8（NAME 含 "CentOS Linux" 且不含 Stream；docs/09 未注明小版本，按 8、8.x 放行）
+            "OR (COALESCE(os_family,'')='rhel' AND LOWER(TRIM(COALESCE(os_name,''))) LIKE '%centos linux%' "
+            "AND LOWER(TRIM(COALESCE(os_name,''))) NOT LIKE '%stream%' "
+            "AND LOWER(TRIM(COALESCE(arch,''))) IN ('x86_64','amd64','x64') "
+            "AND (TRIM(COALESCE(os_version,''))='8' OR TRIM(COALESCE(os_version,'')) LIKE '8.%')) "
+            # CentOS 6.8（无 os-release，redhat-release 回退解析为 os_name='CentOS'，仅 6.8 放行）
+            "OR (COALESCE(os_family,'')='rhel' AND LOWER(TRIM(COALESCE(os_name,'')))='centos' "
+            "AND LOWER(TRIM(COALESCE(os_name,''))) NOT LIKE '%stream%' "
+            "AND LOWER(TRIM(COALESCE(arch,''))) IN ('x86_64','amd64','x64') "
+            "AND (TRIM(COALESCE(os_version,''))='6.8' OR TRIM(COALESCE(os_version,'')) LIKE '6.8.%')) "
+            # openEuler 22.03（os_family='openeuler' 且 os_name 含 openeuler）
+            "OR (COALESCE(os_family,'')='openeuler' AND LOWER(TRIM(COALESCE(os_name,''))) LIKE '%openeuler%' "
+            "AND LOWER(TRIM(COALESCE(arch,''))) IN ('x86_64','amd64','x64') "
+            "AND (TRIM(COALESCE(os_version,''))='22.03' OR TRIM(COALESCE(os_version,'')) LIKE '22.03.%')) "
+            # openSUSE Leap 16.0（os_family='suse' 且 os_name 同时含 opensuse 与 leap）
+            "OR (COALESCE(os_family,'')='suse' AND LOWER(TRIM(COALESCE(os_name,''))) LIKE '%opensuse%' "
+            "AND LOWER(TRIM(COALESCE(os_name,''))) LIKE '%leap%' "
+            "AND LOWER(TRIM(COALESCE(arch,''))) IN ('x86_64','amd64','x64') "
+            "AND (TRIM(COALESCE(os_version,''))='16.0' OR TRIM(COALESCE(os_version,'')) LIKE '16.0.%'))"
+            ")",
+        ],
+    ),
 ]
 
 

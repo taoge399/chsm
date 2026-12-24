@@ -4,6 +4,245 @@
 
 版本遵循 SemVer，来源为签名 tag；格式参考 Keep a Changelog。
 
+## [fail2ban 内置脚本：发行版源无包时回退官方源码安装 2026-12-24]
+
+### Fixed
+- **内置 fail2ban 模板在 CTyunOS 4 等厂商源上部署失败**：`dnf/yum` 分支原先只做
+  `install epel-release` → `install fail2ban`，在 CTyunOS 4 25.07 上厂商源既无 `epel-release` 也无
+  `fail2ban`/`fail2ban-server`（只读核实：仅启用 ctyunos 厂商源；EPEL9 的 `fail2ban-server` 依赖
+  `python(abi)=3.9`、EPEL10 依赖 python3.12，与本机 python3.11 不兼容；openEuler 24.03 主源/EPOL 亦无该包），
+  脚本直接以退出码 1 结束。现改为：常规源路径失败后自动回退**官方源码安装**（`python3 setup.py install
+  --prefix=/usr --sysconfdir=/etc --localstatedir=/var --without-tests`），版本默认 `1.1.1`、可用环境变量
+  `F2B_SOURCE_VERSION` / `F2B_TARBALL_URL` 覆盖；下载走 codeload → github archive 双地址并按轮次重试
+  （每轮 `gzip -t` 校验完整性，兼容 GitHub 偶发 curl 56 中断）；安装后优先安装源码包生成的
+  `build/fail2ban.service` 并 `daemon-reload`。
+- **源码回退时的 jail 日志路径**：上游源码默认按 `paths-debian.conf` 取 `/var/log/auth.log`，在 RHEL 系
+  （`/var/log/secure`）会找不到日志；源码安装分支按本机实际存在的 `/var/log/secure` → `/var/log/auth.log`
+  在 `jail.local` 的 `[sshd]` 显式写入 `logpath` 与 `backend = polling`（发行版包路径保持原样不改）。
+- **脚本尾部校验 sshd jail 就绪**：原先循环 10 秒查询 `fail2ban-client status sshd` 后无论是否就绪都打印
+  「部署完成」；现未就绪时输出排查命令（`journalctl -u fail2ban -n 50 --no-pager`）并以退出码 1 结束。
+
+### 测试
+- 单测新增 3 条：源码回退（安装命令/版本与镜像地址环境变量/codeload 地址/gzip 校验/systemd 单元）、
+  源码回退时显式 logpath 与 polling、jail 未就绪返回非零。`bash -n` 语法检查通过。
+- 三套回归：`test_units.py` **449/0**、`api_flow.py` **151/0**、`regression.py --full` **70/0**（静态契约 63 未减）。
+- **真机部署未完成**：只读诊断在主机 ecm-99e2 上完成；随后用户删除该主机，源码回退路径与登录后重跑均未在真机验证
+  （原因：目标主机已删除）。等待新 RHEL 系/CTyunOS 主机复测。
+
+## [基线调整：GID 0 默认账户视为正常 / 移出 SELinux 与 journald 持久化检查 2026-12-24]
+
+### Changed
+- **ACCT-007（GID 0 账户唯一）**：`backend/app/executors/ssh.py` 新增 `GID0_STD_ACCOUNTS = {root, halt, operator, shutdown, sync}`
+  与 `parse_gid0_accounts()`；`/etc/passwd` 中主组 GID 为 0 的发行版默认系统账户视为正常，只有额外 GID 0 账户或
+  `/etc/group` 中非 root 的 GID 0 组才判不合规。修复 Ubuntu/Debian/CentOS 正常主机误报
+  「GID 0 账户：halt,operator,root,shutdown,sync」。规则说明同步更新。
+- **规则包 `rp-2026.12.4` 由 72 条减至 70 条**：L1 仍 32 条，L2 与只读核查 70 条（`bp-hardened-linux` 同步移除编号）。
+
+### Removed
+- **FW-003（SELinux 强制模式）与 LOG-004（journald 日志持久化）**：按用户要求移出基线，规则包、蓝图、规则库与后续体检/报告不再包含这两项
+  （历史体检记录中的旧快照保持原样）；`scripts/build_baseline_pack.py` 同步删除对应规则与 ISO 映射并重新生成，输出与仓库一致。
+  执行模式分布变为 auto 32 / confirm 24 / manual 6 / check 7 / forbidden 1；各族适用条数 rhel 68/2、debian 67/3、
+  openeuler 68/2、kylin 68/2、suse 67/3。
+
+### Fixed
+- **应用漏洞扫描「无响应」误判**：业务私网 IP（如云主机登记的 VPC 私网 IP `172.16.0.7`）在平台所在网络不可达时，
+  旧逻辑直接判「目标无响应」；现 `appscan.scan` 在业务模式探测全为 filtered 且资产另登记了不同的合法管理 IP 时，
+  自动用管理 IP 重试一次：成功则改用管理 IP 结果并标注 `target_source=管理 IP（业务私网 IP 无响应回退）`、
+  `fallback_from=原业务 IP`；两者均无响应则保留业务 IP 结果并记录 `fallback_tried_ip` 供前端如实提示。
+  前端应用漏洞页新增回退说明条、无响应提示补充已尝试地址，目标下拉文案改为「业务私网 IP（默认，无响应回退管理 IP）」，
+  资源版本 `?v=20261224d`。
+
+### 测试
+- 单测新增 7 条：默认 GID 0 账户（halt/operator/shutdown/sync）合规、混有默认账户时识别额外账户 `backdoor`、额外 GID 0 组
+  `opsgrp` 不合规、规则包不含 FW-003/LOG-004，以及应用扫描回退 3 条（回退目标纯函数、业务 IP 无响应自动回退管理 IP 成功、
+  两者均无响应保留业务 IP 并记录 `fallback_tried_ip`）；端到端规则库断言改为 70 条且不含这两个编号。
+- 三套回归：`test_units.py` **446/0**、`api_flow.py` **151/0**、`regression.py --full` **70/0**（静态契约 63 未减）。
+
+## [第三轮复核修补：NVD 解析误报 / 增量同步保留旧记录 / 0 命中口径 2026-12-24]
+
+### Fixed
+- **应用库 NVD 解析误报（P0）**：`appvulnsync._range_from_match` 丢弃 criteria 版本为 `*` / `-` 且无
+  `versionStart*` / `versionEnd*` 的无界区间（旧逻辑生成 `["", true, "", true]`，使 openssh `*` 等历史条目命中
+  任意新版本）；`parse_nvd_records` 按 NVD operator 语义处理平台限定——`configurations[].operator=AND` 且存在
+  含 OS / 硬件（非 application CPE）的节点，或 `nodes[].operator=AND` 内同时含目标产品与平台 / 其它应用条件时
+  保守跳过；`OR` 节点 / `OR` 配置下的平台节点不构成平台限定（不误杀）；既有「其它应用 AND / 多目标产品节点跳过」不变。
+- **重同步应用库（本实例）**：`appvulnsync.sync()` 全量 57 个产品 / 61 个 CPE，耗时 **514.7 s**，`failed={}`，
+  `generated_at=2026-12-24T07:40:02Z`；库由 57 产品 / 8,988 条变为 **57 产品 / 8,853 条**（-135，57 个产品均有记录），
+  `var/appvuln/app-vuln-db.json.gz` 551,833 → **542,343 字节**，库内含无界区间的记录 46 → **0 条**。
+- **回放验证**：用 `var/chsm.db` 中 `ASCAN-20261224-0001` 的 `open_ports`（22 OpenSSH 10.2p1 / 80 nginx 1.28.3 /
+  6379 Redis 8.0.5）跑 `appvuln.evaluate_probe`，findings **42 → 31**（端口 22：34 → 25；端口 80：1 条配置项不变；
+  端口 6379：7 → 5）。不再命中的 11 条：`CVE-2008-3844`、`CVE-2007-2768`、`CVE-2014-9278`、`CVE-2023-51767`、
+  `CVE-2026-3497`、`CVE-2022-0543`（已不在新库记录中）＋ `CVE-2022-3734`（redis `-` + Windows 平台 AND）、
+  `CVE-2026-55653/55654/55655`（openssh `-` 与 Red Hat 产品 / OS 同处一个 OR 节点）、`CVE-2026-123158`
+  （openssh <10.6 AND Alpine Linux <3.24.4）；新增 0 条。剩余 31 条 = 25 条 OpenSSH 上游有界区间（before 10.3 /
+  10.4 / 10.5 / 10.6 四组）+ 3 条 Redis 上游区间（修复提示 8.6.3）+ 1 条 HTTP 安全响应头配置项 + 2 条 Redis
+  暴露 / 未授权项，仍属「疑似」需人工复核。
+- **增量同步丢旧记录（P1）**：`appvulnsync.sync(products=[...])` 合并旧库时，已选中但本次同步失败的产品
+  （未进入 `final_records`）保留旧记录与 `products` 元数据，不再被丢弃；成功产品照常覆盖，全部失败仍不写文件。
+- **0 命中头部标签与正文口径不一致（P1）**：系统页新增 `vulnZeroHeadTag(v, h)`——同步库已比对或仓库安全通告 →
+  `无命中`（info）；未同步（内置基础规则库）或「已同步库未收录」→ `未比对`（`sev medium`）。应用页新增
+  `appZeroState(meta, h)`——NVD 应用漏洞库未同步时 0 命中不再用绿色 `banner ok` / `无命中`，改为 `warn` +
+  `未比对`，文案写明「已扫描端口、未发现高危暴露项；NVD 应用漏洞库未同步，版本漏洞仅比对内置 N 条规则，覆盖有限」。
+- **未同步文案写实际数量（P2）**：系统页 `libLine` 改为「当前仅 {db.cve_count} 条 CVE 特征 + {db.port_count} 条
+  端口规则」；应用页 `libLine` 写实际 `meta.rule_count` 条版本规则。
+- **应用库覆盖与可探测范围如实（P2）**：`netprobe.RECOGNIZED_PRODUCTS`（31 个，含不在库内的 kestrel）登记引擎
+  实际会写入 `product` 的识别结果；`GET /api/v1/appscan/meta` 新增 `library_detectable_products` /
+  `library_detectable_count`；57 个 NVD 映射产品中引擎当前可自动识别 **30** 个，其余 **27** 个（bind、samba、
+  dnsmasq、haproxy、squid、kafka、zookeeper、nacos、minio、weblogic、wildfly、struts、phpmyadmin、wordpress、
+  drupal、gitlab、gitea、grafana、keycloak、traefik、solr、couchdb、activemq、openldap、postgresql、mongodb、
+  rabbitmq）仅同步 NVD 记录、本轮未扩展指纹，不会产生对应命中；应用页「覆盖产品」折叠区与 `docs/10` §7 写明。
+
+### 库交付与重建（`var/` 不入库，`.gitignore` 第 57 行忽略；重装 / 换机后需重建）
+
+| 库 | 文件 | 大小 | 记录 / 产品 | 版本 / 生成时间 | sha256 |
+|---|---|---|---|---|---|
+| 系统发行版同步库 | `var/vuln/vuln-db.jsonl.gz` | 24,944,823 字节 | 652,489 条 / 8 个发行版、79 个版本系列 | `chsm-vulndb` v2，`db_version=v2026.12.16`，`built_at=2026-12-16T03:49:59Z` | `abf6108925466debeb46f5cbbea1a348d01d0ef6b4b9bb329e620773b67f644a` |
+| 应用漏洞库 | `var/appvuln/app-vuln-db.json.gz` | 542,343 字节 | 8,853 条 / 57 个产品 | `chsm-appvulndb` v1，`generated_at=2026-12-24T07:40:02Z`（NVD API 2.0） | `82225dd09c4e931cfeeb8ea3c87736927d73fd4232abfded8bb01ad7d0882a19` |
+
+- 系统库：`python tools/vuln_sync.py`（在线从 OSV.dev / Canonical OVAL 生成）或 `python tools/vuln_sync.py --from-dir <缓存目录>`。
+- 应用库：应用漏洞页「同步应用漏洞库」（`POST /api/v1/appscan/sync`，约 8~10 分钟），或
+  `python -c "import sys; sys.path.insert(0,'backend'); from app.services import appvulnsync; r=appvulnsync.sync(); print(r['product_count'], r['record_count'], r['failed'])"`。
+  未同步时回退内置 6 条版本规则 + 29 条端口 + 4 类未授权规则。
+
+### 测试
+- 新增 13 条单测（426 → **439**；含 UI 微调补的统计卡栅格断言）：NVD 解析 3 条（`*`/`-` 无界区间；OS 平台 AND 配置级 / 节点级跳过且 OR 不误杀；
+  正常 versionStartIncluding/versionEndExcluding 区间）、同步 2 条（全量 mock 同步 57 产品；增量失败保留旧记录）、
+  `netprobe` 合成指纹实测 1 条、`appscan.meta()` 可识别 30 / 57 与 27 个未识别 1 条、前端 5 条（动态未同步文案、
+  覆盖产品说明、系统页 0 命中标签、应用页 0 命中状态、头部标签改调纯函数；其中 0 命中 2 条由 `node` 执行
+  `app.js` 的 `@pure:vuln-zero` 区块验证真实返回值）。更新 3 条旧断言：NVD 解析（`CVE-2099-0006` 无界不再收录、
+  新增平台限定样本）、10.2p1 命中集合、部分同步失败（失败产品现保留在 `products` 中，另加断言核对旧记录）。
+- 最终单测 **439/0**（原 426）、端到端 **151/0**、`regression.py --full` **70/0**（静态契约 63 未减）；
+  `node --check frontend/assets/app.js` 通过；`index.html` 资源版本 `?v=20261224c`。
+- UI 栅格微调（800px 截图复核）：`.vuln-lib-stats` 列宽 `minmax(128px, 1fr)` → `minmax(118px, 1fr)`，800px 视口下系统页 5 个统计卡正好一行、窄屏不溢出；系统页「覆盖范围」改为 `8 个发行版 / 79 个系列`（段内 `nowrap`，只在 ` / ` 处换行）；应用页统计卡 6 → 5（「更新时间」并入 `libLine` 末尾 `· 更新于 …`，无值不显示），「覆盖产品」卡显示 `57 个已同步 · 30 个可识别`。
+
+## [第三轮用户实测修复：漏洞库落地与页面精简 2026-12-24]
+
+### Fixed
+- **系统漏洞扫不出内容**：本实例数据目录部署发行版同步库 `var/vuln/vuln-db.jsonl.gz`（v2026.12.16，652,489 条，
+  覆盖 8 个发行版 / 79 个版本系列，23.8 MB；沿用既有同步产物，未重跑全量同步）。用 Ubuntu 26.04 样例事实
+  （openssh-server `1:10.0p1-1ubuntu1`、openssl / libssl3t64 `3.5.1-1ubuntu1`、curl `8.18.0-1ubuntu1`、
+  sudo `1.9.17p2-1ubuntu1`、libpam0g `1.7.0-5ubuntu1`）跑 `vulnscan.evaluate_synced` 实测命中 **150 条**
+  （高危 44 / 中危 95 / 低危 11）；已装版本等于修复版本、Ubuntu 18.04（未收录）均为 0 命中，基线分别为
+  「Ubuntu 26.04 · 发行版修复版本库（dpkg）」与「Ubuntu 18.04 · 已同步库未收录，仅检查端口（当前同步库仅覆盖
+  Ubuntu 20.04 / 22.04 / 24.04 / 26.04）」。
+- **0 命中时页面说不清原因**：`paintVulnResult` 的 0 命中分支按「同步库已比对且不低于修复版本 / 发行版未收录于
+  同步库（仅查端口）/ 仓库安全通告 / 内置基础规则」分别给出软件包数、监听端口数、比对基线与后续建议。
+- **应用漏洞库偏小**：`rules/appvuln/app-vuln.json` 的 `library_products` 从 24 个扩到 **57 个**：新增 vsftpd、
+  proftpd、pure-ftpd、sendmail、gunicorn、uvicorn、werkzeug、envoy、tengine、bind、samba、dnsmasq、haproxy、
+  squid、kafka、zookeeper、nacos、minio、weblogic、wildfly、struts、phpmyadmin、wordpress、drupal、gitlab、
+  gitea、grafana、keycloak、traefik、solr、couchdb、activemq、openldap（逐个经 NVD API 2.0 实测 totalResults
+  有条目才写入；`kong` 实测 0 条，未收录）。增量同步 33 个新产品耗时 **241.2 s**、`failed` 为空，库由
+  24 产品 / 4,669 条增至 **57 产品 / 8,988 条**（`var/appvuln/app-vuln-db.json.gz` 551,833 字节）；内置 6 条
+  规则、29 条高危端口、4 条未授权规则未改。
+
+### Changed
+- **提示过多 → 简洁**：系统漏洞页删除 `db.notes` 整段 banner、第二条「内置兜底特征库」warn banner、成排示例
+  CVE / 发行版标签墙与长页头；应用漏洞页把 warn + info 两条 banner 合并为一条库状态行，产品标签与说明折叠进
+  `<details>`；两页结果底部的长说明压缩为一行 + 可折叠「覆盖边界与复核说明」（保留疑似 / 需人工复核、只读、
+  未收录降级、CentOS Stream 风险、未考虑回移植补丁等关键告知）。
+- **后端文案精简**：`rules/vulnerability/vuln-db.json` 的 `notes` 由「演示兜底库」改为诚实的「内置基础规则库」
+  （未增删内置 CVE 条目：现有数值版本解析无法准确表达 patch 级边界，如 bash 4.3 patch 25，且同步库已落地）；
+  `vulnscan` 的 docstring / 比对基线文案同步改名；`appvuln.pack_info()` 的 `notes` 精简为一行，
+  `library_status()` 新增 `notes`（NVD 回移植边界）；`appvulnsync` 全量同步耗时说明更新为约 6~8 分钟。
+- **美观**：`style.css` 新增 `.vuln-lib / .vuln-lib-stats / .vuln-stat / .vuln-more / .tag-wrap /
+  .vuln-result-foot` 统一样式，系统 / 应用两页共用紧凑库状态条（版本、类型、记录数、覆盖、更新时间、同步按钮、
+  进度行）；标签在折叠区内自动换行；600px 以下统计栅格两列、同步按钮整行。`index.html` 资源版本统一为
+  `?v=20261224a`。
+
+### 未做 / 后续
+- 系统库未扩源：实测 OSV 还存在 SUSE（53.7 MB）、Mageia（6.6 MB）、Wolfi、Chainguard、Ubuntu（975 MB）等生态，
+  但 `host_target` / `DISTRO_LABEL` 未映射 SUSE、Mageia 等发行版，Ubuntu 已由 Canonical OVAL 覆盖，本轮不并入。
+- 应用库中 bind / samba / wordpress 等产品目前不在 `netprobe` 指纹识别范围（仅作为库数据与后续扩展）；新增产品中
+  实际可被探测命中的以 vsftpd / proftpd / pure-ftpd / sendmail / gunicorn / uvicorn / werkzeug / envoy / tengine
+  为主；vsftpd、gunicorn 等旧 CVE 在 NVD 的区间为精确版本，常规版本可能 0 命中。
+
+### 测试
+- 先补 15 条失败断言（内置库文案与条目完整性、Ubuntu 26.04 同步库命中 / 已修复 / 未收录 / notes 精简、应用库
+  57 产品映射与 notes、前端状态条 / 0 命中分支 / 折叠说明 / 样式）再实现；最终单测 **426/0**（原 411）、
+  端到端 **151/0**、`regression.py --full` **70/0**（静态契约 63 未减）。
+
+## [第二轮复核修补：存量 verified 回填 / Alpine series 归一 / PAM 诚实性 / 旧计划报告 2026-12-24]
+
+### Fixed
+- **C2 存量 `compat='verified'` 绕过白名单**：`core/db.py` 新增迁移 **v14**（纯 SQL），把 `compat='verified'`
+  但不满足真机白名单的资产降回 `pending`（语义与 `assets._distro_token` / `_norm_arch` / `_version_matches` /
+  `_initial_compat` 一致：ubuntu 22.04/26.04、ctyunos 4/25.07、CentOS Linux 8（8.x）、`os_name='CentOS'` 6.8、
+  openeuler 22.03、opensuse-leap 16.0；架构 x86_64/amd64/x64；版本 exact 或 `<期望>.%`）。动机：v11 迁移曾把
+  CTyunOS（含 23.01）置 verified，旧 `VERIFIED_FAMILIES` 时代也按系统族把存量资产置 verified。只降不升，
+  管理员仍可手工重设；`docs/07` 迁移版本数同步为 14。
+- **C5/C6 Alpine 3.19.x 被误降级**：`vulnver` 新增 `synced_release_key(distro, rel)`（仅用于同步库匹配：
+  alpine/ubuntu 取 `^\d+\.\d+`，3.19.1→3.19、24.04.1→24.04；debian 取 `^\d+`，12.7→12；其它原样），
+  `synced_release_supported` 与 `vulnscan.evaluate_synced` 的 supported 判断及索引查询统一改用归一 key；
+  `host_target`（含 centos 与 alpine 分支）保持不变。单测新增 `SUPPORTED_SERIES["ubuntu"] == vulnsync.UBUNTU_SERIES` 绑定断言。
+- **C7 PAM 符号链接备份**：`ssh._backup_file` 的 `cp -a` 改为 `cp -aL`（解引用符号链接，备份被指向的目标内容；
+  `tee` 写穿链接改的是目标文件，`cp -a` 只备份链接本身会导致无法还原）。仅本地逻辑与命令断言，**未在真机符号链接环境复现**。
+- **C8 旧计划报告把缺失写成 0 条**：`reports` 新增 `_na_info` / `_na_cell` / `_na_line`：主机缺 `not_applicable`
+  键（P1-5 之前的旧计划）时，主机清单写"未记录"、变更明细写"不适用于该系统族的规则：未记录（旧计划缺少 not_applicable 字段）。"；
+  键存在且 `count=0` 仍写 0 / 0 条。
+- **C9 PAM 读取与恢复诚实性**：`set_pam_policy` 先 `test -e /etc/pam.d/password-auth`，存在才 `cat`；存在但读取失败
+  在任何写入前中止（"读取 password-auth 失败，已中止变更（未写入任何文件）…"）；不存在仍跳过。写入/回读失败后的
+  恢复逐文件检查 `cp -a` 返回码，失败时列出"恢复失败：路径…"，不再声称"已恢复原文件"。
+- **C11 CentOS Stream 识别边界**：`parse_os_release` 保留 `name`（`NAME`）；`centos_stream_risk` 标记纳入 `name`；
+  `vulnscan._host_scope` 的 `not distro or not rel` 提前返回分支同样追加风险提示（版本号缺失时不再漏标）。
+
+### Changed
+- **C1 审计产出落盘**：新增 `docs/11-baseline-adaptation-audit.md`（镜像来源与统计、13 个发行版族勘误、完整矩阵与
+  P0-2 后准入现状、P0/P1 逐条现状、本轮修补记录、仍存疑/未验证项）。
+- **C3/C15/C17 文档**：`docs/10` ACCT-014 行补"`password-auth` 存在且已引用同模块时同步更新"；`CONSTRAINTS.md`
+  补 PAM 托管工具（authselect / pam-auth-update / pam-config）覆盖风险、openEuler 22.03 SP 放行过宽、v14 存量回填、
+  `cp -aL` 未真机验证等缺口。
+
+### 测试
+- 先补 11 条失败断言（C7 备份命令、C9 读取失败与恢复失败、C5/C6 归一与 Alpine 命中、C11 NAME 与空版本 scope、
+  C2 迁移 v14 逐行回填、C8 报告三种情况）再实现；最终单测 **411/0**（原 399）、端到端 **151/0**、
+  `regression.py --full` **70/0**（静态契约 63 未减）。
+
+## [P1-2 代码侧：set_pam_policy 双文件同步与多文件回滚（`rollback_ref` 为 路径→备份 的 JSON 映射，并兼容旧单路径）2026-12-23]
+
+### Fixed
+- **`set_pam_policy` 只改 `/etc/pam.d/system-auth`，未同步 sshd 认证使用的 `password-auth`**：
+  参照 `set_pam_lockout`，当规则 key 为 `/etc/pam.d/system-auth`、`/etc/pam.d/password-auth`
+  存在且已引用同一 PAM 模块（`parse_pam_options` 非 `unset`，即适用）时一并改写；sibling 不存在或
+  未引用该模块时不新建、不追加。写失败/回读失败时恢复所有已写文件。
+- **回滚支持多文件（`rollback_ref` 为 路径→备份 的 JSON 映射，并兼容旧单路径）**：`set_pam_policy` 的
+  `rollback_ref` 统一写为 `{路径: 备份文件}` JSON 映射；`rollback` 的 `set_pam_policy` 分支按映射逐文件
+  还原，并兼容旧记录的单路径字符串 `rollback_ref`。（此处"多文件回滚"指多份 PAM 文件的备份恢复，
+  与 Debian/Ubuntu/SUSE 的"PAM 路径映射"无关，后者仍待真机验证。）
+
+### Changed
+- 边界标注：Debian/Ubuntu/SUSE PAM 路径映射与 ACCT-014/015 的 `applies_to` 扩围仍待南昌5节点真机采集
+  验证，规则包 `rp-2026.12.4` 未改，ACCT-014/015 仍只适用于 rhel / openeuler / kylin；本轮未改
+  `os_family_of`、`applies_to`，未新增 `key_by_family`。三族主机的 L1/L2 准入仍按 P0-2 真机白名单
+  （仅 Ubuntu 22.04/26.04、openSUSE Leap 16.0 等 `docs/09` 记录的 x86_64 版本为 `verified`，
+  Debian、SUSE 其它版本、Ubuntu 其它版本与各 aarch64 为 `pending`，只允许只读体检蓝图）。
+
+### 测试
+- 先补 3 条失败测试（双文件同步与 `rollback_ref` 2 路径 / 双文件回滚 / 无 sibling 不误追加且兼容旧单路径），
+  再实现；复核时补 1 条「第二个文件写入失败时恢复已写入的 system-auth」；最终单测 399/0（原 395）、
+  端到端 151/0、`regression.py --full` 70/0。
+
+## [基线适配 P0-2 / P1-5：真机白名单判定兼容性与不适用规则明细 2026-12-23]
+
+### Fixed
+- **P0-2 兼容性按系统族一刀切判 `verified`**：`assets.py` 去掉 `VERIFIED_FAMILIES`，改为
+  `VERIFIED_WHITELIST`（发行版 token + 版本 + 架构，8 条覆盖 `docs/09` 真机 7 套 x86_64 系统：
+  Ubuntu 26.04 / 22.04、CentOS 8（docs 未注明小版本，按 8.x）、CentOS 6.8、CTyunOS 4 / 25.07、
+  openEuler 22.03、openSUSE Leap 16.0）；`_distro_token` 按 os_name 归一发行版，`_version_matches`
+  按主版本匹配；4 个探测调用点（`probe_new_host` / `quick_add_host` / `probe_edit_host` /
+  `reconnect_asset`）传入 `os_name` / `os_version` / `arch`。未命中白名单（Debian、Kylin、Rocky、
+  AlmaLinux、Anolis、OpenCloudOS、CentOS Stream、各 aarch64 等）一律 `pending`：`recommend` 只给
+  `bp-check-linux`，`planner.precheck` 对 `pending` 主机走 L1/L2 蓝图时写入 blocker 隔离，
+  只有只读体检蓝图可执行。`docs/08` §兼容性结论同步说明。
+- **P1-5 不适用规则被静默丢弃**：`planner` 新增 `split_rules_for_asset` / `_not_applicable_payload`，
+  `precheck` 每台主机输出 `not_applicable = {count, codes}`；`build_plan` 把明细透传进计划（含被隔离
+  主机）；`reports` 主机清单新增「不适用规则数」列，变更明细逐台列出不适用条数与规则编号。
+
+### 测试
+- 单测新增白名单命中/pending 用例与 `split_rules_for_asset` 断言；端到端新增 precheck 不适用明细与
+  报告展示断言；当轮实测单测 390/0、端到端 149/0、`regression.py --full` 70/0。
+- 复核补充：端到端新增 2 条 P0-2 准入断言（`pending` 主机指定 `bp-hardened-linux` 被隔离且计划无变更项；
+  指定 `bp-check-linux` 可执行、带「仅做只读检查」警告且变更项为 0）。
+
 ## [基线适配 P1-1 / P1-4：同步库 series 白名单与 CentOS Stream 风险标注 2026-12-23]
 
 ### Fixed

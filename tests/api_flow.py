@@ -222,6 +222,33 @@ def main() -> int:
         check("主机列表", st == 200 and len(assets) >= 7, len(assets))
         check("主机列表带合规率", "compliance" in assets[0])
 
+        # P0-2 准入核对：未命中真机白名单（compat=pending）的主机即使指定 L2 蓝图也只能被隔离，唯一可走的体检是只读核查蓝图
+        pend_host = next((a for a in assets if a.get("hostname") == "test-node-01"), None)
+        if pend_host:
+            st_p, res_p = admin.call("POST", f"/api/v1/assets/{pend_host['id']}/check",
+                                     {"blueprint_id": "bp-hardened-linux"})
+            _rp = res_p.get("data") or {}
+            _ph = ((_rp.get("precheck") or {}).get("hosts") or [{}])[0] or {}
+            _pp = ((_rp.get("plan") or {}).get("hosts") or [{}])[0] or {}
+            check("pending 主机指定 L2 蓝图时预检查隔离且计划无变更项",
+                  st_p == 200 and pend_host.get("compat") == "pending"
+                  and _ph.get("status") == "blocked"
+                  and any("只读体检" in b for b in (_ph.get("blockers") or []))
+                  and _pp.get("status") == "blocked" and _pp.get("items") == [],
+                  (st_p, pend_host.get("compat"), _ph.get("status"), _ph.get("blockers"), _pp.get("status")))
+            st_c, res_c = admin.call("POST", f"/api/v1/assets/{pend_host['id']}/check",
+                                     {"blueprint_id": "bp-check-linux"})
+            _rc = res_c.get("data") or {}
+            _ch = ((_rc.get("precheck") or {}).get("hosts") or [{}])[0] or {}
+            check("pending 主机仅允许只读体检蓝图（给出未验证警告、变更项为 0）",
+                  st_c == 200 and _ch.get("status") == "ready"
+                  and any("仅做只读检查" in w for w in (_ch.get("warnings") or []))
+                  and (_rc.get("plan") or {}).get("stats", {}).get("changes") == 0,
+                  (st_c, _ch.get("status"), _ch.get("warnings"), (_rc.get("plan") or {}).get("stats")))
+        else:
+            check("pending 主机指定 L2 蓝图时预检查隔离且计划无变更项", False, "未找到 test-node-01")
+            check("pending 主机仅允许只读体检蓝图（给出未验证警告、变更项为 0）", False, "未找到 test-node-01")
+
         # 工作台
         st, res = admin.call("GET", "/api/v1/system/dashboard")
         d = res.get("data") or {}
@@ -251,7 +278,10 @@ def main() -> int:
         st, res = admin.call("GET", "/api/v1/rules")
         rules_data = res.get("data") or {}
         rule_list = rules_data.get("rules") or []
-        check("规则库含 72 条标准基线规则（含 2 条云侧只读检查）", st == 200 and len(rule_list) == 72, len(rule_list))
+        _rule_codes = {(r.get("code") or "") for r in rule_list}
+        check("规则库含 70 条标准基线规则（含 2 条云侧只读检查；FW-003/LOG-004 已移出基线）",
+              st == 200 and len(rule_list) == 70 and {"FW-003", "LOG-004"}.isdisjoint(_rule_codes),
+              (len(rule_list), sorted({"FW-003", "LOG-004"} & _rule_codes)))
         check("规则库返回 4 项标准目录（CHSM-HSB/等保/CIS/ISO）", len(rules_data.get("standards") or []) == 4, rules_data.get("standards"))
         check("规则库每条规则首项标准为 CHSM-HSB", all((r.get("standards") or [""])[0].startswith("CHSM-HSB") for r in rule_list))
         check("每条规则带标准依据", all(r.get("standards") for r in rule_list))

@@ -2,7 +2,7 @@
   "pack_version": "rp-2026.12.4",
   "schema_version": 1,
   "released_at": "2026-12-21",
-  "notes": "自研主机安全基线 CHSM-HSB v1.0（L1 基础合规 32 条 / L2 生产加固 72 条，含云主机 VPC 子网与安全组只读检查），每条规则同时映射等保2.0三级、CIS Linux Benchmark 章节与 ISO/IEC 27001:2022 Annex A 控制项（近似映射）。",
+  "notes": "自研主机安全基线 CHSM-HSB v1.0（L1 基础合规 32 条 / L2 生产加固 70 条，含云主机 VPC 子网与安全组只读检查），每条规则同时映射等保2.0三级、CIS Linux Benchmark 章节与 ISO/IEC 27001:2022 Annex A 控制项（近似映射）。",
   "standards": [
     {
       "id": "chsm-hsb",
@@ -403,7 +403,7 @@
         "kylin",
         "suse"
       ],
-      "rationale": "除 root 外拥有 GID 0 的账户同样属于特权组，应清理。",
+      "rationale": "除 root 外拥有 GID 0 的账户属于特权组；halt/operator/shutdown/sync 为各发行版默认系统账户，视为正常，仅额外 GID 0 账户/组应清理。",
       "check": {
         "kind": "account_check",
         "key": "gid0_unique",
@@ -2525,47 +2525,6 @@
       ]
     },
     {
-      "code": "FW-003",
-      "name": "SELinux 强制模式",
-      "category": "network",
-      "category_label": "网络安全",
-      "severity": "medium",
-      "applies_to": [
-        "rhel",
-        "kylin"
-      ],
-      "rationale": "SELinux 处于 enforcing 才能提供强制访问控制；permissive/disabled 等于未生效。",
-      "check": {
-        "kind": "config_value",
-        "key": "/etc/selinux/config",
-        "param": "SELINUX",
-        "expect": "enforcing",
-        "display": "SELINUX={value}",
-        "target_display": "SELINUX=enforcing"
-      },
-      "remediate": {
-        "action": null,
-        "mode": "manual",
-        "requires_restart": true,
-        "rollback": "manual",
-        "note": "修改 /etc/selinux/config 后需重启生效；先确认业务域策略不会阻断，建议在维护窗口切换并准备回退。"
-      },
-      "sim": {
-        "good": "enforcing",
-        "bad": [
-          "permissive",
-          "disabled"
-        ],
-        "weight": 24
-      },
-      "standards": [
-        "chsm-hsb#L2",
-        "djbh-2-l3#8.1.4.2",
-        "cis-linux#1",
-        "iso27001-2022#A.8.9"
-      ]
-    },
-    {
       "code": "FW-004",
       "name": "AppArmor 启用",
       "category": "network",
@@ -2963,51 +2922,6 @@
           "missing"
         ],
         "weight": 24
-      },
-      "standards": [
-        "chsm-hsb#L2",
-        "djbh-2-l3#8.1.4.3",
-        "cis-linux#4",
-        "iso27001-2022#A.8.15"
-      ]
-    },
-    {
-      "code": "LOG-004",
-      "name": "journald 日志持久化",
-      "category": "audit",
-      "category_label": "日志审计",
-      "severity": "low",
-      "applies_to": [
-        "rhel",
-        "debian",
-        "openeuler",
-        "kylin",
-        "suse"
-      ],
-      "rationale": "Storage=auto 在部分环境下会退化为内存日志，重启即丢失。",
-      "check": {
-        "kind": "config_value",
-        "key": "/etc/systemd/journald.conf",
-        "param": "Storage",
-        "expect": "persistent",
-        "display": "Storage={value}",
-        "target_display": "Storage=persistent"
-      },
-      "remediate": {
-        "action": null,
-        "mode": "manual",
-        "requires_restart": false,
-        "rollback": "manual",
-        "note": "设置 Storage=persistent 后执行 mkdir -p /var/log/journal && systemctl restart systemd-journald；需预留磁盘空间。"
-      },
-      "sim": {
-        "good": "persistent",
-        "bad": [
-          "auto",
-          "volatile",
-          "missing"
-        ],
-        "weight": 20
       },
       "standards": [
         "chsm-hsb#L2",

@@ -32,11 +32,10 @@ PACK_DIR = ROOT / "rules" / "packs" / PACK_VERSION
 BP_DIR = ROOT / "rules" / "blueprints"
 
 ALL = ["rhel", "debian", "openeuler", "kylin", "suse"]
-RHEL = ["rhel", "openeuler", "kylin"]  # 注：openEuler / 麒麟默认不一定启用 SELinux，FW-003 只放 rhel+kylin
+RHEL = ["rhel", "openeuler", "kylin"]
 FIREWALLD = RHEL + ["suse"]  # RHEL 系与 openSUSE 默认用 firewalld；Debian 系走 FW-002
-SELINUX_FAMILY = ["rhel", "kylin"]
 
-# 自研主标准 CHSM-HSB v1.0：L1 基础合规级（新机交付，28 条）/ L2 生产加固级（生产主机，全量 70 条）
+# 自研主标准 CHSM-HSB v1.0：L1 基础合规级（新机交付，32 条）/ L2 生产加固级（生产主机，全量 70 条）
 STANDARDS = [
     {"id": "chsm-hsb", "name": "CHSM 主机安全基线 CHSM-HSB v1.0（CHSM Host Security Baseline）",
      "short": "CHSM-HSB", "version": "1.0",
@@ -89,9 +88,9 @@ ISO_MAP = {
     "SYSCTL-015": ["A.8.20"], "SYSCTL-016": ["A.8.20"], "SYSCTL-017": ["A.8.20"], "SYSCTL-018": ["A.8.20"],
     "SVC-001": ["A.8.9"], "SVC-002": ["A.8.9"], "SVC-003": ["A.8.9"],
     "SVC-004": ["A.8.9"], "SVC-005": ["A.8.9"],
-    "FW-001": ["A.8.20"], "FW-002": ["A.8.20"], "FW-003": ["A.8.9"], "FW-004": ["A.8.9"],
+    "FW-001": ["A.8.20"], "FW-002": ["A.8.20"], "FW-004": ["A.8.9"],
     "LOG-001": ["A.8.15"], "LOG-002": ["A.8.15"], "LOG-003": ["A.8.15"],
-    "LOG-004": ["A.8.15"], "LOG-005": ["A.8.15"], "LOG-006": ["A.8.15"],
+    "LOG-005": ["A.8.15"], "LOG-006": ["A.8.15"],
     "MOD-001": ["A.8.9"], "PKG-001": ["A.8.9"], "KERN-001": ["A.8.8"],
     "PORT-001": ["A.8.20"], "PORT-002": ["A.8.20"], "PORT-003": ["A.8.20"],
     "CLOUD-001": ["A.8.20", "A.8.22"], "CLOUD-002": ["A.8.20", "A.8.22"],
@@ -200,7 +199,7 @@ RULES += [
          {"good": "640", "bad": ["644", "666"], "weight": 20},
          refs("8.1.4.2", "5")),
     rule("ACCT-007", "GID 0 账户唯一", "account", "账户与口令", "medium", ALL,
-         "除 root 外拥有 GID 0 的账户同样属于特权组，应清理。",
+         "除 root 外拥有 GID 0 的账户属于特权组；halt/operator/shutdown/sync 为各发行版默认系统账户，视为正常，仅额外 GID 0 账户/组应清理。",
          {"kind": "account_check", "key": "gid0_unique", "expect": "root",
           "display": "GID 0 账户：{value}", "target_display": "仅 root"},
          None,
@@ -526,14 +525,6 @@ RULES += [
          manual("Debian/Ubuntu 可能使用 ufw 或 nftables；启用哪种由客户决定，避免与现网策略冲突。启用前确认管理网段已放行。"),
          {"good": "active", "bad": ["inactive", "not-installed"], "weight": 30},
          refs("8.1.4.4", "3")),
-    rule("FW-003", "SELinux 强制模式", "network", "网络安全", "medium", SELINUX_FAMILY,
-         "SELinux 处于 enforcing 才能提供强制访问控制；permissive/disabled 等于未生效。",
-         {"kind": "config_value", "key": "/etc/selinux/config", "param": "SELINUX", "expect": "enforcing",
-          "display": "SELINUX={value}", "target_display": "SELINUX=enforcing"},
-         manual("修改 /etc/selinux/config 后需重启生效；先确认业务域策略不会阻断，建议在维护窗口切换并准备回退。",
-                rollback="manual", restart=True),
-         {"good": "enforcing", "bad": ["permissive", "disabled"], "weight": 24},
-         refs("8.1.4.2", "1")),
     rule("FW-004", "AppArmor 启用", "network", "网络安全", "medium", ["debian", "suse"],
          "Ubuntu/Debian/openSUSE 默认使用 AppArmor 做强制访问控制，服务应处于启用状态。",
          {"kind": "service_state", "key": "apparmor", "expect": "enabled",
@@ -659,15 +650,6 @@ RULES += [
              note="修改 /etc/audit/auditd.conf 后需 systemctl restart auditd 生效；请同时确认 max_log_file_action 为 rotate。"),
          {"good": "8", "bad": ["5", "6", "missing"], "weight": 24},
          refs("8.1.4.3", "4")),
-    rule("LOG-004", "journald 日志持久化", "audit", "日志审计", "low", ALL,
-         "Storage=auto 在部分环境下会退化为内存日志，重启即丢失。",
-         {"kind": "config_value", "key": "/etc/systemd/journald.conf", "param": "Storage",
-          "expect": "persistent",
-          "display": "Storage={value}", "target_display": "Storage=persistent"},
-         manual("设置 Storage=persistent 后执行 mkdir -p /var/log/journal && systemctl restart systemd-journald；"
-                "需预留磁盘空间。", rollback="manual"),
-         {"good": "persistent", "bad": ["auto", "volatile", "missing"], "weight": 20},
-         refs("8.1.4.3", "4")),
     rule("LOG-005", "/etc/crontab 权限", "audit", "日志审计", "medium", ALL,
          "计划任务配置可被非特权用户修改会导致持久化提权。",
          {"kind": "file_permission", "key": "/etc/crontab", "expect": "600", "op": "no_more",
@@ -780,7 +762,7 @@ def main() -> None:
         "version": "4.5.0",
         "tier": "hardened",
         "summary": "生产环境推荐：在 L1 基础上补齐至 CHSM-HSB L2 生产加固级全量 %d 条规则，覆盖口令生命周期/复杂度/哈希算法、"
-                   "SSH 全量加固与端口规范、全部内核/消息队列/IPv6 参数、资源限制、SELinux/AppArmor、日志容量与 cron 权限、"
+                   "SSH 全量加固与端口规范、全部内核/消息队列/IPv6 参数、资源限制、AppArmor、日志容量与 cron 权限、"
                    "数据库/缓存/管理端口不对外监听（仅告警，需人工核对）、无用模块禁用、云主机 VPC 子网与安全组只读检查等（/etc/fstab 挂载类规则不检测、不处理）。" % len(RULES),
         "applies_to": ALL,
         "rules_pack": PACK_VERSION,

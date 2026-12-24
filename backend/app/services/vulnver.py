@@ -311,6 +311,7 @@ def parse_os_release(text: str) -> dict:
         out[k.strip()] = v
     return {
         "id": (out.get("ID") or "").strip().lower(),
+        "name": (out.get("NAME") or "").strip(),
         "version": (out.get("VERSION") or "").strip(),
         "version_id": (out.get("VERSION_ID") or "").strip(),
         "version_codename": (out.get("VERSION_CODENAME") or "").strip().lower(),
@@ -334,23 +335,46 @@ CENTOS_STREAM_RISK_NOTE = (
 )
 
 
+def synced_release_key(distro: str | None, rel: str) -> str:
+    """把主机 os-release 的 VERSION_ID 归一到同步库实际使用的 series 键（仅用于同步库匹配）。
+
+    - Alpine / Ubuntu 取「主.次」版本：3.19.1 → 3.19、24.04.1 → 24.04；
+    - Debian 取主版本：12.7 → 12；
+    - 其它发行版原样返回（rhel/rocky/almalinux 的 series 本身即主版本，openeuler 为 22.03 或 22.03-SP3）。
+    不改变 host_target 的映射结果（host_target 仍返回原始版本串）。
+    """
+    s = str(rel or "").strip()
+    d = (distro or "").strip().lower()
+    if d in ("alpine", "ubuntu"):
+        m = re.match(r"^(\d+\.\d+)", s)
+        return m.group(1) if m else s
+    if d == "debian":
+        m = re.match(r"^(\d+)", s)
+        return m.group(1) if m else s
+    return s
+
+
 def synced_release_supported(distro: str | None, rel: str, meta: dict | None = None) -> bool:
     """判断 (同步库发行版键, 版本) 是否在已同步数据覆盖范围内。
 
+    - 先把版本归一到同步库 series 键（见 synced_release_key：Alpine 3.19.1 → 3.19 等）；
     - 有静态 series 白名单的发行版（当前仅 Ubuntu）先过白名单；
-    - 同步库元数据带 distros 清单时，还要求该版本实际出现在清单中。
+    - 同步库元数据带 distros 清单时，还要求该 series 实际出现在清单中。
     """
     if not distro or not rel:
         return False
+    key = synced_release_key(distro, rel)
+    if not key:
+        return False
     allowed = SUPPORTED_SERIES.get(distro)
-    if allowed is not None and rel not in allowed:
+    if allowed is not None and key not in allowed:
         return False
     if isinstance(meta, dict):
         if isinstance(meta.get("meta"), dict):
             meta = meta["meta"]
         distros = meta.get("distros")
         if isinstance(distros, dict):
-            if distro not in distros or rel not in (distros.get(distro) or []):
+            if distro not in distros or key not in (distros.get(distro) or []):
                 return False
     return True
 
@@ -360,7 +384,8 @@ def centos_stream_risk(os_release: dict | None, distro: str | None = None) -> st
     osr = os_release or {}
     oid = (osr.get("id") or "").strip().lower()
     if distro == "rhel" and oid == "centos":
-        markers = " ".join(str(osr.get(k) or "") for k in ("pretty_name", "version", "version_id")).lower()
+        markers = " ".join(str(osr.get(k) or "")
+                           for k in ("name", "pretty_name", "version", "version_id")).lower()
         if "stream" in markers:
             return CENTOS_STREAM_RISK_NOTE
     return ""
